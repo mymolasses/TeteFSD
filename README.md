@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.6.4-b14.ipa`、`TeteFSD-v1.6.3-b13.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.6.5-b15.ipa`、`TeteFSD-v1.6.4-b14.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,9 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.6.5` (Build 15)**：
+  - **等宽短弧长转向光带重构**：改用等距固定短弧长积分 + 曲线法线等宽偏移——无论直行还是大幅度打方向转弯（如 `±160°`），预计轨迹与彩虹之路**全程保持一致宽度（绝不变细缩尖）且长度恒定紧凑**，清晰展示车身实时转向方向而不再拉长横跨画面；色彩渐变与前端柔化严格垂直于弯曲路径；
+  - **状态栏左右边距微调优化**：适度增加状态栏左右内边距（Margin），使左侧 `D / R` 档位与右侧双踏板告别贴边拥挤，留出自然舒适的边缘呼吸感。
 - **`v1.6.4` (Build 14)**：
   - **1:1 复刻车机 FSD v14 原生无边框单周期丝滑「彩虹之路」**：严格对标 FSD 全屏智驾可视化实拍效果——① 修正光带透视几何（贴齐画面最底边，顶边保持约 42% 底宽的修长车身等宽光带，彻底告别尖锥大三角与多余外框线）；② 改用**单次原生硬件抖动 24 节点连续 `CGGradient`** 呈现 **单周期丝滑光谱（紫蓝 → 品红 → 珊瑚红 → 暖橙 → 金黄 → 翡翠绿 → 青蓝）**，零斑马横条纹、零切片接缝、零中间白线，前段 80% 保持饱满通透色彩并在最远端 20% 柔和消隐。
 - **`v1.6.3` (Build 13)**：

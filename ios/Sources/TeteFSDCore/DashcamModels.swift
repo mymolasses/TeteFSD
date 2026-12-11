@@ -711,29 +711,23 @@ public struct TrajectoryRibbon2D: Equatable, Sendable {
 }
 
 public enum DashcamTrajectoryProjector {
-    /// Projects the vehicle's instantaneous Ackermann bicycle path onto normalized [0, 1] front-camera coordinates.
-    /// Geometry matches CamCut & Tesla FSD v14 car-width ribbon: flush at yNorm = 1.0 (bottom width ~36%),
-    /// tapering cleanly to yNorm ~ 0.685 (top width ~15%, ~42% of bottom width — sleek ribbon, never a pointy cone).
+    /// Projects a compact, constant-width, fixed-arc-length steering direction ribbon onto normalized [0, 1] front-camera coordinates.
+    /// - Starts strictly flush at yNorm = 1.0 (bottom edge of video frame, zero gap).
+    /// - Keeps 100% constant visual pixel width from start to finish (never narrows into a cone or pinches thin on sharp turns).
+    /// - Keeps a short, constant arc length (~22% of video height) that curves smoothly to show vehicle turning direction without stretching across the screen.
     public static func projectRibbon(
         for frame: DashcamSEIFrame,
         style: DashcamTrajectoryStyle = .classicBlue
     ) -> TrajectoryRibbon2D {
-        let steeringRatio = 11.2
-        let wheelbaseMeters = 2.89
-        let rawWheelRad = (frame.steeringAngleDeg / steeringRatio) * Double.pi / 180.0
-        let wheelRad = min(0.65, max(-0.65, rawWheelRad))
-        let curvature = tan(wheelRad) / wheelbaseMeters
+        let steps = 48
+        let cameraAspect = 1.5437 // Standard 1448x938 Tesla front camera aspect ratio for isotropic normal offsets
+        let halfWidthXNorm = 0.115 // Constant 23% of video width from bottom to top
+        let halfWidthIso = halfWidthXNorm * cameraAspect
 
-        let nearZ = 2.50
-        let farZ = min(5.80, max(5.25, 5.25 + max(0, frame.speedMps) * 0.022))
-        let steps = 40
-
-        // At z = nearZ (2.50): yNorm = 0.48 + 1.30 / 2.50 = 1.0000 (strictly flush with bottom edge, zero gap!)
-        // At z = farZ  (5.45): yNorm = 0.48 + 1.30 / 5.45 = 0.7185 (compact ~28% steering-linked road ribbon!)
-        let horizonY = 0.48
-        let kY = 1.30
-        let focalX = 0.52
-        let halfCarpetWidth = 0.84
+        // Smoothly bounded bend angle: responsive around 15°..90°, capped at ~44.7° (0.78 rad) so R = L / maxBend > halfWidthIso (never folds!)
+        let maxBendRad = 0.78 * tanh(frame.steeringAngleDeg / 82.0)
+        let totalArcLen = 0.225 // Compact ~22.5% height arc length, constant whether straight or turning
+        let ds = totalArcLen / Double(steps - 1)
 
         var leftPts: [TrajectoryPoint2D] = []
         var rightPts: [TrajectoryPoint2D] = []
@@ -742,29 +736,36 @@ public enum DashcamTrajectoryProjector {
         rightPts.reserveCapacity(steps)
         centerPts.reserveCapacity(steps)
 
-        let invNear = 1.0 / nearZ
-        let invFar = 1.0 / farZ
+        var cxIso = 0.5 * cameraAspect
+        var cyIso = 1.0
 
         for i in 0..<steps {
             let u = Double(i) / Double(steps - 1)
-            let invZ = invNear + (invFar - invNear) * u
-            let z = 1.0 / invZ
+            let phi = maxBendRad * u
 
-            // Amplify forward lookahead distance for lateral curvature so steering bends the compact ribbon responsively
-            let lookaheadDist = (z - nearZ) * 3.6
-            let centerX = 0.5 * curvature * lookaheadDist * lookaheadDist
-            let leftX = centerX - halfCarpetWidth
-            let rightX = centerX + halfCarpetWidth
+            if i > 0 {
+                let prevU = Double(i - 1) / Double(steps - 1)
+                let midPhi = maxBendRad * (0.5 * (prevU + u))
+                cxIso += sin(midPhi) * ds
+                cyIso -= cos(midPhi) * ds
+            }
 
-            let rawY = (i == 0) ? 1.0 : (horizonY + kY / z)
-            let yNorm = min(1.0, max(0.55, rawY))
-            let cXNorm = min(0.98, max(0.02, 0.5 + focalX * (centerX / z)))
-            let lXNorm = min(0.98, max(0.02, 0.5 + focalX * (leftX / z)))
-            let rXNorm = min(0.98, max(0.02, 0.5 + focalX * (rightX / z)))
+            // Unit normal perpendicular to unit tangent (sin(phi), -cos(phi)) in isotropic pixel space is (cos(phi), sin(phi))
+            let nxIso = cos(phi)
+            let nyIso = sin(phi)
 
-            centerPts.append(TrajectoryPoint2D(xNorm: cXNorm, yNorm: yNorm))
-            leftPts.append(TrajectoryPoint2D(xNorm: lXNorm, yNorm: yNorm))
-            rightPts.append(TrajectoryPoint2D(xNorm: rXNorm, yNorm: yNorm))
+            let cXNorm = cxIso / cameraAspect
+            let cYNorm = (i == 0) ? 1.0 : cyIso
+
+            let lXNorm = (cxIso - halfWidthIso * nxIso) / cameraAspect
+            let lYNorm = (i == 0) ? 1.0 : min(1.0, cyIso - halfWidthIso * nyIso)
+
+            let rXNorm = (cxIso + halfWidthIso * nxIso) / cameraAspect
+            let rYNorm = (i == 0) ? 1.0 : min(1.0, cyIso + halfWidthIso * nyIso)
+
+            centerPts.append(TrajectoryPoint2D(xNorm: cXNorm, yNorm: cYNorm))
+            leftPts.append(TrajectoryPoint2D(xNorm: lXNorm, yNorm: lYNorm))
+            rightPts.append(TrajectoryPoint2D(xNorm: rXNorm, yNorm: rYNorm))
         }
 
         let braking = frame.brakeApplied || frame.accelXMps2 <= -2.2

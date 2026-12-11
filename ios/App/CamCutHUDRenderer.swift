@@ -202,6 +202,21 @@ enum CamCutHUDRenderer {
         )
     }
 
+    private static func samplePolyline(_ pts: [TrajectoryPoint2D], at progress: Double) -> TrajectoryPoint2D {
+        let n = pts.count
+        guard n >= 2 else { return pts.first ?? TrajectoryPoint2D(xNorm: 0.5, yNorm: 1.0) }
+        let clamped = min(1.0, max(0.0, progress))
+        let pos = clamped * Double(n - 1)
+        let i0 = min(n - 2, Int(floor(pos)))
+        let frac = pos - Double(i0)
+        let p0 = pts[i0]
+        let p1 = pts[i0 + 1]
+        return TrajectoryPoint2D(
+            xNorm: p0.xNorm + (p1.xNorm - p0.xNorm) * frac,
+            yNorm: p0.yNorm + (p1.yNorm - p0.yNorm) * frac
+        )
+    }
+
     private static func drawTrajectoryRibbon(
         in ctx: CGContext,
         viewportRect: CGRect,
@@ -224,76 +239,81 @@ enum CamCutHUDRenderer {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let fullPoly = buildFullRibbonPath(ribbon: ribbon, project: pt)
 
+        // Render 140 curve-orthogonal slices inside anti-aliased fullPoly clip using .copy blend inside a transparency layer:
+        // - Keeps both the color spectrum AND the leading-edge alpha feather 100% perpendicular to the curved constant-width ribbon even on -160° sharp turns!
+        // - Zero seams, zero overlap bands, zero border strokes, zero center white line.
+        let slices = 140
+        let scrollRate = (frame.gear == .reverse) ? -0.24 : 0.24
+        let scrollOffset = frame.timestampSec * scrollRate
+        let isRainbow = ribbon.isAutonomous && style == .rainbowRoad
+
         ctx.saveGState()
         ctx.addPath(fullPoly)
         ctx.clip()
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
-        if ribbon.isAutonomous && style == .rainbowRoad {
-            // 1:1 Tesla FSD v14 Single-Spectrum Borderless Rainbow Ribbon (matches real FSD touchscreen photo):
-            // - Single native hardware-dithered 24-stop CGGradient (zero seams, zero zebra stripes, zero border lines, zero white line!)
-            // - Displays ~0.92 of ONE smooth spectrum cycle along the sleek car-width ribbon (Violet -> Magenta -> Red -> Orange -> Yellow -> Green -> Cyan-Blue)
-            // - Holds rich velvety translucency across 82% of the ribbon, softly feathering only at the leading front edge!
-            let scrollRate = (frame.gear == .reverse) ? -0.22 : 0.22
-            let scrollOffset = frame.timestampSec * scrollRate
-            let stopSamples = 24
-            var cgColors: [CGColor] = []
-            var locations: [CGFloat] = []
-            cgColors.reserveCapacity(stopSamples)
-            locations.reserveCapacity(stopSamples)
+        ctx.saveGState()
+        ctx.setShouldAntialias(false)
+        ctx.setBlendMode(.copy)
 
-            for k in 0..<stopSamples {
-                let u = Double(k) / Double(stopSamples - 1)
-                let phase = pow(u, 1.08) * 0.90 + scrollOffset
+        for k in 0..<slices {
+            let u0 = Double(k) / Double(slices)
+            let u1 = Double(k + 1) / Double(slices)
+            let uMid = 0.5 * (u0 + u1)
 
+            let l0 = pt(samplePolyline(ribbon.leftEdge, at: u0))
+            let l1 = pt(samplePolyline(ribbon.leftEdge, at: u1))
+            let r1 = pt(samplePolyline(ribbon.rightEdge, at: u1))
+            let r0 = pt(samplePolyline(ribbon.rightEdge, at: u0))
+
+            let quad = CGMutablePath()
+            quad.move(to: l0)
+            quad.addLine(to: l1)
+            quad.addLine(to: r1)
+            quad.addLine(to: r0)
+            quad.closeSubpath()
+
+            let sliceColor: UIColor
+            if isRainbow {
+                let phase = uMid * 0.90 + scrollOffset
                 let alpha: CGFloat
-                if u < 0.80 {
-                    alpha = CGFloat(0.78 - 0.08 * (u / 0.80))
+                if uMid < 0.76 {
+                    alpha = CGFloat(0.76 - 0.06 * (uMid / 0.76))
                 } else {
-                    let fadeT = (u - 0.80) / 0.20
+                    let fadeT = (uMid - 0.76) / 0.24
                     alpha = CGFloat(0.70 * 0.5 * (1.0 + cos(fadeT * .pi)))
                 }
-
-                cgColors.append(rainbowSpectrumColor(at: phase, alpha: alpha).cgColor)
-                locations.append(CGFloat(u))
+                sliceColor = rainbowSpectrumColor(at: phase, alpha: alpha)
+            } else if ribbon.isAutonomous {
+                let alpha: CGFloat
+                if uMid < 0.74 {
+                    alpha = CGFloat(0.66 - 0.08 * (uMid / 0.74))
+                } else {
+                    let fadeT = (uMid - 0.74) / 0.26
+                    alpha = CGFloat(0.58 * 0.5 * (1.0 + cos(fadeT * .pi)))
+                }
+                let r = CGFloat(45.0 + 38.0 * uMid) / 255.0
+                let g = CGFloat(122.0 + 36.0 * uMid) / 255.0
+                let b: CGFloat = 250.0 / 255.0
+                sliceColor = UIColor(red: r, green: g, blue: b, alpha: alpha)
+            } else {
+                let alpha: CGFloat
+                if uMid < 0.72 {
+                    alpha = CGFloat(0.36 - 0.08 * (uMid / 0.72))
+                } else {
+                    let fadeT = (uMid - 0.72) / 0.28
+                    alpha = CGFloat(0.28 * 0.5 * (1.0 + cos(fadeT * .pi)))
+                }
+                sliceColor = UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: alpha)
             }
 
-            if let rainbowGrad = CGGradient(colorsSpace: colorSpace, colors: cgColors as CFArray, locations: locations) {
-                ctx.drawLinearGradient(
-                    rainbowGrad,
-                    start: nearPt,
-                    end: farPt,
-                    options: [.drawsBeforeStartLocation]
-                )
-            }
-
-            if ribbon.isBraking {
-                drawBrakeNearGlow(in: ctx, nearPt: nearPt, farPt: farPt, colorSpace: colorSpace)
-            }
-            ctx.restoreGState()
-            return
+            ctx.setFillColor(sliceColor.cgColor)
+            ctx.addPath(quad)
+            ctx.fillPath()
         }
 
-        // Borderless Classic Electric Blue (FSD/AP) or Translucent Silver-White (Manual) — matches CamCut 1:1
-        let baseColors: [CGColor]
-        if ribbon.isAutonomous {
-            baseColors = [
-                UIColor(red: 45/255, green: 122/255, blue: 248/255, alpha: 0.68).cgColor,
-                UIColor(red: 58/255, green: 134/255, blue: 252/255, alpha: 0.58).cgColor,
-                UIColor(red: 86/255, green: 158/255, blue: 252/255, alpha: 0.24).cgColor,
-                UIColor(red: 147/255, green: 197/255, blue: 253/255, alpha: 0.0).cgColor
-            ]
-        } else {
-            baseColors = [
-                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.38).cgColor,
-                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.26).cgColor,
-                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.10).cgColor,
-                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.0).cgColor
-            ]
-        }
-
-        if let grad = CGGradient(colorsSpace: colorSpace, colors: baseColors as CFArray, locations: [0.0, 0.76, 0.91, 1.0]) {
-            ctx.drawLinearGradient(grad, start: nearPt, end: farPt, options: [.drawsBeforeStartLocation])
-        }
+        ctx.restoreGState()
+        ctx.endTransparencyLayer()
 
         if ribbon.isBraking {
             drawBrakeNearGlow(in: ctx, nearPt: nearPt, farPt: farPt, colorSpace: colorSpace)
@@ -854,7 +874,8 @@ enum CamCutHUDRenderer {
         }
 
         let cScale = isCorner ? (s * 0.86) : s
-        let padH: CGFloat = (isOutside ? 12.0 : 11.0) * cScale
+        // Slightly increased horizontal side margin so D/R gears on left and pedals on right sit comfortably inset from card edges
+        let padH: CGFloat = (isOutside ? 20.0 : 15.5) * cScale
         let leftX = barRect.minX + padH
         let rightX = barRect.maxX - padH
         let midX = barRect.midX

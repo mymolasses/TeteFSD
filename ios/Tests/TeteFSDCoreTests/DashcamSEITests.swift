@@ -238,6 +238,16 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertLessThan(leftRibbon.centerLine.last?.xNorm ?? 0.5, 0.48)
         XCTAssertFalse(leftRibbon.isAutonomous)
         XCTAssertTrue(leftRibbon.isBraking)
+        var sharpLeft = straightFSD
+        sharpLeft.steeringAngleDeg = -160.0
+        let sharpRibbon = DashcamTrajectoryProjector.projectRibbon(for: sharpLeft)
+        // Verify constant visual pixel width on sharp -160 deg turn (top perpendicular width == bottom width!)
+        let aspect = 1.5437
+        let botW = hypot((sharpRibbon.rightEdge.first!.xNorm - sharpRibbon.leftEdge.first!.xNorm) * aspect,
+                         sharpRibbon.rightEdge.first!.yNorm - sharpRibbon.leftEdge.first!.yNorm)
+        let topW = hypot((sharpRibbon.rightEdge.last!.xNorm - sharpRibbon.leftEdge.last!.xNorm) * aspect,
+                         sharpRibbon.rightEdge.last!.yNorm - sharpRibbon.leftEdge.last!.yNorm)
+        XCTAssertEqual(botW, topW, accuracy: 0.002)
     }
 
     func testGroupsTeslaCamUSBDirectoryClipsByTimestampPrefix() {
