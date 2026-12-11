@@ -9,6 +9,8 @@ from fleet_provision import (
     build_china_oauth_authorize_url,
     build_virtual_key_url,
     ensure_ec_prime256v1_keypair,
+    evaluate_telemetry_config_result,
+    parse_fleet_status_key_paired,
 )
 
 
@@ -49,6 +51,52 @@ class FleetProvisionTests(unittest.TestCase):
             build_virtual_key_url("telemetry.example.com"),
             "https://www.tesla.cn/_ak/telemetry.example.com",
         )
+
+    def test_parse_fleet_status_key_paired_reads_key_paired_vins_list(self):
+        vin = "5YJYGDEE0MF000001"
+        unpaired_payload = {
+            "response": {
+                "key_paired_vins": [],
+                "unpaired_vins": [vin],
+                "vehicle_info": {vin: {"total_number_of_keys": 13}},
+            }
+        }
+        paired_payload = {
+            "response": {
+                "key_paired_vins": [vin],
+                "unpaired_vins": [],
+                "vehicle_info": {vin: {"total_number_of_keys": 13}},
+            }
+        }
+        self.assertFalse(parse_fleet_status_key_paired(unpaired_payload, vin))
+        self.assertTrue(parse_fleet_status_key_paired(paired_payload, vin))
+
+    def test_evaluate_telemetry_config_result_rejects_skipped_missing_key(self):
+        vin = "5YJYGDEE0MF000001"
+        skipped = {
+            "response": {
+                "updated_vehicles": 0,
+                "skipped_vehicles": {
+                    "missing_key": [vin],
+                    "unsupported_hardware": [],
+                    "unsupported_firmware": [],
+                    "max_configs": [],
+                },
+            }
+        }
+        ok, err = evaluate_telemetry_config_result(skipped, vin)
+        self.assertFalse(ok)
+        self.assertIn("钥匙", err)
+
+        updated = {
+            "response": {
+                "updated_vehicles": 1,
+                "skipped_vehicles": {},
+            }
+        }
+        ok2, err2 = evaluate_telemetry_config_result(updated, vin)
+        self.assertTrue(ok2)
+        self.assertEqual(err2, "")
 
 
 if __name__ == "__main__":

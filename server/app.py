@@ -25,6 +25,8 @@ from fleet_provision import (
     build_china_oauth_authorize_url,
     build_virtual_key_url,
     ensure_ec_prime256v1_keypair,
+    evaluate_telemetry_config_result,
+    parse_fleet_status_key_paired,
 )
 from fsd_calc import (
     FsdTripTracker,
@@ -788,6 +790,16 @@ a{{color:#58a6ff}}</style></head>
         </body></html>"""
         return web.Response(text=html, content_type="text/html")
 
+    async def _safe_read_json(resp: aiohttp.ClientResponse) -> dict[str, Any]:
+        raw = await resp.text()
+        if not raw or not raw.strip():
+            return {}
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {"data": parsed}
+        except json.JSONDecodeError:
+            return {"raw_text": raw[:400]}
+
     async def handle_check_key(_req: web.Request) -> web.Response:
         assert svc.http is not None
         try:
@@ -795,16 +807,33 @@ a{{color:#58a6ff}}</style></head>
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
-        vin = await svc.get_cfg("vin", DEFAULT_VIN)
-        async with svc.http.get(
-            f"{CHINA_FLEET_AUDIENCE}/api/1/vehicles/{vin}/fleet_status",
-            headers={"Authorization": f"Bearer {access_token}"},
+        vin = (await svc.get_cfg("vin", DEFAULT_VIN)).strip()
+        if not vin:
+            return web.json_response({"error": "请先配置车辆 VIN"}, status=400)
+
+        async with svc.http.post(
+            f"{CHINA_FLEET_AUDIENCE}/api/1/vehicles/fleet_status",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json={"vins": [vin]},
         ) as resp:
-            data = await resp.json(content_type=None)
+            data = await _safe_read_json(resp)
             if resp.status != 200:
                 return web.json_response({"error": "查询车辆钥匙状态失败", "detail": data}, status=400)
 
-        key_paired = bool(data.get("response", {}).get("key_paired", False))
+        key_paired = parse_fleet_status_key_paired(data, vin)
+        if not key_paired:
+            async with svc.http.get(
+                f"{CHINA_FLEET_AUDIENCE}/api/1/vehicles/{vin}/fleet_telemetry_config",
+                headers={"Authorization": f"Bearer {access_token}"},
+            ) as tc_resp:
+                if tc_resp.status == 200:
+                    tc_data = await _safe_read_json(tc_resp)
+                    if parse_fleet_status_key_paired(tc_data, vin):
+                        key_paired = True
+
         await svc.set_cfg("key_paired", "true" if key_paired else "false")
         return web.json_response({"ok": True, "key_paired": key_paired, "detail": data.get("response", {})})
 
@@ -815,7 +844,9 @@ a{{color:#58a6ff}}</style></head>
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
-        vin = await svc.get_cfg("vin", DEFAULT_VIN)
+        vin = (await svc.get_cfg("vin", DEFAULT_VIN)).strip()
+        if not vin:
+            return web.json_response({"error": "请先配置车辆 VIN"}, status=400)
         ca_pem = Path(SERVER_CA_PATH).read_text(encoding="utf-8")
         payload = build_fleet_telemetry_config(
             vin=vin,
@@ -835,10 +866,15 @@ a{{color:#58a6ff}}</style></head>
             json=payload,
             ssl=insecure_ssl,
         ) as resp:
-            data = await resp.json(content_type=None)
+            data = await _safe_read_json(resp)
             if resp.status not in (200, 201):
                 return web.json_response({"error": "下发 FSD 遥测配置失败", "detail": data}, status=400)
 
+        ok, err_msg = evaluate_telemetry_config_result(data, vin)
+        if not ok:
+            return web.json_response({"error": err_msg, "detail": data}, status=400)
+
+        await svc.set_cfg("key_paired", "true")
         await svc.set_cfg("telemetry_configured", "true")
         return web.json_response({"ok": True, "response": data})
 
