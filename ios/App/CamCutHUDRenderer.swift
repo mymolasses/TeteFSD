@@ -167,26 +167,38 @@ enum CamCutHUDRenderer {
         }
     }
 
-    // MARK: - 2. 3D Projected Driving Trajectory Ribbon (Classic Blue + Authentic In-Car FSD Luminous Rainbow Road)
+    // MARK: - 2. 3D Projected Driving Trajectory Ribbon (Classic Blue + Authentic In-Car FSD Rainbow Road)
 
     private static let teslaRainbowStops: [(r: CGFloat, g: CGFloat, b: CGFloat)] = [
-        (1.000, 0.255, 0.330), // Ruby Neon Red
-        (1.000, 0.565, 0.120), // Sunset Orange
-        (1.000, 0.865, 0.180), // Luminous Solar Gold
-        (0.180, 0.915, 0.455), // Neon Mint Emerald
-        (0.145, 0.855, 1.000), // Electric Ice Cyan
-        (0.245, 0.535, 1.000), // Tesla FSD Royal Blue
-        (0.715, 0.365, 1.000)  // Holographic Violet
+        (1.000, 0.165, 0.294), // Vivid Red (#FF2A4B)
+        (1.000, 0.498, 0.039), // Vibrant Orange (#FF7F0A)
+        (1.000, 0.839, 0.039), // Pure Solar Yellow (#FFD60A)
+        (0.157, 0.804, 0.337), // Crisp Emerald Green (#28CD56)
+        (0.133, 0.784, 0.973), // Electric Sky Cyan (#22C8F8)
+        (0.145, 0.388, 0.922), // Tesla FSD Royal Blue (#2563EB)
+        (0.545, 0.239, 1.000), // Neon Indigo Violet (#8B3DFF)
+        (0.925, 0.220, 0.737)  // Luminous Magenta (#EC38BC)
     ]
 
     private static func rainbowSpectrumColor(at phase: Double, alpha: CGFloat = 1.0) -> UIColor {
         let wrapped = ((phase.truncatingRemainder(dividingBy: 1.0)) + 1.0).truncatingRemainder(dividingBy: 1.0)
-        let scaled = wrapped * Double(teslaRainbowStops.count)
-        let idx0 = Int(floor(scaled)) % teslaRainbowStops.count
-        let idx1 = (idx0 + 1) % teslaRainbowStops.count
+        let stopCount = teslaRainbowStops.count
+        let scaled = wrapped * Double(stopCount)
+        let idx0 = Int(floor(scaled)) % stopCount
+        let idx1 = (idx0 + 1) % stopCount
         let rawT = CGFloat(scaled - floor(scaled))
-        // Smoothstep interpolation avoids harsh band kinks while keeping colors vivid and luminous
-        let t = rawT * rawT * (3.0 - 2.0 * rawT)
+
+        // Hold pure jewel-toned band saturation in the core of each stripe, with silky cosine transition at band edges
+        let t: CGFloat
+        if rawT < 0.22 {
+            t = 0.0
+        } else if rawT > 0.88 {
+            t = 1.0
+        } else {
+            let norm = (rawT - 0.22) / 0.66
+            t = 0.5 - 0.5 * cos(norm * .pi)
+        }
+
         let c0 = teslaRainbowStops[idx0]
         let c1 = teslaRainbowStops[idx1]
         return UIColor(
@@ -194,6 +206,21 @@ enum CamCutHUDRenderer {
             green: c0.g + (c1.g - c0.g) * t,
             blue: c0.b + (c1.b - c0.b) * t,
             alpha: alpha
+        )
+    }
+
+    private static func samplePolyline(_ pts: [TrajectoryPoint2D], at progress: Double) -> TrajectoryPoint2D {
+        let n = pts.count
+        guard n >= 2 else { return pts.first ?? TrajectoryPoint2D(xNorm: 0.5, yNorm: 1.0) }
+        let clamped = min(1.0, max(0.0, progress))
+        let pos = clamped * Double(n - 1)
+        let i0 = min(n - 2, Int(floor(pos)))
+        let frac = pos - Double(i0)
+        let p0 = pts[i0]
+        let p1 = pts[i0 + 1]
+        return TrajectoryPoint2D(
+            xNorm: p0.xNorm + (p1.xNorm - p0.xNorm) * frac,
+            yNorm: p0.yNorm + (p1.yNorm - p0.yNorm) * frac
         )
     }
 
@@ -207,7 +234,6 @@ enum CamCutHUDRenderer {
         let count = ribbon.leftEdge.count
         guard count >= 3, ribbon.rightEdge.count == count, ribbon.centerLine.count == count else { return }
 
-        let s = max(0.35, viewportRect.width / 460.0)
         func pt(_ p: TrajectoryPoint2D) -> CGPoint {
             CGPoint(
                 x: viewportRect.minX + CGFloat(p.xNorm) * viewportRect.width,
@@ -221,38 +247,30 @@ enum CamCutHUDRenderer {
         let fullPoly = buildFullRibbonPath(ribbon: ribbon, project: pt)
 
         if ribbon.isAutonomous && style == .rainbowRoad {
-            // Authentic Tesla In-Car FSD Rainbow Road:
-            // Starts flush at yNorm = 1.0 (bottom edge of video frame, zero blank gap),
-            // displays all 7 luminous Tesla rainbow stops across the perspective-correct 1/z road carpet,
-            // adds a 3D holographic center sheen, and flows smoothly toward the vehicle!
-            let scrollRate = (frame.gear == .reverse) ? -0.58 : 0.58
+            // Borderless, pure edge-to-edge 3D perspective Tesla FSD Rainbow Road:
+            // - Zero center white line, zero outer wireframe strokes
+            // - 128 watertight non-antialiased internal perspective slices inside a smooth anti-aliased outer clip
+            // - True 3D perspective band foreshortening (wide near bumper -> finer ahead) scrolling smoothly toward car
+            let scrollRate = (frame.gear == .reverse) ? -0.52 : 0.52
             let scrollOffset = frame.timestampSec * scrollRate
+            let slices = 128
 
             ctx.saveGState()
             ctx.addPath(fullPoly)
             ctx.clip()
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
-            for i in 0..<(count - 1) {
-                let u0 = Double(i) / Double(count - 1)
-                let u1 = Double(i + 1) / Double(count - 1)
+            ctx.saveGState()
+            ctx.setShouldAntialias(false)
+            for k in 0..<slices {
+                let u0 = Double(k) / Double(slices)
+                let u1 = Double(k + 1) / Double(slices)
+                let uMid = 0.5 * (u0 + u1)
 
-                let backIdx = max(0, i - 1)
-                let l0: CGPoint
-                let r0: CGPoint
-                if i > 0 {
-                    let prevL = pt(ribbon.leftEdge[backIdx])
-                    let currL = pt(ribbon.leftEdge[i])
-                    let prevR = pt(ribbon.rightEdge[backIdx])
-                    let currR = pt(ribbon.rightEdge[i])
-                    l0 = CGPoint(x: currL.x + (prevL.x - currL.x) * 0.22, y: currL.y + (prevL.y - currL.y) * 0.22)
-                    r0 = CGPoint(x: currR.x + (prevR.x - currR.x) * 0.22, y: currR.y + (prevR.y - currR.y) * 0.22)
-                } else {
-                    l0 = pt(ribbon.leftEdge[0])
-                    r0 = pt(ribbon.rightEdge[0])
-                }
-                let l1 = pt(ribbon.leftEdge[i + 1])
-                let r1 = pt(ribbon.rightEdge[i + 1])
+                let l0 = pt(samplePolyline(ribbon.leftEdge, at: u0))
+                let l1 = pt(samplePolyline(ribbon.leftEdge, at: u1))
+                let r1 = pt(samplePolyline(ribbon.rightEdge, at: u1))
+                let r0 = pt(samplePolyline(ribbon.rightEdge, at: u0))
 
                 let quad = CGMutablePath()
                 quad.move(to: l0)
@@ -261,58 +279,23 @@ enum CamCutHUDRenderer {
                 quad.addLine(to: r0)
                 quad.closeSubpath()
 
-                let phase0 = pow(u0, 1.14) * 1.48 + scrollOffset
-                let phase1 = pow(u1, 1.14) * 1.48 + scrollOffset
-                let c0 = rainbowSpectrumColor(at: phase0, alpha: 1.0).cgColor
-                let c1 = rainbowSpectrumColor(at: phase1, alpha: 1.0).cgColor
-                let pStart = pt(ribbon.centerLine[i])
-                let pEnd = pt(ribbon.centerLine[i + 1])
-
-                ctx.saveGState()
+                let phase = pow(uMid, 1.55) * 2.05 + scrollOffset
+                ctx.setFillColor(rainbowSpectrumColor(at: phase, alpha: 1.0).cgColor)
                 ctx.addPath(quad)
-                ctx.clip()
-                if hypot(pEnd.x - pStart.x, pEnd.y - pStart.y) > 0.15,
-                   let segGrad = CGGradient(colorsSpace: colorSpace, colors: [c0, c1] as CFArray, locations: [0.0, 1.0]) {
-                    ctx.drawLinearGradient(segGrad, start: pStart, end: pEnd, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                } else {
-                    ctx.setFillColor(c0)
-                    ctx.fill(viewportRect)
-                }
-                ctx.restoreGState()
+                ctx.fillPath()
             }
-
-            // Subtle 3D holographic inner luminous spine down the center of the FSD Rainbow Road
-            let spinePath = CGMutablePath()
-            for i in 0..<count {
-                let l = ribbon.leftEdge[i]
-                let c = ribbon.centerLine[i]
-                let p = TrajectoryPoint2D(xNorm: c.xNorm + (l.xNorm - c.xNorm) * 0.42, yNorm: c.yNorm)
-                if i == 0 { spinePath.move(to: pt(p)) } else { spinePath.addLine(to: pt(p)) }
-            }
-            for i in stride(from: count - 1, through: 0, by: -1) {
-                let r = ribbon.rightEdge[i]
-                let c = ribbon.centerLine[i]
-                let p = TrajectoryPoint2D(xNorm: c.xNorm + (r.xNorm - c.xNorm) * 0.42, yNorm: c.yNorm)
-                spinePath.addLine(to: pt(p))
-            }
-            spinePath.closeSubpath()
-            ctx.saveGState()
-            ctx.setBlendMode(.plusLighter)
-            ctx.setFillColor(UIColor(white: 1.0, alpha: 0.14).cgColor)
-            ctx.addPath(spinePath)
-            ctx.fillPath()
             ctx.restoreGState()
 
-            // Smooth distance alpha fade into road surface (rich near bottom -> dissolves softly at top edge)
+            // Clean CamCut-like road translucency profile: rich & uniform over road, feathering smoothly at top horizon edge
             let maskColors: [CGColor] = [
-                UIColor(white: 1.0, alpha: 0.72).cgColor,
-                UIColor(white: 1.0, alpha: 0.56).cgColor,
-                UIColor(white: 1.0, alpha: 0.24).cgColor,
+                UIColor(white: 1.0, alpha: 0.74).cgColor,
+                UIColor(white: 1.0, alpha: 0.64).cgColor,
+                UIColor(white: 1.0, alpha: 0.28).cgColor,
                 UIColor(white: 1.0, alpha: 0.0).cgColor
             ]
             ctx.saveGState()
             ctx.setBlendMode(.destinationIn)
-            if let maskGrad = CGGradient(colorsSpace: colorSpace, colors: maskColors as CFArray, locations: [0.0, 0.52, 0.84, 1.0]) {
+            if let maskGrad = CGGradient(colorsSpace: colorSpace, colors: maskColors as CFArray, locations: [0.0, 0.66, 0.89, 1.0]) {
                 ctx.drawLinearGradient(maskGrad, start: nearPt, end: farPt, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
             ctx.restoreGState()
@@ -323,40 +306,10 @@ enum CamCutHUDRenderer {
                 drawBrakeNearGlow(in: ctx, nearPt: nearPt, farPt: farPt, colorSpace: colorSpace)
             }
             ctx.restoreGState()
-
-            // Soft luminous rainbow outer edge glow (no harsh solid outline)
-            let railCount = Int(Double(count) * 0.92)
-            if railCount >= 2 {
-                ctx.saveGState()
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-                ctx.setLineWidth(1.8 * s)
-                ctx.setLineCap(.round)
-                for edge in [ribbon.leftEdge, ribbon.rightEdge] {
-                    for i in 0..<(railCount - 1) {
-                        let uMid = (Double(i) + 0.5) / Double(count - 1)
-                        let segCol = rainbowSpectrumColor(at: pow(uMid, 1.14) * 1.48 + scrollOffset, alpha: 1.0)
-                        ctx.setStrokeColor(segCol.cgColor)
-                        ctx.move(to: pt(edge[i]))
-                        ctx.addLine(to: pt(edge[i + 1]))
-                        ctx.strokePath()
-                    }
-                }
-                let railMask: [CGColor] = [
-                    UIColor(white: 1.0, alpha: 0.58).cgColor,
-                    UIColor(white: 1.0, alpha: 0.28).cgColor,
-                    UIColor(white: 1.0, alpha: 0.0).cgColor
-                ]
-                ctx.setBlendMode(.destinationIn)
-                if let rGrad = CGGradient(colorsSpace: colorSpace, colors: railMask as CFArray, locations: [0.0, 0.60, 1.0]) {
-                    ctx.drawLinearGradient(rGrad, start: nearPt, end: farPt, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                }
-                ctx.endTransparencyLayer()
-                ctx.restoreGState()
-            }
             return
         }
 
-        // Classic Electric Blue (FSD/AP) or Translucent Silver-White (Manual) — flush at bottom yNorm=1.0, soft CamCut glow
+        // Borderless Classic Electric Blue (FSD/AP) or Translucent Silver-White (Manual) — matches CamCut 1:1
         ctx.saveGState()
         ctx.addPath(fullPoly)
         ctx.clip()
@@ -364,21 +317,21 @@ enum CamCutHUDRenderer {
         let baseColors: [CGColor]
         if ribbon.isAutonomous {
             baseColors = [
-                UIColor(red: 48/255, green: 124/255, blue: 248/255, alpha: 0.58).cgColor,
-                UIColor(red: 68/255, green: 144/255, blue: 252/255, alpha: 0.42).cgColor,
-                UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.16).cgColor,
+                UIColor(red: 48/255, green: 124/255, blue: 248/255, alpha: 0.62).cgColor,
+                UIColor(red: 64/255, green: 138/255, blue: 252/255, alpha: 0.50).cgColor,
+                UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.20).cgColor,
                 UIColor(red: 147/255, green: 197/255, blue: 253/255, alpha: 0.0).cgColor
             ]
         } else {
             baseColors = [
-                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.34).cgColor,
-                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.20).cgColor,
-                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.08).cgColor,
+                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.36).cgColor,
+                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.24).cgColor,
+                UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.10).cgColor,
                 UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.0).cgColor
             ]
         }
 
-        if let grad = CGGradient(colorsSpace: colorSpace, colors: baseColors as CFArray, locations: [0.0, 0.52, 0.84, 1.0]) {
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: baseColors as CFArray, locations: [0.0, 0.64, 0.88, 1.0]) {
             ctx.drawLinearGradient(grad, start: nearPt, end: farPt, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         }
 
@@ -386,15 +339,6 @@ enum CamCutHUDRenderer {
             drawBrakeNearGlow(in: ctx, nearPt: nearPt, farPt: farPt, colorSpace: colorSpace)
         }
         ctx.restoreGState()
-
-        let railCount = Int(Double(count) * 0.85)
-        guard railCount >= 2 else { return }
-        let railColor = ribbon.isAutonomous
-            ? UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.34)
-            : UIColor(white: 0.94, alpha: 0.24)
-
-        strokeRibbonEdge(in: ctx, edge: ribbon.leftEdge, count: railCount, project: pt, color: railColor, width: 1.4 * s)
-        strokeRibbonEdge(in: ctx, edge: ribbon.rightEdge, count: railCount, project: pt, color: railColor, width: 1.4 * s)
     }
 
     private static func buildFullRibbonPath(
@@ -430,29 +374,6 @@ enum CamCutHUDRenderer {
         if let bGrad = CGGradient(colorsSpace: colorSpace, colors: brakeColors as CFArray, locations: [0.0, 1.0]) {
             ctx.drawLinearGradient(bGrad, start: nearPt, end: midBrakeEnd, options: [])
         }
-    }
-
-    private static func strokeRibbonEdge(
-        in ctx: CGContext,
-        edge: [TrajectoryPoint2D],
-        count: Int,
-        project: (TrajectoryPoint2D) -> CGPoint,
-        color: UIColor,
-        width: CGFloat
-    ) {
-        let railPath = CGMutablePath()
-        railPath.move(to: project(edge[0]))
-        for i in 1..<count {
-            railPath.addLine(to: project(edge[i]))
-        }
-        ctx.saveGState()
-        ctx.addPath(railPath)
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(width)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.strokePath()
-        ctx.restoreGState()
     }
 
     // MARK: - 3A. CamCut Full-Width Bottom-Docked Telemetry Charts (Stacked Lanes & Multi-Curve Overlay)

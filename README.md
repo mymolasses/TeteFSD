@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.6.2-b12.ipa`、`TeteFSD-v1.6.1-b11.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.6.3-b13.ipa`、`TeteFSD-v1.6.2-b12.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,8 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.6.3` (Build 13)**：
+  - **纯净无白线、无描边 3D 透视「FSD 彩虹之路」重制**：彻底移除轨迹中央突兀的白色高光条与两侧多余外框线，升级为 **128 段无接缝曲率自适应透视切片 + 8 色高饱和色带平台插值**（近宽远窄真实 3D 路面透视压缩，色彩通透纯粹、零接缝、零灰暗混色）。
 - **`v1.6.2` (Build 12)**：
   - **100% 保持原记录仪画面比例不裁切 & 动态拉伸底部走势图适配手机比例**：常规画面保持原行车记录仪视频比例完全不变；当走势图置于画面最下方或采用上下多机位分布时，严格保持每路监控画面自身原始比例零裁切，通过动态计算下方走势图高度使整体成片自动契合 `9:16` / `3:4` 手机竖屏比例；
   - **车机级 3D 透视「彩虹之路」贴底零留白优化**：轨迹起点精确贴齐视频画面最底边（`yNorm = 1.0`，消除底部空白间隙），升级为 `1/z` 透视均匀采样、特斯拉 7 色高透霓虹光谱与中央全息高光脊线，完整呈现车机同款贴地流动七彩光毯；
