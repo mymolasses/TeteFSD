@@ -11,6 +11,7 @@ struct DriveDetailView: View {
     let drive: DriveRecord
     @State private var track: [DriveTrackPoint] = []
     @State private var isLoadingTrack = true
+    @State private var showEraNote = false
 
     var body: some View {
         ScrollView {
@@ -130,29 +131,67 @@ struct DriveDetailView: View {
                 .frame(height: 8)
 
                 if let sampledKm = drive.sampledTotalKm, sampledKm > 0, drive.distanceKm - sampledKm > 0.15 {
-                    Text(String(format: "注：驻车时处于弱网/地库环境，末尾 %.2f km 尾数暂存车机缓存，已按已采样 %.2f km 区间自动校准。", drive.distanceKm - sampledKm, sampledKm))
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textSecondary)
-                        .lineSpacing(2.5)
+                    collapsibleDriveNote(
+                        title: "驻车尾数校准说明",
+                        detail: String(format: "驻车时处于弱网/地库环境，末尾 %.2f km 尾数暂存车机缓存，已按已采样 %.2f km 区间自动校准。", drive.distanceKm - sampledKm, sampledKm)
+                    )
                 }
             } else if era == .preFSD {
-                Text("该行程发生于你设定的 FSD 启用日期（\(actDate)）之前，系统已自动将其从 FSD 智驾总里程与占比分母中剔除，不会拉低你的 FSD 表现统计。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineSpacing(3.5)
+                collapsibleDriveNote(
+                    title: "未开通 FSD 期（不计入占比分母）",
+                    detail: "该行程发生于你设定的 FSD 启用日期（\(actDate)）之前，系统已自动将其从 FSD 智驾总里程与占比分母中剔除，不会拉低你的 FSD 表现统计。"
+                )
             } else if era == .postTelemetryPendingThreshold {
-                Text("该短途行程（< 1.61 km）停车时处于离线环境，暂未跨过特斯拉官方 1 英里遥测发包阈值；其里程已保存在车机硬件累加器中并自动计入总览累计表。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineSpacing(3.5)
+                collapsibleDriveNote(
+                    title: "短途离线缓存 · 自动计入总表",
+                    detail: "该短途行程（< 1.61 km）停车时处于离线环境，暂未跨过特斯拉官方 1 英里遥测发包阈值；其里程已保存在车机硬件累加器中并自动计入总览累计表。"
+                )
             } else {
-                Text("该行程发生于开通 FSD（\(actDate)）之后、\(telTime) 开启实时遥测之前。特斯拉官方接口仅提供车机累计 FSD 总里程，无法回溯历史单次行程明细；本段里程已通过车机硬件总表显自动纳入「FSD 启用以来」总占比。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineSpacing(3.5)
+                collapsibleDriveNote(
+                    title: "开启实时遥测前行程 · 已计入全量总表",
+                    detail: "该行程发生于开通 FSD（\(actDate)）之后、\(telTime) 开启实时遥测之前。特斯拉官方接口仅提供车机累计 FSD 总里程，无法回溯历史单次行程明细；本段里程已通过车机硬件总表显自动纳入「FSD 启用以来」总占比。"
+                )
             }
         }
         .surfaceCard(padding: 18)
+    }
+
+    private func collapsibleDriveNote(title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showEraNote.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Spacer()
+                    Text(showEraNote ? "收起" : "展开")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Image(systemName: showEraNote ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(TetePalette.accent)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showEraNote {
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(3)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
     private var driveMetricsCard: some View {

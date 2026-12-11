@@ -12,6 +12,7 @@ private enum DrivesFilterMode: String, CaseIterable {
 struct DrivesTabView: View {
     @EnvironmentObject var store: AppStore
     @State private var filterMode: DrivesFilterMode = .all
+    @State private var showEraExplanation = false
 
     private var postActivationDrives: [DriveRecord] {
         FSDAnalyticsAggregator.filterPostActivationDrives(store.drives, activatedAt: store.fsdActivatedAt).active
@@ -86,17 +87,40 @@ struct DrivesTabView: View {
     private var eraLegendStrip: some View {
         let actDate = store.fsdActivatedDateString ?? "启用日"
         let telTime = store.telemetryEnabledDisplayText ?? "开启遥测"
-        return HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "info.circle")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(TetePalette.accent)
-                .padding(.top, 1)
-            Text("口径说明：\(actDate) 前标为「未开通 FSD」不计入占比；\(actDate) 至 \(telTime) 前无官方单程明细，已按车机总表计入总览；\(telTime) 起每段新行程独立计算 FSD%。")
-                .font(.system(size: 11))
-                .foregroundStyle(TetePalette.textSecondary)
-                .lineSpacing(2.5)
+        return VStack(alignment: .leading, spacing: 7) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showEraExplanation.toggle()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Text("FSD 记录统计口径说明")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Spacer()
+                    Text(showEraExplanation ? "收起" : "展开")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Image(systemName: showEraExplanation ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(TetePalette.accent)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showEraExplanation {
+                Text("\(actDate) 前标为「未开通 FSD」不计入占比；\(actDate) 至 \(telTime) 前无官方单程明细，已按车机总表计入总览；\(telTime) 起每段新行程独立计算 FSD%。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(2.5)
+            }
         }
-        .padding(11)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }

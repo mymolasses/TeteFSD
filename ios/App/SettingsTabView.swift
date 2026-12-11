@@ -25,6 +25,7 @@ struct SettingsTabView: View {
                     notificationCard
                     fleetWizardCard
                     grafanaCard
+                    aboutVersionCard
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -132,7 +133,7 @@ struct SettingsTabView: View {
                     Text("新行程 FSD 秒级推送")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text("挂 P 档驻车后自动刷新尾数、计算双口径占比并推送")
+                    Text("挂 P 档驻车后自动刷新尾数、计算 FSD 占比并推送")
                         .font(.system(size: 12))
                         .foregroundStyle(TetePalette.textSecondary)
                 }
@@ -351,6 +352,50 @@ struct SettingsTabView: View {
                 } catch {
                     store.showToast(error.localizedDescription, isError: true)
                     throw error
+                }
+            }
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private var appVersionLabel: String {
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.6.2"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "12"
+        return "v\(ver) (Build \(build))"
+    }
+
+    private var aboutVersionCard: some View {
+        let fsdVer = store.fsdSummary?.fsdVersion
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("关于 TeteFSD")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text("国服 Fleet Telemetry 智驾统计 · CamCut 行车影像套件")
+                        .font(.system(size: 12))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+                Spacer()
+                Text(appVersionLabel)
+                    .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(TetePalette.accentSoft, in: Capsule())
+                    .foregroundStyle(TetePalette.accent)
+            }
+
+            if let fsdVer, !fsdVer.isEmpty {
+                let formatted = fsdVer.hasPrefix("202") ? "固件 \(fsdVer)" : (fsdVer.lowercased().hasPrefix("v") ? "FSD \(fsdVer)" : "FSD v\(fsdVer)")
+                Divider().overlay(TetePalette.hairline)
+                HStack {
+                    Text("当前绑定车辆智驾版本")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Spacer()
+                    Text(formatted)
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
                 }
             }
         }

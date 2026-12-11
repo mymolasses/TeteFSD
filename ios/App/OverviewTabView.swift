@@ -8,6 +8,7 @@ struct OverviewTabView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("tetefsd.themeMode") private var themeModeRaw: String = AppThemeMode.system.rawValue
+    @State private var showFSDBreakdownNote = false
 
     var body: some View {
         NavigationStack {
@@ -15,12 +16,7 @@ struct OverviewTabView: View {
                 VStack(spacing: 16) {
                     headerBar
                     vehicleHeroCard
-                    NavigationLink {
-                        FSDAnalyticsView()
-                    } label: {
-                        fsdOverviewCard
-                    }
-                    .buttonStyle(PressableScaleStyle())
+                    fsdOverviewSection
                     telemetryGridCard
                     vehicleMapCard
                 }
@@ -88,9 +84,10 @@ struct OverviewTabView: View {
 
     private var subtitleText: String {
         if let dt = store.overview?.updatedAt {
-            return "数据更新于 " + dt.formatted(date: .omitted, time: .shortened)
+            let t = dt.formatted(date: .omitted, time: .shortened)
+            return store.isLoading ? "正在同步最新车况 · 上次更新 \(t)" : "数据更新于 \(t)"
         }
-        return "下拉刷新同步实时车况"
+        return store.isLoading ? "正在同步实时车况..." : "下拉刷新同步实时车况"
     }
 
     private var vehicleHeroCard: some View {
@@ -149,7 +146,7 @@ struct OverviewTabView: View {
         .surfaceCard(padding: 20)
     }
 
-    private var fsdOverviewCard: some View {
+    private var fsdOverviewSection: some View {
         let sum = store.fsdSummary
         let pct = sum?.fsdPercentage ?? computedLocalFSDPercentage
         let fsdKm = sum?.fsdKm ?? computedLocalFSDKm
@@ -164,127 +161,165 @@ struct OverviewTabView: View {
         let untrackedFsd = sum?.untrackedFsdKm ?? max(0, fsdKm - trackedFsd)
         let preExcluded = sum?.preFsdExcludedKm ?? 0
 
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("FSD 智驾表现")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    if let actDate {
-                        Text("自 \(actDate) 启用以来 · 已剔除开通前里程")
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
-                }
-                Spacer()
-                if let ver = sum?.fsdVersion, !ver.isEmpty {
-                    let label = ver.hasPrefix("202") ? "固件 \(ver)" : (ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)")
-                    Text(label)
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(TetePalette.accentSoft, in: Capsule())
-                        .foregroundStyle(TetePalette.accent)
-                }
-                HStack(spacing: 3) {
-                    Text("日/月/年/全量")
-                        .font(.system(size: 12, weight: .medium))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(TetePalette.textSecondary)
-            }
-
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(String(format: "%.1f", pct))
-                            .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
-                        Text("%")
-                            .font(.system(size: 20, weight: .semibold, design: .rounded))
-                    }
-                    .foregroundStyle(TetePalette.accent)
-                    Text(actDate != nil ? "FSD 启用以来真实总占比" : "累计智驾里程占比")
-                        .font(.system(size: 12))
-                        .foregroundStyle(TetePalette.textSecondary)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(String(format: "%.1f km", fsdKm))
-                        .font(.system(size: 17, weight: .bold).monospacedDigit())
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text(
-                        actDate != nil
-                            ? String(format: "启用后总行驶 %.1f km", totalKm)
-                            : String(format: "共统计 %.1f km · %d 段", totalKm, count)
-                    )
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
-                }
-            }
-
-            VStack(spacing: 8) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(TetePalette.subtle)
-                        Capsule()
-                            .fill(TetePalette.accent)
-                            .frame(width: geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0)
-                    }
-                }
-                .frame(height: 8)
-
-                HStack {
-                    Text(String(format: "FSD 智驾 %.1f km", fsdKm))
-                    Spacer()
-                    Text(String(format: "人工驾驶 %.1f km", manualKm))
-                }
-                .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(TetePalette.textSecondary)
-            }
-
-            // 三阶段数据口径拆解条
-            if sum != nil {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Circle().fill(TetePalette.accent).frame(width: 6, height: 6)
-                        Text("已开遥测单程" + (telTime.map { " (\($0)起)" } ?? ""))
-                            .foregroundStyle(TetePalette.textSecondary)
-                        Spacer()
-                        Text(
-                            count > 0
-                                ? String(format: "%d段 · FSD %.1f / %.1f km", count, trackedFsd, trackedTotal)
-                                : "新行程停车自动逐段记录"
-                        )
-                        .foregroundStyle(TetePalette.textPrimary)
-                    }
-                    if untrackedTotal > 0.05 {
-                        HStack {
-                            Circle().fill(TetePalette.emerald).frame(width: 6, height: 6)
-                            Text("未开遥测期累计" + (actDate.map { " (\($0)起)" } ?? ""))
-                                .foregroundStyle(TetePalette.textSecondary)
-                            Spacer()
-                            Text(String(format: "FSD %.1f / %.1f km", untrackedFsd, untrackedTotal))
+        return VStack(alignment: .leading, spacing: 14) {
+            NavigationLink {
+                FSDAnalyticsView()
+            } label: {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("FSD 智驾表现")
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(TetePalette.textPrimary)
+                            if let actDate {
+                                Text("自 \(actDate) 启用以来 · 已剔除开通前里程")
+                                    .font(.system(size: 11).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                            }
+                        }
+                        Spacer()
+                        if let ver = sum?.fsdVersion, !ver.isEmpty {
+                            let label = ver.hasPrefix("202") ? "固件 \(ver)" : (ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)")
+                            Text(label)
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(TetePalette.accentSoft, in: Capsule())
+                                .foregroundStyle(TetePalette.accent)
+                        }
+                        HStack(spacing: 3) {
+                            Text("日/月/年/全量")
+                                .font(.system(size: 12, weight: .medium))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.textSecondary)
+                    }
+
+                    HStack(alignment: .bottom) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                                Text(String(format: "%.1f", pct))
+                                    .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
+                                Text("%")
+                                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(TetePalette.accent)
+                            Text(actDate != nil ? "FSD 启用以来真实总占比" : "累计智驾里程占比")
+                                .font(.system(size: 12))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text(String(format: "%.1f km", fsdKm))
+                                .font(.system(size: 17, weight: .bold).monospacedDigit())
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Text(
+                                actDate != nil
+                                    ? String(format: "启用后总行驶 %.1f km", totalKm)
+                                    : String(format: "共统计 %.1f km · %d 段", totalKm, count)
+                            )
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
                         }
                     }
-                    if let actDate {
-                        HStack {
-                            Circle().fill(TetePalette.textTertiary).frame(width: 6, height: 6)
-                            Text("未开通 FSD 期 (\(actDate)前)")
-                                .foregroundStyle(TetePalette.textSecondary)
-                            Spacer()
-                            Text(
-                                preExcluded > 0.5
-                                    ? String(format: "已剔除 %.0f km 不计入分母", preExcluded)
-                                    : "已自动剔除不计入分母"
-                            )
-                            .foregroundStyle(TetePalette.textTertiary)
+
+                    VStack(spacing: 8) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(TetePalette.subtle)
+                                Capsule()
+                                    .fill(TetePalette.accent)
+                                    .frame(width: geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0)
+                            }
                         }
+                        .frame(height: 8)
+
+                        HStack {
+                            Text(String(format: "FSD 智驾 %.1f km", fsdKm))
+                            Spacer()
+                            Text(String(format: "人工驾驶 %.1f km", manualKm))
+                        }
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
                     }
                 }
-                .font(.system(size: 11).monospacedDigit())
-                .padding(11)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableScaleStyle())
+
+            // 三阶段数据口径说明（默认折叠隐藏，点击展开全部）
+            if sum != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showFSDBreakdownNote.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(TetePalette.accent)
+                            Text("FSD 统计口径与阶段明细")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+                            Spacer()
+                            Text(showFSDBreakdownNote ? "收起" : "展开")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(TetePalette.accent)
+                            Image(systemName: showFSDBreakdownNote ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(TetePalette.accent)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showFSDBreakdownNote {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Circle().fill(TetePalette.accent).frame(width: 6, height: 6)
+                                Text("已开遥测单程" + (telTime.map { " (\($0)起)" } ?? ""))
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                Spacer()
+                                Text(
+                                    count > 0
+                                        ? String(format: "%d段 · FSD %.1f / %.1f km", count, trackedFsd, trackedTotal)
+                                        : "新行程停车自动逐段记录"
+                                )
+                                .foregroundStyle(TetePalette.textPrimary)
+                            }
+                            if untrackedTotal > 0.05 {
+                                HStack {
+                                    Circle().fill(TetePalette.emerald).frame(width: 6, height: 6)
+                                    Text("未开遥测期累计" + (actDate.map { " (\($0)起)" } ?? ""))
+                                        .foregroundStyle(TetePalette.textSecondary)
+                                    Spacer()
+                                    Text(String(format: "FSD %.1f / %.1f km", untrackedFsd, untrackedTotal))
+                                        .foregroundStyle(TetePalette.textPrimary)
+                                }
+                            }
+                            if let actDate {
+                                HStack {
+                                    Circle().fill(TetePalette.textTertiary).frame(width: 6, height: 6)
+                                    Text("未开通 FSD 期 (\(actDate)前)")
+                                        .foregroundStyle(TetePalette.textSecondary)
+                                    Spacer()
+                                    Text(
+                                        preExcluded > 0.5
+                                            ? String(format: "已剔除 %.0f km 不计入分母", preExcluded)
+                                            : "已自动剔除不计入分母"
+                                    )
+                                    .foregroundStyle(TetePalette.textTertiary)
+                                }
+                            }
+                        }
+                        .font(.system(size: 11).monospacedDigit())
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
                 .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 

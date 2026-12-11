@@ -27,7 +27,7 @@ public struct AppConfiguration: Codable, Equatable, Sendable {
     }
 }
 
-public struct VehicleOverview: Equatable, Sendable {
+public struct VehicleOverview: Codable, Equatable, Sendable {
     public var carName: String
     public var vin: String
     public var model: String
@@ -107,7 +107,7 @@ public enum DriveFSDEra: String, Equatable, Sendable {
     case telemetryTracked
 }
 
-public struct DriveRecord: Identifiable, Equatable, Sendable {
+public struct DriveRecord: Identifiable, Codable, Equatable, Sendable {
     public var id: Int
     public var startDate: Date
     public var endDate: Date?
@@ -226,7 +226,7 @@ public struct DriveTrackPoint: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct ChargeRecord: Identifiable, Equatable, Sendable {
+public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
     public var id: Int
     public var startDate: Date
     public var endDate: Date?
@@ -384,5 +384,30 @@ public struct FleetSetupStatus: Codable, Equatable, Sendable {
         case fsdActivatedOdometerKm = "fsd_activated_odometer_km"
         case currentOdometerKm = "current_odometer_km"
         case telemetryEnabledAt = "telemetry_enabled_at"
+    }
+}
+
+public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
+    public var overview: VehicleOverview?
+    public var drives: [DriveRecord]
+    public var charges: [ChargeRecord]
+    public var fsdSummary: FSDSummary?
+    public var fleetStatus: FleetSetupStatus?
+    public var cachedAt: Date
+
+    public init(
+        overview: VehicleOverview? = nil,
+        drives: [DriveRecord] = [],
+        charges: [ChargeRecord] = [],
+        fsdSummary: FSDSummary? = nil,
+        fleetStatus: FleetSetupStatus? = nil,
+        cachedAt: Date = Date()
+    ) {
+        self.overview = overview
+        self.drives = drives
+        self.charges = charges
+        self.fsdSummary = fsdSummary
+        self.fleetStatus = fleetStatus
+        self.cachedAt = cachedAt
     }
 }

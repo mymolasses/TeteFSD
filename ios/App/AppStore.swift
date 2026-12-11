@@ -29,6 +29,7 @@ final class AppStore: ObservableObject {
     let companion = CompanionClient()
 
     private let configKey = "tetefsd.appConfig.v1"
+    private let cacheFileName = "tetefsd_dashboard_cache_v1.json"
     private var sseTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     #if os(iOS)
@@ -86,6 +87,42 @@ final class AppStore: ObservableObject {
                 carID: 1
             )
         }
+        loadCachedDashboardSnapshot()
+    }
+
+    private static var dashboardCacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("tetefsd_dashboard_cache_v1.json")
+    }
+
+    private func loadCachedDashboardSnapshot() {
+        guard let url = Self.dashboardCacheURL,
+              let data = try? Data(contentsOf: url),
+              let snap = try? JSONDecoder().decode(DashboardCacheSnapshot.self, from: data) else {
+            return
+        }
+        if let ov = snap.overview { self.overview = ov }
+        if !snap.drives.isEmpty { self.drives = snap.drives }
+        if !snap.charges.isEmpty { self.charges = snap.charges }
+        if let sum = snap.fsdSummary { self.fsdSummary = sum }
+        if let flt = snap.fleetStatus { self.fleetStatus = flt }
+    }
+
+    private func persistDashboardSnapshot() {
+        guard let url = Self.dashboardCacheURL else { return }
+        let snap = DashboardCacheSnapshot(
+            overview: overview,
+            drives: drives,
+            charges: charges,
+            fsdSummary: fsdSummary,
+            fleetStatus: fleetStatus,
+            cachedAt: Date()
+        )
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snap) {
+                try? data.write(to: url, options: [.atomic])
+            }
+        }
     }
 
     private func saveConfig() {
@@ -127,7 +164,11 @@ final class AppStore: ObservableObject {
             await NotificationManager.shared.deliverNewNotifications(ntf)
         }
 
-        if ov == nil && drv == nil {
+        if ov != nil || drv != nil || sum != nil || flt != nil {
+            persistDashboardSnapshot()
+        }
+
+        if ov == nil && drv == nil && self.overview == nil && self.drives.isEmpty {
             showToast("无法连接 Grafana，请检查网络或 Token", isError: true)
         }
     }

@@ -203,69 +203,49 @@ public struct DashcamCanvasLayout: Equatable, Sendable {
 
         let evenBarH: Int
         if position.isOutsideVideo {
-            let rawBar = Int((40.0 * scale).rounded())
-            evenBarH = max(34, (rawBar + 1) & ~1)
+            let rawBar = Int((44.0 * scale).rounded())
+            evenBarH = max(38, (rawBar + 1) & ~1)
         } else {
             evenBarH = 0
         }
+
+        // Always preserve 100% of the uncropped camera stage height (actual camera frame aspect ratio never changes!)
+        let baseEvenH = max(240, rawH & ~1)
 
         let effectiveLanes = (bottomChartLaneCount <= 0)
             ? 0
             : ((bottomChartMode == .overlaidSingle) ? 1 : bottomChartLaneCount)
 
-        let shouldLockPortrait9x16 =
-            (aspectMode == .portrait9x16) ||
-            layout.isVerticalSplit ||
-            (effectiveLanes >= 3)
-
-        if shouldLockPortrait9x16 {
-            // Lock final total canvas (video + statusBar + bottomChart) to clean 9:16 smartphone screen ratio!
-            let targetTotalH = max(480, (Int((Double(evenW) * 16.0 / 9.0).rounded()) + 1) & ~1)
-            let evenChartH: Int
-            if effectiveLanes <= 0 {
-                evenChartH = 0
-            } else if effectiveLanes == 1 {
-                let rawC = Int((Double(targetTotalH) * 0.20).rounded())
-                evenChartH = max(72, (rawC + 1) & ~1)
-            } else if effectiveLanes == 2 {
-                let rawC = Int((Double(targetTotalH) * 0.28).rounded())
-                evenChartH = max(120, (rawC + 1) & ~1)
-            } else if effectiveLanes == 3 {
-                let rawC = Int((Double(targetTotalH) * 0.35).rounded())
-                evenChartH = max(150, (rawC + 1) & ~1)
-            } else {
-                let rawC = Int((Double(targetTotalH) * 0.40).rounded())
-                evenChartH = max(180, (rawC + 1) & ~1)
-            }
-            let evenVideoH = max(240, (targetTotalH - evenBarH - evenChartH) & ~1)
-            return DashcamCanvasLayout(
-                videoWidth: evenW,
-                videoHeight: evenVideoH,
-                statusBarHeight: evenBarH,
-                bottomChartHeight: evenChartH
-            )
-        }
-
-        // Single/Horizontal video + 1..2 bottom charts -> clean 3:4 (or 4:5) CamCut mobile portrait ratio without side-cropping video
-        let baseEvenH = max(240, rawH & ~1)
-        if effectiveLanes > 0 {
-            let targetAspect = (effectiveLanes == 1) ? (4.0 / 5.0) : (3.0 / 4.0)
-            let targetTotalH = max(baseEvenH + evenBarH + 80, (Int((Double(evenW) / targetAspect).rounded()) + 1) & ~1)
-            let rawChartH = targetTotalH - baseEvenH - evenBarH
-            let evenChartH = max(80, (rawChartH + 1) & ~1)
+        // Normal case without bottom-docked chart: keep exact original video stage height + optional outside status bar
+        guard effectiveLanes > 0 else {
             return DashcamCanvasLayout(
                 videoWidth: evenW,
                 videoHeight: baseEvenH,
                 statusBarHeight: evenBarH,
-                bottomChartHeight: evenChartH
+                bottomChartHeight: 0
             )
         }
+
+        // Bottom-docked chart active (or combined with vertical multi-cam split):
+        // Keep baseEvenH (actual video aspect ratio) untouched, and size bottomChartHeight so the total canvas
+        // forms an authentic smartphone portrait ratio (9:16 for >=2 lanes / vertical split / portrait9x16, or 3:4 for 1 lane).
+        let useFullPhone9x16 =
+            (aspectMode == .portrait9x16) ||
+            layout.isVerticalSplit ||
+            (effectiveLanes >= 2)
+
+        let targetAspect: Double = useFullPhone9x16 ? (9.0 / 16.0) : (3.0 / 4.0)
+        let desiredTotalH = (Int((Double(evenW) / targetAspect).rounded()) + 1) & ~1
+        let minPerLane = Int((88.0 * scale).rounded())
+        let minChartH = max(84, (effectiveLanes * minPerLane + 1) & ~1)
+        let rawChartH = max(minChartH, desiredTotalH - baseEvenH - evenBarH)
+        let evenChartH = (rawChartH + 1) & ~1
 
         return DashcamCanvasLayout(
             videoWidth: evenW,
             videoHeight: baseEvenH,
             statusBarHeight: evenBarH,
-            bottomChartHeight: 0
+            bottomChartHeight: evenChartH
         )
     }
 }
@@ -568,9 +548,9 @@ public enum DashcamMultiCamLayout: String, CaseIterable, Identifiable, Sendable 
             ]
         case .topMainBottomPair:
             return [
-                DashcamLayoutSlot(index: 0, positionTitle: "上方主画面", xNorm: 0, yNorm: 0, widthNorm: 1.0, heightNorm: 0.58, isOverlayPiP: false, preferredAngles: [.front]),
-                DashcamLayoutSlot(index: 1, positionTitle: "左下分屏", xNorm: 0, yNorm: 0.58, widthNorm: 0.5, heightNorm: 0.42, isOverlayPiP: false, preferredAngles: [.leftRepeater, .leftPillar, .back]),
-                DashcamLayoutSlot(index: 2, positionTitle: "右下分屏", xNorm: 0.5, yNorm: 0.58, widthNorm: 0.5, heightNorm: 0.42, isOverlayPiP: false, preferredAngles: [.rightRepeater, .rightPillar, .back])
+                DashcamLayoutSlot(index: 0, positionTitle: "上方主画面", xNorm: 0, yNorm: 0, widthNorm: 1.0, heightNorm: 2.0 / 3.0, isOverlayPiP: false, preferredAngles: [.front]),
+                DashcamLayoutSlot(index: 1, positionTitle: "左下分屏", xNorm: 0, yNorm: 2.0 / 3.0, widthNorm: 0.5, heightNorm: 1.0 / 3.0, isOverlayPiP: false, preferredAngles: [.leftRepeater, .leftPillar, .back]),
+                DashcamLayoutSlot(index: 2, positionTitle: "右下分屏", xNorm: 0.5, yNorm: 2.0 / 3.0, widthNorm: 0.5, heightNorm: 1.0 / 3.0, isOverlayPiP: false, preferredAngles: [.rightRepeater, .rightPillar, .back])
             ]
         case .quadGrid:
             return [
@@ -591,8 +571,12 @@ public enum DashcamMultiCamLayout: String, CaseIterable, Identifiable, Sendable 
         switch self {
         case .single, .pipTopRight, .pipTopLeft, .tripleBlindSpot, .quadGrid:
             return a
-        case .splitTopBottom, .topMainBottomPair:
-            return 9.0 / 16.0
+        case .splitTopBottom:
+            // Two full-width uncropped cameras stacked vertically: W / (2 * W / a) = a / 2
+            return a / 2.0
+        case .topMainBottomPair:
+            // Full-width top main (W / a) + two half-width bottom cameras (0.5 * W / a): W / (1.5 * W / a) = a / 1.5
+            return a / 1.5
         }
     }
 
@@ -735,15 +719,17 @@ public enum DashcamTrajectoryProjector {
         let wheelRad = min(0.65, max(-0.65, rawWheelRad))
         let curvature = tan(wheelRad) / wheelbaseMeters
 
-        let lookaheadMeters = min(38.0, max(11.0, 10.0 + max(0, frame.speedMps) * 1.25))
-        let nearMeters = 1.85
-        let steps = 36
+        let farMeters = min(13.5, max(7.4, 7.0 + max(0, frame.speedMps) * 0.24))
+        let nearMeters = 1.70
+        let steps = 40
 
-        let horizonY = 0.545
-        let cameraHeight = 1.38
-        let focalY = 0.56
+        // Calibrated so z = nearMeters (1.70m) maps strictly to yNorm = 1.000 (0.56 + 0.55 * 1.36 / 1.70 = 1.000),
+        // eliminating any empty gap at the bottom edge of the video frame!
+        let horizonY = 0.56
+        let cameraHeight = 1.36
+        let focalY = 0.55
         let focalX = 0.44
-        let halfCarpetWidth = 0.84
+        let halfCarpetWidth = 0.85
 
         var leftPts: [TrajectoryPoint2D] = []
         var rightPts: [TrajectoryPoint2D] = []
@@ -752,14 +738,20 @@ public enum DashcamTrajectoryProjector {
         rightPts.reserveCapacity(steps)
         centerPts.reserveCapacity(steps)
 
+        let invNear = 1.0 / nearMeters
+        let invFar = 1.0 / farMeters
+
         for i in 0..<steps {
-            let t = Double(i) / Double(steps - 1)
-            let z = nearMeters + (lookaheadMeters - nearMeters) * t
+            let u = Double(i) / Double(steps - 1)
+            // Perspective-correct 1/z uniform screen-space stepping
+            let invZ = invNear + (invFar - invNear) * u
+            let z = 1.0 / invZ
             let centerX = 0.5 * curvature * z * z
             let leftX = centerX - halfCarpetWidth
             let rightX = centerX + halfCarpetWidth
 
-            let yNorm = min(0.95, max(0.55, horizonY + focalY * (cameraHeight / z)))
+            let rawY = (i == 0) ? 1.0 : (horizonY + focalY * (cameraHeight / z))
+            let yNorm = min(1.0, max(0.565, rawY))
             let cXNorm = min(0.98, max(0.02, 0.5 + focalX * (centerX / z)))
             let lXNorm = min(0.98, max(0.02, 0.5 + focalX * (leftX / z)))
             let rXNorm = min(0.98, max(0.02, 0.5 + focalX * (rightX / z)))

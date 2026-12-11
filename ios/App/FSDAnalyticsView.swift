@@ -7,6 +7,7 @@ struct FSDAnalyticsView: View {
     @EnvironmentObject var store: AppStore
     @State private var selectedPeriod: FSDAnalyticsPeriod = .daily
     @State private var selectedBucketID: String?
+    @State private var showCalibrationNote = false
 
     private var activationFilterResult: (active: [DriveRecord], excludedCount: Int, excludedKm: Double) {
         FSDAnalyticsAggregator.filterPostActivationDrives(store.drives, activatedAt: store.fsdActivatedAt)
@@ -261,22 +262,42 @@ struct FSDAnalyticsView: View {
             }
         }()
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: isAllTime ? "checkmark.shield.fill" : "info.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(TetePalette.accent)
-                Text(bannerTitle)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(TetePalette.textPrimary)
+        return VStack(alignment: .leading, spacing: 7) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showCalibrationNote.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isAllTime ? "checkmark.shield.fill" : "info.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(TetePalette.accent)
+                    Text(bannerTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer()
+                    Text(showCalibrationNote ? "收起" : "展开")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Image(systemName: showCalibrationNote ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(TetePalette.accent)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
-            Text(bannerBody)
-                .font(.system(size: 11))
-                .foregroundStyle(TetePalette.textSecondary)
-                .lineSpacing(2.5)
+            if showCalibrationNote {
+                Text(bannerBody)
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(2.5)
+            }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }

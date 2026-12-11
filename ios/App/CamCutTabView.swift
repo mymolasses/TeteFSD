@@ -536,14 +536,10 @@ struct CamCutTabView: View {
         DashcamBottomChartMode(rawValue: bottomChartModeRaw) ?? .stackedLanes
     }
 
-    private var aspectMode: DashcamAspectMode {
-        DashcamAspectMode(rawValue: aspectModeRaw) ?? .autoMobile
-    }
-
     private var currentCanvasGeometry: DashcamCanvasLayout {
         let stageAspect = vm.multiCamLayout.stageAspectRatio(singleCameraAspect: Double(vm.singleCameraAspectRatio))
         let baseW = 1000
-        let baseH = max(300, Int((Double(baseW) / max(0.4, stageAspect)).rounded()))
+        let baseH = max(300, Int((Double(baseW) / max(0.35, stageAspect)).rounded()))
         let bottomLanes = (showTimeSeriesChart && chartPlacement == .bottomDocked) ? selectedChartMetrics.count : 0
         return DashcamCanvasLayout.compute(
             videoWidth: baseW,
@@ -552,16 +548,16 @@ struct CamCutTabView: View {
             bottomChartLaneCount: bottomLanes,
             bottomChartMode: bottomChartMode,
             layout: vm.multiCamLayout,
-            aspectMode: aspectMode
+            aspectMode: .autoMobile
         )
     }
 
     private var activeAspectBadgeText: String {
         let ratio = totalPreviewAspectRatio
-        if abs(ratio - 9.0 / 16.0) < 0.04 { return "9:16 手机全屏比例" }
-        if abs(ratio - 3.0 / 4.0) < 0.04 { return "3:4 手机竖屏比例" }
-        if abs(ratio - 4.0 / 5.0) < 0.04 { return "4:5 手机竖屏比例" }
-        return String(format: "%.2f:1 原画比例", ratio)
+        if abs(ratio - 9.0 / 16.0) < 0.04 { return "9:16 手机竖屏 · 原画无裁切" }
+        if abs(ratio - 3.0 / 4.0) < 0.05 { return "3:4 手机竖屏 · 原画无裁切" }
+        if ratio < 1.0 { return "上下竖屏构图 · 原画无裁切" }
+        return "记录仪原画比例"
     }
 
     private var totalPreviewAspectRatio: CGFloat {
@@ -727,9 +723,8 @@ struct CamCutTabView: View {
         let bottomChartHeightFraction = CGFloat(canvasGeo.bottomChartHeight) / totalH
         let activeSlots = vm.multiCamLayout.slots
         let baseSlotCount = activeSlots.filter { !$0.isOverlayPiP }.count
-        let isPortraitStage = Double(canvasGeo.videoWidth) / Double(max(1, canvasGeo.videoHeight)) < 1.25
-        let useAspectFillBase = baseSlotCount > 1 || vm.multiCamLayout.isVerticalSplit || aspectMode == .portrait9x16 || isPortraitStage
-        let isTallPhoneCanvas = totalPreviewAspectRatio < 0.72
+        let useAspectFillBase = baseSlotCount > 1
+        let isTallPhoneCanvas = totalPreviewAspectRatio < 0.78
         let liveSlices: [DashcamTimeSeriesSlice] = showTimeSeriesChart
             ? DashcamTimeSeriesSampler.sampleMultiple(
                 frames: vm.seiFrames,
@@ -1041,40 +1036,14 @@ struct CamCutTabView: View {
                 }
             }
 
-            // Smartphone Portrait Aspect Ratio Selector
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text("成片画面比例")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TetePalette.textSecondary)
-                    Spacer()
-                    Text(activeAspectBadgeText)
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(TetePalette.accent)
-                }
-
-                HStack(spacing: 6) {
-                    ForEach(DashcamAspectMode.allCases) { mode in
-                        let selected = (aspectMode == mode)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                aspectModeRaw = mode.rawValue
-                            }
-                        } label: {
-                            Text(mode.title)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background(
-                                    selected ? TetePalette.accent : TetePalette.subtle,
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            HStack {
+                Image(systemName: totalPreviewAspectRatio < 1.0 ? "iphone" : "aspectratio")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(TetePalette.accent)
+                Text("当前成片比例：\(activeAspectBadgeText)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(TetePalette.textSecondary)
+                Spacer()
             }
 
             // Explicit Slot Position <-> Assigned Camera Video List
@@ -1386,7 +1355,7 @@ struct CamCutTabView: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task {
                     await vm.exportCurrentClip(
-                        aspectMode: aspectMode,
+                        aspectMode: .autoMobile,
                         statusBarPosition: statusBarPosition,
                         statusBarOpacity: statusBarOpacity,
                         showTrajectory: showTrajectory,

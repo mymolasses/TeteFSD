@@ -219,6 +219,10 @@ final class DashcamSEITests: XCTestCase {
         let straightRibbon = DashcamTrajectoryProjector.projectRibbon(for: straightFSD)
         XCTAssertTrue(straightRibbon.isAutonomous)
         XCTAssertFalse(straightRibbon.isBraking)
+        // Must start strictly flush at yNorm = 1.0 (very bottom of video frame, zero blank gap!)
+        XCTAssertEqual(straightRibbon.centerLine.first?.yNorm ?? 0, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(straightRibbon.leftEdge.first?.yNorm ?? 0, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(straightRibbon.rightEdge.first?.yNorm ?? 0, 1.0, accuracy: 0.0001)
         XCTAssertEqual(straightRibbon.centerLine.last?.xNorm ?? 0, 0.5, accuracy: 0.001)
 
         var rightTurn = straightFSD
@@ -412,14 +416,15 @@ final class DashcamSEITests: XCTestCase {
     func testMultiCamLayoutPresetsProvideSlotLabelsRectsAndSmartCameraDefaults() {
         let available: [DashcamCameraAngle] = [.front, .back, .leftRepeater, .rightRepeater, .leftPillar, .rightPillar]
 
-        // 1. Top-Main + Bottom-Pair (3 slots, 9:16 mobile portrait stage)
+        // 1. Top-Main + Bottom-Pair (3 slots, 2/3 top + 1/3 bottom pair => preserves 100% uncropped camera aspect a / 1.5)
         let triSlots = DashcamMultiCamLayout.topMainBottomPair.slots
         XCTAssertEqual(triSlots.count, 3)
         XCTAssertEqual(triSlots.map(\.positionTitle), ["上方主画面", "左下分屏", "右下分屏"])
         let triAssign = DashcamMultiCamLayout.topMainBottomPair.defaultAssignments(availableAngles: available)
         XCTAssertEqual(triAssign, [.front, .leftRepeater, .rightRepeater])
         let triAspect = DashcamMultiCamLayout.topMainBottomPair.stageAspectRatio(singleCameraAspect: 1.5)
-        XCTAssertEqual(triAspect, 9.0 / 16.0, accuracy: 0.01)
+        XCTAssertEqual(triAspect, 1.0, accuracy: 0.01)
+        XCTAssertEqual(DashcamMultiCamLayout.splitTopBottom.stageAspectRatio(singleCameraAspect: 1.54), 0.77, accuracy: 0.01)
 
         // 2. Quad Grid (4 slots, 2x2 => preserves singleCameraAspect)
         let quadSlots = DashcamMultiCamLayout.quadGrid.slots
@@ -436,43 +441,49 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertEqual(DashcamChartMetric.encodeCSV(parsed), "gForce,speed,throttle")
         XCTAssertEqual(DashcamGear.drivingStripOrder, [.drive, .reverse])
 
-        // Single cam + 2 stacked lanes -> clean 3:4 mobile portrait canvas (e.g. 1448 x 1930)
+        // Single cam (1080 x 700 uncropped 1448:938) + 2 stacked lanes -> videoHeight stays 700 uncropped, chart expands so total canvas is 1080 x 1920 (9:16)!
         let stackedGeo = DashcamCanvasLayout.compute(
-            videoWidth: 1448,
-            videoHeight: 938,
+            videoWidth: 1080,
+            videoHeight: 700,
             position: .outsideBottom,
             bottomChartLaneCount: 2,
             bottomChartMode: .stackedLanes,
             layout: .single
         )
+        XCTAssertEqual(stackedGeo.videoWidth, 1080)
+        XCTAssertEqual(stackedGeo.videoHeight, 700) // Uncropped original video height preserved!
         XCTAssertGreaterThan(stackedGeo.statusBarHeight, 80)
-        XCTAssertGreaterThan(stackedGeo.bottomChartHeight, 240)
+        XCTAssertGreaterThan(stackedGeo.bottomChartHeight, 800)
         XCTAssertEqual(stackedGeo.statusBarHeight % 2, 0)
         XCTAssertEqual(stackedGeo.bottomChartHeight % 2, 0)
-        XCTAssertEqual(stackedGeo.canvasHeight, stackedGeo.videoHeight + stackedGeo.statusBarHeight + stackedGeo.bottomChartHeight)
-        XCTAssertEqual(Double(stackedGeo.canvasWidth) / Double(stackedGeo.canvasHeight), 0.75, accuracy: 0.01)
+        XCTAssertEqual(stackedGeo.canvasHeight, 1920)
+        XCTAssertEqual(Double(stackedGeo.canvasWidth) / Double(stackedGeo.canvasHeight), 9.0 / 16.0, accuracy: 0.005)
 
-        // Vertical split layout (上下双分屏 / 上主下双三拼) locks final total canvas strictly to 9:16 smartphone portrait!
+        // Vertical split layout (上下双分屏 1080 x 1400 uncropped!) + 2 bottom charts -> videoHeight stays 1400 uncropped, chart fills remaining height to 1080 x 1920 (9:16)!
         let verticalSplitGeo = DashcamCanvasLayout.compute(
             videoWidth: 1080,
-            videoHeight: 1920,
+            videoHeight: 1400,
             position: .outsideBottom,
             bottomChartLaneCount: 2,
             bottomChartMode: .stackedLanes,
             layout: .splitTopBottom
         )
         XCTAssertEqual(verticalSplitGeo.canvasWidth, 1080)
+        XCTAssertEqual(verticalSplitGeo.videoHeight, 1400) // Both top & bottom 1080x700 cameras 100% uncropped!
         XCTAssertEqual(verticalSplitGeo.canvasHeight, 1920)
         XCTAssertEqual(Double(verticalSplitGeo.canvasWidth) / Double(verticalSplitGeo.canvasHeight), 9.0 / 16.0, accuracy: 0.005)
 
+        // Single cam (1080 x 700) + overlaid single bottom chart (1 effective lane) -> clean 3:4 (1080 x 1440) mobile portrait with uncropped video!
         let overlaidGeo = DashcamCanvasLayout.compute(
-            videoWidth: 1448,
-            videoHeight: 938,
+            videoWidth: 1080,
+            videoHeight: 700,
             position: .outsideBottom,
             bottomChartLaneCount: 2,
             bottomChartMode: .overlaidSingle,
             layout: .single
         )
+        XCTAssertEqual(overlaidGeo.videoHeight, 700)
+        XCTAssertEqual(overlaidGeo.canvasHeight, 1440)
         XCTAssertLessThan(overlaidGeo.bottomChartHeight, stackedGeo.bottomChartHeight)
         XCTAssertEqual(overlaidGeo.bottomChartHeight % 2, 0)
 

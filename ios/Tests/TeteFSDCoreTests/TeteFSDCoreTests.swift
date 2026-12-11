@@ -342,4 +342,67 @@ final class TeteFSDCoreTests: XCTestCase {
         )
         XCTAssertEqual(microTrip.fsdEra(activatedAt: activatedAt, telemetryEnabledAt: telemetryAt), .postTelemetryPendingThreshold)
     }
+
+    func testDashboardCacheSnapshotRoundTripsCleanly() throws {
+        let now = Date(timeIntervalSince1970: 1797000000)
+        let ov = VehicleOverview(
+            carName: "Model Y",
+            vin: "5YJYGDEE0MF000001",
+            model: "Y",
+            state: "online",
+            stateSince: now,
+            batteryLevel: 76,
+            ratedRangeKm: 342.5,
+            odometerKm: 11205.8,
+            insideTemp: 21.5,
+            outsideTemp: 11.0,
+            tpmsFL: 2.91,
+            tpmsFR: 2.92,
+            tpmsRL: 2.89,
+            tpmsRR: 2.90,
+            latitude: 30.57,
+            longitude: 114.27,
+            updatedAt: now,
+            efficiencyWhPerKm: 145.0
+        )
+        let drv = DriveRecord(
+            id: 285,
+            startDate: now.addingTimeInterval(-900),
+            endDate: now,
+            startAddress: "起点",
+            endAddress: "终点",
+            distanceKm: 12.6,
+            durationMin: 18,
+            startSoc: 79,
+            endSoc: 76,
+            speedMaxKmh: 82,
+            fsdKm: 12.2,
+            fsdPercentage: 96.8,
+            fsdVersion: "14.3.8"
+        )
+        let chg = ChargeRecord(
+            id: 41,
+            startDate: now.addingTimeInterval(-7200),
+            endDate: now.addingTimeInterval(-3600),
+            address: "超充站",
+            energyAddedKwh: 35.4,
+            startSoc: 28,
+            endSoc: 80,
+            durationMin: 42
+        )
+        let snap = DashboardCacheSnapshot(
+            overview: ov,
+            drives: [drv],
+            charges: [chg],
+            fsdSummary: nil,
+            fleetStatus: nil,
+            cachedAt: now
+        )
+        let encoded = try JSONEncoder().encode(snap)
+        let decoded = try JSONDecoder().decode(DashboardCacheSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.overview?.batteryLevel, 76)
+        XCTAssertEqual(decoded.overview?.carName, "Model Y")
+        XCTAssertEqual(decoded.drives.first?.fsdVersion, "14.3.8")
+        XCTAssertEqual(decoded.charges.first?.energyAddedKwh ?? 0, 35.4, accuracy: 0.01)
+    }
 }

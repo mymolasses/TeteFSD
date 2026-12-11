@@ -165,10 +165,11 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                 let videoStageRect = CGRect(x: 0, y: 0, width: totalSize.width, height: instruction.videoStageHeight)
 
                 // 1. Composite base (non-PiP) camera tiles in hardware CIImage space (bottom-left origin)
+                // Because stageAspectRatio preserves every camera tile's exact native aspect ratio, single camera uses aspectFit (0% crop)
+                // and multi-camera uses aspectFill only to avoid 1px rounding seams while still matching exact native aspect ratio!
                 var composedCI = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: totalSize))
                 let baseBindingCount = instruction.bindings.filter { !$0.slot.isOverlayPiP }.count
-                let isPortraitStage = Double(totalSize.width) / Double(max(1.0, instruction.videoStageHeight)) < 1.25
-                let useAspectFillForBase = baseBindingCount > 1 || instruction.layout.isVerticalSplit || instruction.aspectMode == .portrait9x16 || isPortraitStage
+                let useAspectFillForBase = baseBindingCount > 1
 
                 for binding in instruction.bindings where !binding.slot.isOverlayPiP {
                     guard let srcBuf = request.sourceFrame(byTrackID: binding.trackID) else { continue }
@@ -468,15 +469,8 @@ enum CamCutVideoExporter {
 
         let stageAspect = layout.stageAspectRatio(singleCameraAspect: singleAspect)
         let maxEdge: Double = 1920.0
-        let rawStageW: Double
-        let rawStageH: Double
-        if stageAspect >= 1.0 {
-            rawStageW = min(maxEdge, max(1280.0, Double(singleW)))
-            rawStageH = rawStageW / stageAspect
-        } else {
-            rawStageH = min(maxEdge, max(1280.0, Double(singleH) * 1.5))
-            rawStageW = rawStageH * stageAspect
-        }
+        let rawStageW: Double = min(maxEdge, max(1080.0, Double(singleW)))
+        let rawStageH: Double = rawStageW / max(0.35, stageAspect)
 
         let bottomLaneCount = (showTimeSeriesChart && chartPlacement == .bottomDocked) ? chartMetrics.count : 0
         var canvasGeo = DashcamCanvasLayout.compute(
