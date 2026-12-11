@@ -192,7 +192,14 @@ class FsdTripTracker:
         now = ts if ts is not None else time.time()
         state = self._latest.setdefault(
             vin,
-            {"miles": None, "fsd_miles": None, "fsd_version": None, "gear": None, "cruise_speed": None},
+            {
+                "miles": None,
+                "fsd_miles": None,
+                "fsd_version": None,
+                "gear": None,
+                "cruise_speed": None,
+                "odometer_km": None,
+            },
         )
         recorded = False
         if field_name == "MilesSinceReset":
@@ -204,6 +211,8 @@ class FsdTripTracker:
         elif field_name == "SelfDrivingSoftwareVersion":
             state["fsd_version"] = str(value)
             recorded = True
+        elif field_name == "Odometer":
+            state["odometer_km"] = float(value) * MILE_TO_KM
         elif field_name == "Gear":
             state["gear"] = str(value)
         elif field_name == "CruiseSetSpeed":
@@ -252,7 +261,13 @@ def resolve_fsd_summary(
     sum_fsd_km: float,
     counter_miles: float | None,
     counter_fsd_miles: float | None,
-) -> dict[str, float]:
+    activated_odometer_km: float | None = None,
+    current_odometer_km: float | None = None,
+    baseline_untracked_fsd_km: float | None = None,
+) -> dict[str, Any]:
+    tracked_total = max(0.0, float(sum_total_km or 0.0))
+    tracked_fsd = min(tracked_total, max(0.0, float(sum_fsd_km or 0.0)))
+
     counter_fsd_km = (
         float(counter_fsd_miles) * MILE_TO_KM
         if counter_fsd_miles is not None and counter_fsd_miles >= 0
@@ -264,18 +279,61 @@ def resolve_fsd_summary(
         else None
     )
 
-    if counter_fsd_km is not None and counter_fsd_km > sum_fsd_km:
-        effective_fsd_km = counter_fsd_km
-        base_total = counter_total_km if (counter_total_km is not None and counter_total_km >= counter_fsd_km) else counter_fsd_km
-        effective_total_km = max(sum_total_km, base_total)
-    else:
-        effective_fsd_km = sum_fsd_km
-        effective_total_km = sum_total_km
+    preserved_fsd_floor = (
+        max(0.0, float(baseline_untracked_fsd_km)) + tracked_fsd
+        if baseline_untracked_fsd_km is not None and baseline_untracked_fsd_km >= 0
+        else tracked_fsd
+    )
 
-    pct = round(min(100.0, effective_fsd_km / effective_total_km * 100.0), 1) if effective_total_km > 0 else 0.0
+    raw_fsd_km = max(
+        preserved_fsd_floor,
+        counter_fsd_km if counter_fsd_km is not None else 0.0,
+    )
+
+    pre_fsd_excluded = 0.0
+    if (
+        activated_odometer_km is not None
+        and current_odometer_km is not None
+        and activated_odometer_km > 0
+        and current_odometer_km >= activated_odometer_km
+    ):
+        calibration_mode = "odometer_anchor"
+        odo_delta = current_odometer_km - activated_odometer_km
+        effective_total_km = max(tracked_total, odo_delta)
+        effective_fsd_km = min(effective_total_km, raw_fsd_km)
+        if counter_total_km is not None and counter_total_km > effective_total_km:
+            pre_fsd_excluded = counter_total_km - effective_total_km
+    elif counter_fsd_km is not None and raw_fsd_km > tracked_fsd:
+        calibration_mode = "vehicle_counter"
+        effective_fsd_km = raw_fsd_km
+        base_total = (
+            counter_total_km
+            if (counter_total_km is not None and counter_total_km >= effective_fsd_km)
+            else effective_fsd_km
+        )
+        effective_total_km = max(tracked_total, base_total)
+    else:
+        calibration_mode = "drives_only"
+        effective_total_km = tracked_total
+        effective_fsd_km = min(effective_total_km, raw_fsd_km)
+
+    untracked_total = max(0.0, effective_total_km - tracked_total)
+    untracked_fsd = min(untracked_total, max(0.0, effective_fsd_km - tracked_fsd))
+    pct = (
+        round(min(100.0, effective_fsd_km / effective_total_km * 100.0), 1)
+        if effective_total_km > 0
+        else 0.0
+    )
+
     return {
+        "calibration_mode": calibration_mode,
         "total_km": round(effective_total_km, 2),
         "fsd_km": round(effective_fsd_km, 2),
         "fsd_percentage": pct,
+        "tracked_total_km": round(tracked_total, 2),
+        "tracked_fsd_km": round(tracked_fsd, 2),
+        "untracked_total_km": round(untracked_total, 2),
+        "untracked_fsd_km": round(untracked_fsd, 2),
+        "pre_fsd_excluded_km": round(pre_fsd_excluded, 2),
     }
 

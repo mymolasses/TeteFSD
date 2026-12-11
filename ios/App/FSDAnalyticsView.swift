@@ -8,17 +8,25 @@ struct FSDAnalyticsView: View {
     @State private var selectedPeriod: FSDAnalyticsPeriod = .daily
     @State private var selectedBucketID: String?
 
+    private var activationFilterResult: (active: [DriveRecord], excludedCount: Int, excludedKm: Double) {
+        FSDAnalyticsAggregator.filterPostActivationDrives(store.drives, activatedAt: store.fsdActivatedAt)
+    }
+
+    private var activeDrives: [DriveRecord] {
+        activationFilterResult.active
+    }
+
     private var periodBuckets: [FSDPeriodBucket] {
         switch selectedPeriod {
         case .daily, .monthly, .yearly:
-            return FSDAnalyticsAggregator.buckets(for: store.drives, period: selectedPeriod)
+            return FSDAnalyticsAggregator.buckets(for: activeDrives, period: selectedPeriod)
         case .allTime:
             return [allTimeBucket]
         }
     }
 
     private var allTimeBucket: FSDPeriodBucket {
-        FSDAnalyticsAggregator.allTimeBucket(for: store.drives, fallbackSummary: store.fsdSummary)
+        FSDAnalyticsAggregator.allTimeBucket(for: activeDrives, fallbackSummary: store.fsdSummary)
     }
 
     private var activeIndex: Int {
@@ -44,7 +52,7 @@ struct FSDAnalyticsView: View {
         case .yearly:
             return FSDAnalyticsAggregator.chartItems(from: periodBuckets, period: .yearly, maxCount: 20)
         case .allTime:
-            let monthly = FSDAnalyticsAggregator.buckets(for: store.drives, period: .monthly)
+            let monthly = FSDAnalyticsAggregator.buckets(for: activeDrives, period: .monthly)
             return FSDAnalyticsAggregator.chartItems(from: monthly, period: .allTime, maxCount: 18)
         }
     }
@@ -53,6 +61,7 @@ struct FSDAnalyticsView: View {
         ScrollView {
             VStack(spacing: 16) {
                 periodPicker
+                eraCalibrationBanner
                 if selectedPeriod == .allTime {
                     allTimeHeroCard
                     allTimeBentoGrid
@@ -174,7 +183,7 @@ struct FSDAnalyticsView: View {
                         Text("--")
                             .font(.system(size: 38, weight: .bold, design: .rounded))
                             .foregroundStyle(TetePalette.textTertiary)
-                        Text("开启遥测前历史行程")
+                        Text("已开通 FSD · 未开遥测期（已计入全量总表）")
                             .font(.system(size: 12))
                             .foregroundStyle(TetePalette.textSecondary)
                     }
@@ -213,14 +222,49 @@ struct FSDAnalyticsView: View {
 
     // MARK: - All-Time Hero & Bento Grid
 
+    private var eraCalibrationBanner: some View {
+        let actDate = store.fsdActivatedDateString
+        let telTime = store.telemetryEnabledDisplayText
+        let excludedCnt = activationFilterResult.excludedCount
+        let preExcludedKm = store.fsdSummary?.preFsdExcludedKm ?? activationFilterResult.excludedKm
+
+        return Group {
+            if let actDate {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(TetePalette.accent)
+                        Text("三阶段统计校准已生效（启用日：\(actDate)）")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+                    }
+                    Text(
+                        "① \(actDate) 前未开通 FSD 里程（" +
+                        (excludedCnt > 0 ? "历史 \(excludedCnt) 段" : "") +
+                        (preExcludedKm > 0.5 ? String(format: " · 车机总表剔除 %.0f km", preExcludedKm) : "") +
+                        "）已完全排除；② \(actDate) 至 \(telTime ?? "开启遥测") 前按车机硬件表显差计入全量总占比；③ \(telTime ?? "开启遥测") 起每段新行程独立统计 FSD%。"
+                    )
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(2.5)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+        }
+    }
+
     private var allTimeHeroCard: some View {
         let b = allTimeBucket
         let pct = b.fsdPercentage ?? 0
+        let actDate = store.fsdActivatedDateString
 
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("全量累计智驾表现")
+                    Text(actDate != nil ? "FSD 启用以来累计表现" : "全量累计智驾表现")
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(TetePalette.textPrimary)
                     Text(allTimeDateSpanText)
@@ -247,7 +291,7 @@ struct FSDAnalyticsView: View {
                             .font(.system(size: 21, weight: .semibold, design: .rounded))
                     }
                     .foregroundStyle(TetePalette.accent)
-                    Text(b.trackedDrives > 0 ? "已统计遥测行程 FSD 占比" : "开启遥测后自动累计 FSD 占比")
+                    Text(actDate != nil ? "启用以来真实 FSD 占比（已剔除开通前里程）" : "累计遥测 FSD 占比")
                         .font(.system(size: 12))
                         .foregroundStyle(TetePalette.textSecondary)
                 }
@@ -256,7 +300,7 @@ struct FSDAnalyticsView: View {
                     Text(String(format: "%.1f km", b.fsdKm))
                         .font(.system(size: 18, weight: .bold).monospacedDigit())
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text(String(format: "占全量总里程 %.1f%%", b.overallFsdSharePercentage))
+                    Text(String(format: "启用后总行驶 %.1f km", b.totalDistanceKm))
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(TetePalette.textSecondary)
                 }
@@ -269,26 +313,36 @@ struct FSDAnalyticsView: View {
 
     private var allTimeBentoGrid: some View {
         let b = allTimeBucket
+        let sum = store.fsdSummary
+        let trackedCnt = sum?.trackedDrives ?? b.trackedDrives
+        let untrackedFsd = sum?.untrackedFsdKm ?? 0
+        let startOdo = sum?.fsdActivatedOdometerKm
+        let currOdo = sum?.currentOdometerKm
+
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             bentoTile(
-                title: "全量历史总里程",
+                title: store.fsdActivatedAt != nil ? "启用以来总行驶里程" : "全量历史总里程",
                 value: String(format: "%.1f km", b.totalDistanceKm),
-                sub: "共 \(b.totalDrives) 段历史行程"
+                sub: (startOdo != nil && currOdo != nil)
+                    ? String(format: "表显 %.0f → %.0f km", startOdo!, currOdo!)
+                    : "共 \(b.totalDrives) 段行程"
             )
             bentoTile(
-                title: "累计 FSD 智驾里程",
+                title: "启用以来 FSD 里程",
                 value: String(format: "%.1f km", b.fsdKm),
-                sub: "遥测覆盖 \(b.trackedDrives) 段 (\(String(format: "%.1f", b.trackedDistanceKm)) km)"
+                sub: untrackedFsd > 0
+                    ? String(format: "含未开遥测期 %.1f km + 单程 %d 段", untrackedFsd, trackedCnt)
+                    : "单程遥测已覆盖 \(trackedCnt) 段"
             )
             bentoTile(
-                title: "累计人工接管里程",
-                value: b.trackedDrives > 0 ? String(format: "%.1f km", b.manualKm) : "--",
-                sub: b.trackedDrives > 0 ? "遥测行程内人工里程" : "等待首段遥测行程"
+                title: "启用以来人工驾驶",
+                value: b.trackedDistanceKm > 0 ? String(format: "%.1f km", b.manualKm) : "--",
+                sub: b.trackedDistanceKm > 0 ? String(format: "人工占比 %.1f%%", max(0, 100.0 - (b.fsdPercentage ?? 0))) : "等待首段遥测行程"
             )
             bentoTile(
-                title: "累计总驾驶时长",
+                title: "启用后记录时长",
                 value: formatDuration(b.durationMin),
-                sub: "覆盖全部已同步行程"
+                sub: "已同步 \(b.totalDrives) 段开通后行程"
             )
         }
     }
@@ -534,7 +588,7 @@ struct FSDAnalyticsView: View {
     }
 
     private var topFSDDrivesSection: some View {
-        let topDrives = store.drives
+        let topDrives = activeDrives
             .filter { ($0.fsdKm ?? 0) > 0 }
             .sorted { ($0.fsdKm ?? 0) > ($1.fsdKm ?? 0) }
             .prefix(5)
@@ -609,12 +663,12 @@ struct FSDAnalyticsView: View {
                             .background(TetePalette.accentSoft, in: Capsule())
                             .foregroundStyle(TetePalette.accent)
                     } else {
-                        Text("未含遥测")
-                            .font(.system(size: 11, weight: .medium))
+                        Text("未开遥测 · 计入总表")
+                            .font(.system(size: 11, weight: .semibold))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 3)
-                            .background(TetePalette.subtle, in: Capsule())
-                            .foregroundStyle(TetePalette.textTertiary)
+                            .background(TetePalette.emerald.opacity(0.13), in: Capsule())
+                            .foregroundStyle(TetePalette.emerald)
                     }
                     Text(String(format: "总里程 %.1f km", bucket.totalDistanceKm))
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -737,8 +791,14 @@ struct FSDAnalyticsView: View {
     }
 
     private var allTimeDateSpanText: String {
-        guard let newest = store.drives.map(\.startDate).max(),
-              let oldest = store.drives.map(\.startDate).min() else {
+        if let actDate = store.fsdActivatedDateString {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "yyyy.MM.dd"
+            let latest = activeDrives.map(\.startDate).max() ?? Date()
+            return "\(actDate.replacingOccurrences(of: "-", with: ".")) — \(fmt.string(from: latest))"
+        }
+        guard let newest = activeDrives.map(\.startDate).max(),
+              let oldest = activeDrives.map(\.startDate).min() else {
             return "历史全量行程统计"
         }
         let fmt = DateFormatter()

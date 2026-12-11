@@ -111,7 +111,7 @@ class FsdCalcTests(unittest.TestCase):
                 self.assertNotIn("MilesSinceReset", inc)
 
     def test_resolve_fsd_summary_uses_vehicle_cumulative_counter_and_preserves_drive_history_on_reset(self):
-        # Vehicle reports cumulative 549.1363525390625 FSD miles (883.75 km) out of 1356.6927490234375 miles (2183.39 km)
+        # Without activation odometer anchor, falls back to vehicle cumulative counter
         res = resolve_fsd_summary(
             sum_total_km=0.0,
             sum_fsd_km=0.0,
@@ -122,16 +122,61 @@ class FsdCalcTests(unittest.TestCase):
         self.assertAlmostEqual(res["total_km"], 2183.39, places=2)
         self.assertAlmostEqual(res["fsd_percentage"], 40.5, places=1)
 
-        # If owner manually resets trip meter on car screen (counter drops below persisted drive_fsd_stats sum), keep persisted history
-        res_after_reset = resolve_fsd_summary(
-            sum_total_km=2500.0,
-            sum_fsd_km=1000.0,
-            counter_miles=10.0,
-            counter_fsd_miles=5.0,
+        # With activation odometer anchor (e.g. 10241.08 -> 11192.93 = 951.85 km), excludes 1231.54 km of pre-FSD driving!
+        anchored = resolve_fsd_summary(
+            sum_total_km=0.0,
+            sum_fsd_km=0.0,
+            counter_miles=1356.6927490234375,
+            counter_fsd_miles=549.1363525390625,
+            activated_odometer_km=10241.08,
+            current_odometer_km=11192.93,
+            baseline_untracked_fsd_km=883.75,
         )
-        self.assertAlmostEqual(res_after_reset["fsd_km"], 1000.0, places=2)
-        self.assertAlmostEqual(res_after_reset["total_km"], 2500.0, places=2)
-        self.assertAlmostEqual(res_after_reset["fsd_percentage"], 40.0, places=1)
+        self.assertEqual(anchored["calibration_mode"], "odometer_anchor")
+        self.assertAlmostEqual(anchored["total_km"], 951.85, places=2)
+        self.assertAlmostEqual(anchored["fsd_km"], 883.75, places=2)
+        self.assertAlmostEqual(anchored["fsd_percentage"], 92.8, places=1)
+        self.assertAlmostEqual(anchored["pre_fsd_excluded_km"], 1231.54, places=2)
+        self.assertAlmostEqual(anchored["untracked_total_km"], 951.85, places=2)
+        self.assertAlmostEqual(anchored["untracked_fsd_km"], 883.75, places=2)
+        self.assertAlmostEqual(anchored["tracked_total_km"], 0.0, places=2)
+        self.assertAlmostEqual(anchored["tracked_fsd_km"], 0.0, places=2)
+
+        # Future tracked trip (+20.0 km total, +18.0 km FSD) seamlessly adds to both total and tracked while keeping untracked constant
+        after_trip = resolve_fsd_summary(
+            sum_total_km=20.0,
+            sum_fsd_km=18.0,
+            counter_miles=1356.6927490234375 + (20.0 / 1.609344),
+            counter_fsd_miles=549.1363525390625 + (18.0 / 1.609344),
+            activated_odometer_km=10241.08,
+            current_odometer_km=11212.93,
+            baseline_untracked_fsd_km=883.75,
+        )
+        self.assertAlmostEqual(after_trip["total_km"], 971.85, places=2)
+        self.assertAlmostEqual(after_trip["fsd_km"], 901.75, places=2)
+        self.assertAlmostEqual(after_trip["tracked_total_km"], 20.0, places=2)
+        self.assertAlmostEqual(after_trip["tracked_fsd_km"], 18.0, places=2)
+        self.assertAlmostEqual(after_trip["untracked_total_km"], 951.85, places=2)
+        self.assertAlmostEqual(after_trip["untracked_fsd_km"], 883.75, places=2)
+
+        # If owner manually resets trip meter on car screen, baseline_untracked_fsd_km + sum_fsd_km preserves total FSD km
+        res_after_reset = resolve_fsd_summary(
+            sum_total_km=20.0,
+            sum_fsd_km=18.0,
+            counter_miles=5.0,
+            counter_fsd_miles=2.0,
+            activated_odometer_km=10241.08,
+            current_odometer_km=11212.93,
+            baseline_untracked_fsd_km=883.75,
+        )
+        self.assertAlmostEqual(res_after_reset["fsd_km"], 901.75, places=2)
+        self.assertAlmostEqual(res_after_reset["total_km"], 971.85, places=2)
+
+    def test_tracker_ingests_live_odometer_miles_to_km(self):
+        tracker = FsdTripTracker()
+        tracker.ingest_metric("5YJYGDEE0MF000001", "Odometer", 6954.965831814542, ts=100.0)
+        state = tracker.latest_state("5YJYGDEE0MF000001")
+        self.assertAlmostEqual(state["odometer_km"], 11192.93, places=2)
 
 
 if __name__ == "__main__":

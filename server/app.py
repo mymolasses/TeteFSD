@@ -29,6 +29,7 @@ from fleet_provision import (
     parse_fleet_status_key_paired,
 )
 from fsd_calc import (
+    MILE_TO_KM,
     FsdTripTracker,
     build_fleet_telemetry_config,
     compute_drive_fsd_stats,
@@ -542,8 +543,90 @@ a{{color:#58a6ff}}</style></head>
 </body></html>"""
         return web.Response(text=html, content_type="text/html")
 
+    async def _resolve_era_anchors(_svc: CompanionService) -> dict[str, Any]:
+        assert svc.pool is not None
+        act_date_str = (await svc.get_cfg("fsd_activated_date", "")).strip()
+        explicit_odo_str = (await svc.get_cfg("fsd_activated_odometer_km", "")).strip()
+        act_dt_utc: datetime | None = None
+        if act_date_str:
+            try:
+                # User specifies calendar date in UTC+8 (China Standard Time)
+                act_dt_utc = datetime.strptime(act_date_str, "%Y-%m-%d") - timedelta(hours=8)
+            except ValueError:
+                act_dt_utc = None
+
+        activated_odo: float | None = None
+        if explicit_odo_str:
+            try:
+                val = float(explicit_odo_str)
+                if val > 0:
+                    activated_odo = val
+            except ValueError:
+                activated_odo = None
+
+        if activated_odo is None and act_dt_utc is not None:
+            auto_odo = await svc.pool.fetchval(
+                """
+                SELECT COALESCE(
+                    (SELECT end_km FROM public.drives WHERE end_date <= $1 AND end_km IS NOT NULL ORDER BY end_date DESC LIMIT 1),
+                    (SELECT start_km FROM public.drives WHERE start_date >= $1 AND start_km IS NOT NULL ORDER BY start_date ASC LIMIT 1),
+                    (SELECT odometer FROM public.positions WHERE date <= $1 AND odometer IS NOT NULL ORDER BY date DESC LIMIT 1)
+                );
+                """,
+                act_dt_utc,
+            )
+            if auto_odo is not None:
+                activated_odo = round(float(auto_odo), 2)
+
+        vin = (await svc.get_cfg("vin", DEFAULT_VIN)).strip()
+        first_sample = await svc.pool.fetchrow(
+            """
+            SELECT ts, miles_since_reset, fsd_miles_since_reset
+            FROM public.fsd_telemetry_samples
+            WHERE ($1 = '' OR vin = $1) AND fsd_miles_since_reset IS NOT NULL
+            ORDER BY ts ASC LIMIT 1;
+            """,
+            vin,
+        )
+        latest_pos_odo = await svc.pool.fetchval(
+            "SELECT odometer FROM public.positions WHERE odometer IS NOT NULL ORDER BY date DESC LIMIT 1;"
+        )
+        live = svc.tracker.latest_state(vin)
+        odo_candidates = [
+            float(x)
+            for x in (live.get("odometer_km"), latest_pos_odo)
+            if x is not None and float(x) > 0
+        ]
+        current_odo = round(max(odo_candidates), 2) if odo_candidates else None
+
+        telemetry_enabled_iso = (
+            first_sample["ts"].replace(tzinfo=timezone.utc).isoformat()
+            if first_sample is not None and first_sample["ts"] is not None
+            else None
+        )
+        baseline_untracked_fsd_km = (
+            round(float(first_sample["fsd_miles_since_reset"]) * MILE_TO_KM, 2)
+            if first_sample is not None and first_sample["fsd_miles_since_reset"] is not None
+            else None
+        )
+        activated_iso = (
+            act_dt_utc.replace(tzinfo=timezone.utc).isoformat()
+            if act_dt_utc is not None
+            else None
+        )
+        return {
+            "vin": vin,
+            "fsd_activated_date": act_date_str or None,
+            "fsd_activated_at": activated_iso,
+            "fsd_activated_odometer_km": activated_odo,
+            "current_odometer_km": current_odo,
+            "telemetry_enabled_at": telemetry_enabled_iso,
+            "baseline_untracked_fsd_km": baseline_untracked_fsd_km,
+        }
+
     async def handle_fsd_summary(_req: web.Request) -> web.Response:
         assert svc.pool is not None
+        anchors = await _resolve_era_anchors(svc)
         agg = await svc.pool.fetchrow(
             """
             SELECT COUNT(*) AS drive_count,
@@ -553,7 +636,7 @@ a{{color:#58a6ff}}</style></head>
             FROM public.drive_fsd_stats;
             """
         )
-        vin = (await svc.get_cfg("vin", DEFAULT_VIN)).strip()
+        vin = anchors["vin"]
         latest_sample = await svc.pool.fetchrow(
             """
             SELECT miles_since_reset, fsd_miles_since_reset, fsd_version
@@ -581,6 +664,9 @@ a{{color:#58a6ff}}</style></head>
             sum_fsd_km=float(agg["sum_fsd_km"] or 0.0),
             counter_miles=float(counter_miles) if counter_miles is not None else None,
             counter_fsd_miles=float(counter_fsd_miles) if counter_fsd_miles is not None else None,
+            activated_odometer_km=anchors["fsd_activated_odometer_km"],
+            current_odometer_km=anchors["current_odometer_km"],
+            baseline_untracked_fsd_km=anchors["baseline_untracked_fsd_km"],
         )
         return web.json_response(
             {
@@ -592,6 +678,17 @@ a{{color:#58a6ff}}</style></head>
                 "fsd_version": latest_ver,
                 "live_counters": live,
                 "telemetry_configured": (await svc.get_cfg("telemetry_configured", "false")) == "true",
+                "calibration_mode": resolved["calibration_mode"],
+                "fsd_activated_date": anchors["fsd_activated_date"],
+                "fsd_activated_at": anchors["fsd_activated_at"],
+                "fsd_activated_odometer_km": anchors["fsd_activated_odometer_km"],
+                "current_odometer_km": anchors["current_odometer_km"],
+                "telemetry_enabled_at": anchors["telemetry_enabled_at"],
+                "tracked_total_km": resolved["tracked_total_km"],
+                "tracked_fsd_km": resolved["tracked_fsd_km"],
+                "untracked_total_km": resolved["untracked_total_km"],
+                "untracked_fsd_km": resolved["untracked_fsd_km"],
+                "pre_fsd_excluded_km": resolved["pre_fsd_excluded_km"],
             }
         )
 
@@ -698,8 +795,9 @@ a{{color:#58a6ff}}</style></head>
         return resp
 
     async def handle_fleet_status(_req: web.Request) -> web.Response:
+        anchors = await _resolve_era_anchors(svc)
         client_id = await svc.get_cfg("client_id", "")
-        vin = await svc.get_cfg("vin", DEFAULT_VIN)
+        vin = anchors["vin"]
         return web.json_response(
             {
                 "domain": DOMAIN,
@@ -716,12 +814,23 @@ a{{color:#58a6ff}}</style></head>
                 "oauth_connected": bool(await svc.get_cfg("user_refresh_token", "")),
                 "key_paired": (await svc.get_cfg("key_paired", "false")) == "true",
                 "telemetry_configured": (await svc.get_cfg("telemetry_configured", "false")) == "true",
+                "fsd_activated_date": anchors["fsd_activated_date"],
+                "fsd_activated_odometer_km": anchors["fsd_activated_odometer_km"],
+                "current_odometer_km": anchors["current_odometer_km"],
+                "telemetry_enabled_at": anchors["telemetry_enabled_at"],
             }
         )
 
     async def handle_fleet_save_config(req: web.Request) -> web.Response:
         body = await req.json()
-        for field in ("client_id", "client_secret", "vin", "bark_url"):
+        for field in (
+            "client_id",
+            "client_secret",
+            "vin",
+            "bark_url",
+            "fsd_activated_date",
+            "fsd_activated_odometer_km",
+        ):
             if field in body and body[field] is not None:
                 val = str(body[field]).strip()
                 if field == "client_secret" and not val:

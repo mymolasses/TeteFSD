@@ -226,10 +226,24 @@ public actor CompanionClient {
         return try JSONDecoder().decode(FleetSetupStatus.self, from: data)
     }
 
-    public func saveFleetConfig(config: AppConfiguration, clientID: String, clientSecret: String, vin: String, barkURL: String) async throws -> FleetSetupStatus {
+    public func saveFleetConfig(
+        config: AppConfiguration,
+        clientID: String,
+        clientSecret: String,
+        vin: String,
+        barkURL: String,
+        fsdActivatedDate: String? = nil,
+        fsdActivatedOdometerKm: String? = nil
+    ) async throws -> FleetSetupStatus {
         var payload: [String: Any] = ["client_id": clientID, "vin": vin, "bark_url": barkURL]
         if !clientSecret.isEmpty {
             payload["client_secret"] = clientSecret
+        }
+        if let fsdActivatedDate {
+            payload["fsd_activated_date"] = fsdActivatedDate
+        }
+        if let fsdActivatedOdometerKm {
+            payload["fsd_activated_odometer_km"] = fsdActivatedOdometerKm
         }
         let req = try makeRequest(config: config, path: "/api/fleet/config", method: "POST", jsonBody: payload)
         let (data, resp) = try await URLSession.shared.data(for: req)

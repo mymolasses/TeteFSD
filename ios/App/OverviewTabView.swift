@@ -156,12 +156,26 @@ struct OverviewTabView: View {
         let totalKm = sum?.totalKm ?? computedLocalTrackedTotalKm
         let manualKm = max(0, totalKm - fsdKm)
         let count = sum?.trackedDrives ?? store.drives.filter { $0.fsdPercentage != nil }.count
+        let actDate = store.fsdActivatedDateString
+        let telTime = store.telemetryEnabledDisplayText
+        let trackedTotal = sum?.trackedTotalKm ?? 0
+        let trackedFsd = sum?.trackedFsdKm ?? 0
+        let untrackedTotal = sum?.untrackedTotalKm ?? max(0, totalKm - trackedTotal)
+        let untrackedFsd = sum?.untrackedFsdKm ?? max(0, fsdKm - trackedFsd)
+        let preExcluded = sum?.preFsdExcludedKm ?? 0
 
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
-                Text("FSD 智驾表现")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(TetePalette.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("FSD 智驾表现")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    if let actDate {
+                        Text("自 \(actDate) 启用以来 · 已剔除开通前里程")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                }
                 Spacer()
                 if let ver = sum?.fsdVersion, !ver.isEmpty {
                     Text("v\(ver)")
@@ -189,7 +203,7 @@ struct OverviewTabView: View {
                             .font(.system(size: 20, weight: .semibold, design: .rounded))
                     }
                     .foregroundStyle(TetePalette.accent)
-                    Text("累计智驾里程占比")
+                    Text(actDate != nil ? "FSD 启用以来真实总占比" : "累计智驾里程占比")
                         .font(.system(size: 12))
                         .foregroundStyle(TetePalette.textSecondary)
                 }
@@ -198,9 +212,13 @@ struct OverviewTabView: View {
                     Text(String(format: "%.1f km", fsdKm))
                         .font(.system(size: 17, weight: .bold).monospacedDigit())
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text(String(format: "共统计 %.1f km · %d 段", totalKm, count))
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(
+                        actDate != nil
+                            ? String(format: "启用后总行驶 %.1f km", totalKm)
+                            : String(format: "共统计 %.1f km · %d 段", totalKm, count)
+                    )
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
                 }
             }
 
@@ -224,7 +242,52 @@ struct OverviewTabView: View {
                 .foregroundStyle(TetePalette.textSecondary)
             }
 
-            if !(store.fleetStatus?.telemetryConfigured ?? false) && count == 0 {
+            // 三阶段数据口径拆解条
+            if sum != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Circle().fill(TetePalette.accent).frame(width: 6, height: 6)
+                        Text("已开遥测单程" + (telTime.map { " (\($0)起)" } ?? ""))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Spacer()
+                        Text(
+                            count > 0
+                                ? String(format: "%d段 · FSD %.1f / %.1f km", count, trackedFsd, trackedTotal)
+                                : "新行程停车自动逐段记录"
+                        )
+                        .foregroundStyle(TetePalette.textPrimary)
+                    }
+                    if untrackedTotal > 0.05 {
+                        HStack {
+                            Circle().fill(TetePalette.emerald).frame(width: 6, height: 6)
+                            Text("未开遥测期累计" + (actDate.map { " (\($0)起)" } ?? ""))
+                                .foregroundStyle(TetePalette.textSecondary)
+                            Spacer()
+                            Text(String(format: "FSD %.1f / %.1f km", untrackedFsd, untrackedTotal))
+                                .foregroundStyle(TetePalette.textPrimary)
+                        }
+                    }
+                    if let actDate {
+                        HStack {
+                            Circle().fill(TetePalette.textTertiary).frame(width: 6, height: 6)
+                            Text("未开通 FSD 期 (\(actDate)前)")
+                                .foregroundStyle(TetePalette.textSecondary)
+                            Spacer()
+                            Text(
+                                preExcluded > 0.5
+                                    ? String(format: "已剔除 %.0f km 不计入分母", preExcluded)
+                                    : "已自动剔除不计入分母"
+                            )
+                            .foregroundStyle(TetePalette.textTertiary)
+                        }
+                    }
+                }
+                .font(.system(size: 11).monospacedDigit())
+                .padding(11)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if !(store.fleetStatus?.telemetryConfigured ?? false) && count == 0 && fsdKm < 0.1 {
                 Text("前往「设置」完成车内虚拟钥匙配对并开启实时遥测后，每次停车将自动计算并推送本次 FSD 占比。")
                     .font(.system(size: 12))
                     .foregroundStyle(TetePalette.textSecondary)

@@ -243,4 +243,72 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(dailyCrossYearItems.map(\.primaryLabel), ["12/05", "11/20", "12/11"])
         XCTAssertEqual(dailyCrossYearItems.map(\.secondaryLabel), ["2025", "2026", nil])
     }
+
+    func testThreeEraDriveClassificationAndPreFSDAnalyticsExclusion() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func makeDate(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 12) -> Date {
+            cal.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+        }
+
+        let activatedAt = FSDAnalyticsAggregator.parseActivationDate("2026-11-21", timeZone: cal.timeZone)
+        XCTAssertNotNil(activatedAt)
+
+        let preFSDDrive = DriveRecord(
+            id: 230, startDate: makeDate(2026, 11, 20, 18), endDate: makeDate(2026, 11, 20, 19),
+            startAddress: "A", endAddress: "B", distanceKm: 18.0, durationMin: 25,
+            startSoc: 80, endSoc: 76, speedMaxKmh: 80, fsdKm: nil, fsdPercentage: nil, fsdVersion: nil
+        )
+        let preTelemetryFSDDrive = DriveRecord(
+            id: 260, startDate: makeDate(2026, 11, 25, 9), endDate: makeDate(2026, 11, 25, 10),
+            startAddress: "B", endAddress: "C", distanceKm: 32.0, durationMin: 40,
+            startSoc: 76, endSoc: 68, speedMaxKmh: 95, fsdKm: nil, fsdPercentage: nil, fsdVersion: nil
+        )
+        let trackedFSDDrive = DriveRecord(
+            id: 281, startDate: makeDate(2026, 12, 11, 21), endDate: makeDate(2026, 12, 11, 22),
+            startAddress: "C", endAddress: "D", distanceKm: 20.0, durationMin: 28,
+            startSoc: 70, endSoc: 65, speedMaxKmh: 92, fsdKm: 18.6, fsdPercentage: 93.0, fsdVersion: "14.2"
+        )
+
+        XCTAssertEqual(preFSDDrive.fsdEra(activatedAt: activatedAt), .preFSD)
+        XCTAssertEqual(preTelemetryFSDDrive.fsdEra(activatedAt: activatedAt), .fsdBeforeTelemetry)
+        XCTAssertEqual(trackedFSDDrive.fsdEra(activatedAt: activatedAt), .telemetryTracked)
+
+        let filtered = FSDAnalyticsAggregator.filterPostActivationDrives(
+            [trackedFSDDrive, preTelemetryFSDDrive, preFSDDrive],
+            activatedAt: activatedAt
+        )
+        XCTAssertEqual(filtered.active.map(\.id), [281, 260])
+        XCTAssertEqual(filtered.excludedCount, 1)
+        XCTAssertEqual(filtered.excludedKm, 18.0, accuracy: 0.01)
+
+        let summaryJSON = """
+        {
+          "vin": "5YJYGDEE0MF000001",
+          "tracked_drives": 0,
+          "total_km": 951.85,
+          "fsd_km": 883.75,
+          "fsd_percentage": 92.8,
+          "fsd_version": null,
+          "telemetry_configured": true,
+          "calibration_mode": "odometer_anchor",
+          "fsd_activated_date": "2026-11-21",
+          "fsd_activated_at": "2026-11-20T16:00:00+00:00",
+          "fsd_activated_odometer_km": 10241.08,
+          "current_odometer_km": 11192.93,
+          "telemetry_enabled_at": "2026-12-11T11:48:49+00:00",
+          "tracked_total_km": 0.0,
+          "tracked_fsd_km": 0.0,
+          "untracked_total_km": 951.85,
+          "untracked_fsd_km": 883.75,
+          "pre_fsd_excluded_km": 1231.54
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(FSDSummary.self, from: summaryJSON)
+        XCTAssertEqual(decoded.fsdPercentage, 92.8, accuracy: 0.01)
+        XCTAssertEqual(decoded.fsdActivatedDate, "2026-11-21")
+        XCTAssertEqual(decoded.fsdActivatedOdometerKm ?? 0, 10241.08, accuracy: 0.01)
+        XCTAssertEqual(decoded.untrackedFsdKm ?? 0, 883.75, accuracy: 0.01)
+        XCTAssertEqual(decoded.preFsdExcludedKm ?? 0, 1231.54, accuracy: 0.01)
+    }
 }

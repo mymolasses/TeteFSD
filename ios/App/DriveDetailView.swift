@@ -62,7 +62,11 @@ struct DriveDetailView: View {
     }
 
     private var fsdBreakdownCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let era = drive.fsdEra(activatedAt: store.fsdActivatedAt)
+        let actDate = store.fsdActivatedDateString ?? "启用日"
+        let telTime = store.telemetryEnabledDisplayText ?? "开启实时遥测"
+
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("FSD 智驾统计")
                     .font(.system(size: 15, weight: .semibold))
@@ -75,6 +79,20 @@ struct DriveDetailView: View {
                         .padding(.vertical, 3)
                         .background(TetePalette.accentSoft, in: Capsule())
                         .foregroundStyle(TetePalette.accent)
+                } else if era == .preFSD {
+                    Text("未开通 FSD 期")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(TetePalette.subtle, in: Capsule())
+                        .foregroundStyle(TetePalette.textTertiary)
+                } else {
+                    Text("未开遥测 · 计入总表")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(TetePalette.emerald.opacity(0.13), in: Capsule())
+                        .foregroundStyle(TetePalette.emerald)
                 }
             }
 
@@ -103,11 +121,16 @@ struct DriveDetailView: View {
                     }
                 }
                 .frame(height: 8)
-            } else {
-                Text("该行程产生于开启 Fleet Telemetry 之前。开启车端遥测后，后续行程将自动记录 FSD 里程与占比。")
+            } else if era == .preFSD {
+                Text("该行程发生于你设定的 FSD 启用日期（\(actDate)）之前，系统已自动将其从 FSD 智驾总里程与占比分母中剔除，不会拉低你的 FSD 表现统计。")
                     .font(.system(size: 13))
                     .foregroundStyle(TetePalette.textSecondary)
-                    .lineSpacing(3)
+                    .lineSpacing(3.5)
+            } else {
+                Text("该行程发生于开通 FSD（\(actDate)）之后、\(telTime) 开启实时遥测之前。特斯拉官方接口仅提供车机累计 FSD 总里程，无法回溯历史单次行程明细；本段里程已通过车机硬件总表显自动纳入「FSD 启用以来」总占比。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(3.5)
             }
         }
         .surfaceCard(padding: 18)

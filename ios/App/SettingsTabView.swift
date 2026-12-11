@@ -12,6 +12,8 @@ struct SettingsTabView: View {
     @State private var clientSecret = ""
     @State private var vin = AppStore.bundledLocalDefault("DefaultVIN")
     @State private var barkURL = ""
+    @State private var fsdActivatedDate = AppStore.bundledLocalDefault("DefaultFSDActivatedDate")
+    @State private var fsdActivatedOdometer = ""
     @State private var showAdvancedCredentials = false
 
     var body: some View {
@@ -19,6 +21,7 @@ struct SettingsTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     themeCard
+                    fsdBaselineCard
                     notificationCard
                     fleetWizardCard
                     grafanaCard
@@ -69,6 +72,51 @@ struct SettingsTabView: View {
             }
             .padding(4)
             .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private var fsdBaselineCard: some View {
+        let resolvedOdo = store.fsdSummary?.fsdActivatedOdometerKm ?? store.fleetStatus?.fsdActivatedOdometerKm
+        let currentOdo = store.fsdSummary?.currentOdometerKm ?? store.fleetStatus?.currentOdometerKm
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("FSD 启用起点校准")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text("自动剔除未开通 FSD 之前的历史里程，还原真实智驾占比")
+                        .font(.system(size: 12))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+                Spacer()
+                if let resolvedOdo {
+                    Text(String(format: "起点 %.0f km", resolvedOdo))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                        .foregroundStyle(TetePalette.accent)
+                }
+            }
+
+            recessedField(title: "FSD 正式启用日期 (YYYY-MM-DD)", placeholder: "例如 2026-11-21", text: $fsdActivatedDate)
+            recessedField(
+                title: "启用起点车机总表显 (km，留空自动按日期从数据库反查)",
+                placeholder: resolvedOdo.map { String(format: "已自动匹配 %.2f km", $0) } ?? "留空自动反查",
+                text: $fsdActivatedOdometer
+            )
+
+            if let resolvedOdo, let currentOdo {
+                Text(String(format: "当前车机总表显 %.2f km − 启用起点 %.2f km = 启用后总行驶 %.2f km", currentOdo, resolvedOdo, max(0, currentOdo - resolvedOdo)))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+
+            TeteActionButton(title: "保存 FSD 统计起点", variant: .secondary) {
+                try await saveCredentialsAction()
+            }
         }
         .surfaceCard(padding: 18)
     }
@@ -330,6 +378,9 @@ struct SettingsTabView: View {
         if clientID.isEmpty { clientID = flt.clientID }
         if !flt.vin.isEmpty { vin = flt.vin }
         if barkURL.isEmpty { barkURL = flt.barkURL }
+        if let act = flt.fsdActivatedDate, !act.isEmpty {
+            fsdActivatedDate = act
+        }
     }
 
     private func saveCredentialsAction() async throws {
@@ -339,11 +390,13 @@ struct SettingsTabView: View {
                 clientID: clientID,
                 clientSecret: clientSecret,
                 vin: vin,
-                barkURL: barkURL
+                barkURL: barkURL,
+                fsdActivatedDate: fsdActivatedDate.trimmingCharacters(in: .whitespacesAndNewlines),
+                fsdActivatedOdometerKm: fsdActivatedOdometer.trimmingCharacters(in: .whitespacesAndNewlines)
             )
             clientSecret = ""
             await store.refreshAll()
-            store.showToast("配置已保存到服务器")
+            store.showToast("配置已保存并更新 FSD 统计起点")
         } catch {
             store.showToast(error.localizedDescription, isError: true)
             throw error

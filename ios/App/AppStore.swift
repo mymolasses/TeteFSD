@@ -28,6 +28,32 @@ final class AppStore: ObservableObject {
     private var sseTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
 
+    var fsdActivatedDateString: String? {
+        if let d = fsdSummary?.fsdActivatedDate, !d.isEmpty { return d }
+        if let d = fleetStatus?.fsdActivatedDate, !d.isEmpty { return d }
+        let local = Self.bundledLocalDefault("DefaultFSDActivatedDate")
+        return local.isEmpty ? nil : local
+    }
+
+    var fsdActivatedAt: Date? {
+        FSDAnalyticsAggregator.parseActivationDate(fsdActivatedDateString)
+    }
+
+    var telemetryEnabledDisplayText: String? {
+        guard let raw = fsdSummary?.telemetryEnabledAt ?? fleetStatus?.telemetryEnabledAt,
+              !raw.isEmpty else {
+            return nil
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let dt = iso.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+        guard let dt else { return nil }
+        let out = DateFormatter()
+        out.locale = Locale(identifier: "zh_CN")
+        out.dateFormat = "MM月dd日 HH:mm"
+        return out.string(from: dt)
+    }
+
     static func bundledLocalDefault(_ key: String) -> String {
         guard let url = Bundle.main.url(forResource: "LocalDefaults", withExtension: "plist"),
               let dict = NSDictionary(contentsOf: url) as? [String: Any],

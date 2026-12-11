@@ -3,19 +3,41 @@ import SwiftUI
 import TeteFSDCore
 #endif
 
+private enum DrivesFilterMode: String, CaseIterable {
+    case all
+    case postActivation
+    case telemetryOnly
+}
+
 struct DrivesTabView: View {
     @EnvironmentObject var store: AppStore
-    @State private var onlyFSD = false
+    @State private var filterMode: DrivesFilterMode = .all
+
+    private var postActivationDrives: [DriveRecord] {
+        FSDAnalyticsAggregator.filterPostActivationDrives(store.drives, activatedAt: store.fsdActivatedAt).active
+    }
+
+    private var trackedDrives: [DriveRecord] {
+        store.drives.filter { $0.fsdPercentage != nil }
+    }
 
     private var filteredDrives: [DriveRecord] {
-        onlyFSD ? store.drives.filter { $0.fsdPercentage != nil } : store.drives
+        switch filterMode {
+        case .all:
+            return store.drives
+        case .postActivation:
+            return postActivationDrives
+        case .telemetryOnly:
+            return trackedDrives
+        }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     filterBar
+                    eraLegendStrip
                     if filteredDrives.isEmpty {
                         emptyState
                     } else {
@@ -45,22 +67,47 @@ struct DrivesTabView: View {
 
     private var filterBar: some View {
         HStack(spacing: 4) {
-            filterSegment(title: "全部行程 (\(store.drives.count))", selected: !onlyFSD) {
-                withAnimation(.easeOut(duration: 0.2)) { onlyFSD = false }
+            filterSegment(title: "全部 (\(store.drives.count))", selected: filterMode == .all) {
+                withAnimation(.easeOut(duration: 0.2)) { filterMode = .all }
             }
-            filterSegment(title: "仅看 FSD", selected: onlyFSD) {
-                withAnimation(.easeOut(duration: 0.2)) { onlyFSD = true }
+            if store.fsdActivatedAt != nil {
+                filterSegment(title: "开通FSD后 (\(postActivationDrives.count))", selected: filterMode == .postActivation) {
+                    withAnimation(.easeOut(duration: 0.2)) { filterMode = .postActivation }
+                }
+            }
+            filterSegment(title: "含单程遥测 (\(trackedDrives.count))", selected: filterMode == .telemetryOnly) {
+                withAnimation(.easeOut(duration: 0.2)) { filterMode = .telemetryOnly }
             }
         }
         .padding(4)
         .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
+    private var eraLegendStrip: some View {
+        let actDate = store.fsdActivatedDateString ?? "启用日"
+        let telTime = store.telemetryEnabledDisplayText ?? "开启遥测"
+        return HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(TetePalette.accent)
+                .padding(.top, 1)
+            Text("口径说明：\(actDate) 前标为「未开通 FSD」不计入占比；\(actDate) 至 \(telTime) 前无官方单程明细，已按车机总表计入总览；\(telTime) 起每段新行程独立计算 FSD%。")
+                .font(.system(size: 11))
+                .foregroundStyle(TetePalette.textSecondary)
+                .lineSpacing(2.5)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     private func filterSegment(title: String, selected: Bool, onTap: @escaping () -> Void) -> some View {
         Button(action: onTap) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(selected ? TetePalette.textPrimary : TetePalette.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background(
@@ -77,24 +124,33 @@ struct DrivesTabView: View {
 
     private var emptyState: some View {
         VStack(spacing: 10) {
-            Text(onlyFSD ? "暂无 FSD 遥测行程" : "暂无行程数据")
+            Text(filterMode == .telemetryOnly ? "等待开启遥测后的首段新行程" : "暂无行程数据")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(TetePalette.textPrimary)
-            Text(onlyFSD ? "完成车内虚拟钥匙配对并开启遥测后，每次新行程会自动统计 FSD 实际里程与占比。" : "下拉刷新即可从 Grafana 同步历史行程。")
-                .font(.system(size: 13))
-                .foregroundStyle(TetePalette.textSecondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(3)
+            Text(
+                filterMode == .telemetryOnly
+                    ? "车端 FSD 实时遥测已就绪！从你下一段开车行程结束起，这里将逐段记录每次行程的精确 FSD 里程与占比（历史累计 FSD 里程已在总览页按总表呈现）。"
+                    : "下拉刷新即可从 Grafana 同步历史行程。"
+            )
+            .font(.system(size: 13))
+            .foregroundStyle(TetePalette.textSecondary)
+            .multilineTextAlignment(.center)
+            .lineSpacing(3)
         }
-        .padding(28)
+        .padding(26)
         .frame(maxWidth: .infinity)
         .surfaceCard(padding: 16)
-        .padding(.top, 20)
+        .padding(.top, 12)
     }
 }
 
 struct DriveRowCard: View {
+    @EnvironmentObject var store: AppStore
     let drive: DriveRecord
+
+    private var era: DriveFSDEra {
+        drive.fsdEra(activatedAt: store.fsdActivatedAt)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -103,14 +159,7 @@ struct DriveRowCard: View {
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
                 Spacer()
-                if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
-                    Text(String(format: "FSD %.1f%% · %.1f km", pct, fsdKm))
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(TetePalette.accentSoft, in: Capsule())
-                        .foregroundStyle(TetePalette.accent)
-                }
+                eraBadge
             }
 
             HStack(spacing: 12) {
@@ -122,7 +171,7 @@ struct DriveRowCard: View {
                         .fill(TetePalette.hairline)
                         .frame(width: 1, height: 14)
                     Circle()
-                        .fill(drive.fsdPercentage != nil ? TetePalette.accent : TetePalette.textPrimary)
+                        .fill(era == .telemetryTracked ? TetePalette.accent : (era == .fsdBeforeTelemetry ? TetePalette.emerald : TetePalette.textTertiary))
                         .frame(width: 7, height: 7)
                 }
 
@@ -168,5 +217,31 @@ struct DriveRowCard: View {
             }
         }
         .surfaceCard(padding: 16)
+    }
+
+    @ViewBuilder
+    private var eraBadge: some View {
+        if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
+            Text(String(format: "FSD %.1f%% · %.1f km", pct, fsdKm))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(TetePalette.accentSoft, in: Capsule())
+                .foregroundStyle(TetePalette.accent)
+        } else if era == .preFSD {
+            Text("未开通 FSD")
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(TetePalette.subtle, in: Capsule())
+                .foregroundStyle(TetePalette.textTertiary)
+        } else {
+            Text("未开遥测 · 计入总表")
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(TetePalette.emerald.opacity(0.13), in: Capsule())
+                .foregroundStyle(TetePalette.emerald)
+        }
     }
 }

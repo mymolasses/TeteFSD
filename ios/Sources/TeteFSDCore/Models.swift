@@ -100,6 +100,12 @@ public struct VehicleOverview: Equatable, Sendable {
     }
 }
 
+public enum DriveFSDEra: String, Equatable, Sendable {
+    case preFSD
+    case fsdBeforeTelemetry
+    case telemetryTracked
+}
+
 public struct DriveRecord: Identifiable, Equatable, Sendable {
     public var id: Int
     public var startDate: Date
@@ -153,6 +159,16 @@ public struct DriveRecord: Identifiable, Equatable, Sendable {
     public var socDelta: Int? {
         guard let s = startSoc, let e = endSoc else { return nil }
         return s - e
+    }
+
+    public func fsdEra(activatedAt: Date?) -> DriveFSDEra {
+        if fsdPercentage != nil {
+            return .telemetryTracked
+        }
+        if let activatedAt, startDate < activatedAt {
+            return .preFSD
+        }
+        return .fsdBeforeTelemetry
     }
 }
 
@@ -223,6 +239,17 @@ public struct FSDSummary: Codable, Equatable, Sendable {
     public var fsdPercentage: Double
     public var fsdVersion: String?
     public var telemetryConfigured: Bool
+    public var calibrationMode: String?
+    public var fsdActivatedDate: String?
+    public var fsdActivatedAt: String?
+    public var fsdActivatedOdometerKm: Double?
+    public var currentOdometerKm: Double?
+    public var telemetryEnabledAt: String?
+    public var trackedTotalKm: Double?
+    public var trackedFsdKm: Double?
+    public var untrackedTotalKm: Double?
+    public var untrackedFsdKm: Double?
+    public var preFsdExcludedKm: Double?
 
     enum CodingKeys: String, CodingKey {
         case vin
@@ -232,6 +259,17 @@ public struct FSDSummary: Codable, Equatable, Sendable {
         case fsdPercentage = "fsd_percentage"
         case fsdVersion = "fsd_version"
         case telemetryConfigured = "telemetry_configured"
+        case calibrationMode = "calibration_mode"
+        case fsdActivatedDate = "fsd_activated_date"
+        case fsdActivatedAt = "fsd_activated_at"
+        case fsdActivatedOdometerKm = "fsd_activated_odometer_km"
+        case currentOdometerKm = "current_odometer_km"
+        case telemetryEnabledAt = "telemetry_enabled_at"
+        case trackedTotalKm = "tracked_total_km"
+        case trackedFsdKm = "tracked_fsd_km"
+        case untrackedTotalKm = "untracked_total_km"
+        case untrackedFsdKm = "untracked_fsd_km"
+        case preFsdExcludedKm = "pre_fsd_excluded_km"
     }
 }
 
@@ -296,6 +334,10 @@ public struct FleetSetupStatus: Codable, Equatable, Sendable {
     public var oauthConnected: Bool
     public var keyPaired: Bool
     public var telemetryConfigured: Bool
+    public var fsdActivatedDate: String?
+    public var fsdActivatedOdometerKm: Double?
+    public var currentOdometerKm: Double?
+    public var telemetryEnabledAt: String?
 
     enum CodingKeys: String, CodingKey {
         case domain
@@ -312,5 +354,9 @@ public struct FleetSetupStatus: Codable, Equatable, Sendable {
         case oauthConnected = "oauth_connected"
         case keyPaired = "key_paired"
         case telemetryConfigured = "telemetry_configured"
+        case fsdActivatedDate = "fsd_activated_date"
+        case fsdActivatedOdometerKm = "fsd_activated_odometer_km"
+        case currentOdometerKm = "current_odometer_km"
+        case telemetryEnabledAt = "telemetry_enabled_at"
     }
 }

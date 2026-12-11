@@ -225,10 +225,13 @@
           </div>
         </div>
 
-        <!-- FSD 智驾核心焦点卡（点击进入日/月/年/全量详情） -->
+        <!-- FSD 智驾核心焦点卡（点击进入日/月/年/全量详情 · v1.5 三阶段表显锚点校准） -->
         <div onclick="openFsdAnalytics()" class="surface-card p-5 space-y-4 cursor-pointer active:scale-[0.98] transition-transform">
           <div class="flex items-center justify-between">
-            <span class="text-sm font-semibold">FSD 智驾表现</span>
+            <div>
+              <div class="text-sm font-semibold">FSD 智驾表现</div>
+              <div class="text-[11px] tabular mt-0.5" style="color: var(--text-2);">自 2026-11-21 启用以来 · 已剔除开通前里程</div>
+            </div>
             <div class="flex items-center gap-2">
               <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold tabular" style="background: var(--accent-soft); color: var(--accent);">v14.2.1</span>
               <span class="text-xs font-medium flex items-center gap-0.5" style="color: var(--text-2);">日/月/年/全量 <span class="text-sm leading-none">›</span></span>
@@ -237,23 +240,39 @@
 
           <div class="flex items-end justify-between">
             <div>
-              <div class="text-4xl font-bold tracking-tight tabular" style="color: var(--accent);">86.4<span class="text-xl">%</span></div>
-              <div class="text-xs mt-1" style="color: var(--text-2);">累计智驾占比</div>
+              <div class="text-4xl font-bold tracking-tight tabular" style="color: var(--accent);">92.8<span class="text-xl">%</span></div>
+              <div class="text-xs mt-1" style="color: var(--text-2);">FSD 启用以来真实总占比</div>
             </div>
             <div class="text-right tabular">
-              <div class="text-base font-semibold">312.8 km</div>
-              <div class="text-xs mt-0.5" style="color: var(--text-2);">共统计 362.0 km · 14 段</div>
+              <div class="text-base font-semibold">883.8 km</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-2);">启用后总行驶 951.8 km</div>
             </div>
           </div>
 
           <!-- 极简分段条：智驾 vs 人工 -->
           <div class="space-y-1.5">
             <div class="w-full h-2 rounded-full overflow-hidden flex gap-0.5" style="background: var(--subtle);">
-              <div class="h-full rounded-l-full" style="width: 86.4%; background: var(--accent);"></div>
+              <div class="h-full rounded-l-full" style="width: 92.8%; background: var(--accent);"></div>
             </div>
             <div class="flex justify-between text-xs tabular" style="color: var(--text-2);">
-              <span>FSD 智驾 312.8 km</span>
-              <span>人工接管 49.2 km</span>
+              <span>FSD 智驾 883.8 km</span>
+              <span>人工驾驶 68.0 km</span>
+            </div>
+          </div>
+
+          <!-- 三阶段口径拆解条 -->
+          <div class="p-3 rounded-xl space-y-1.5 text-[11px] tabular" style="background: var(--subtle);">
+            <div class="flex items-center justify-between">
+              <span class="flex items-center gap-1.5" style="color: var(--text-2);"><span class="w-1.5 h-1.5 rounded-full" style="background: var(--accent);"></span>已开遥测单程 (12/11 19:48起)</span>
+              <span class="font-medium">新行程停车自动逐段记录</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="flex items-center gap-1.5" style="color: var(--text-2);"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>未开遥测期累计 (2026-11-21起)</span>
+              <span class="font-medium">FSD 883.8 / 951.8 km</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="flex items-center gap-1.5" style="color: var(--text-2);"><span class="w-1.5 h-1.5 rounded-full" style="background: var(--text-3);"></span>未开通 FSD 期 (2026-11-21前)</span>
+              <span style="color: var(--text-3);">已剔除 1,232 km 不计入分母</span>
             </div>
           </div>
         </div>
@@ -384,8 +403,13 @@
       <section id="tab-drives" class="space-y-3.5 hidden">
         <!-- 分段胶囊切换 -->
         <div class="p-1 rounded-xl flex text-xs font-semibold" style="background: var(--subtle);">
-          <button onclick="filterDrives('all')" id="flt-all" class="flex-1 py-2 rounded-lg transition" style="background: var(--card); color: var(--text-1);">全部行程 (231)</button>
-          <button onclick="filterDrives('fsd')" id="flt-fsd" class="flex-1 py-2 rounded-lg transition" style="color: var(--text-2);">仅看 FSD</button>
+          <button onclick="filterDrives('all')" id="flt-all" class="flex-1 py-2 rounded-lg transition" style="background: var(--card); color: var(--text-1);">全部 (230)</button>
+          <button onclick="filterDrives('fsd')" id="flt-fsd" class="flex-1 py-2 rounded-lg transition" style="color: var(--text-2);">含单程遥测</button>
+        </div>
+
+        <!-- 三阶段口径说明条 -->
+        <div class="p-3 rounded-xl text-[11px] leading-relaxed" style="background: var(--subtle); color: var(--text-2);">
+          口径说明：2026-11-21 前标为「未开通 FSD」不计入占比；11-21 至 12-11 19:48 前无官方单程明细，已按车机总表计入总览；开启遥测后每段新行程独立计算 FSD%。
         </div>
 
         <!-- 行程卡片 1 -->
@@ -444,17 +468,17 @@
           </div>
         </div>
 
-        <!-- 历史无 FSD 行程卡片 -->
+        <!-- 阶段② 已开通FSD · 未开遥测行程卡片 -->
         <div class="surface-card p-4 space-y-3 drive-item" data-fsd="false">
           <div class="flex items-center justify-between">
             <span class="text-xs tabular" style="color: var(--text-2);">12月9日 10:17 · 33 分钟</span>
-            <span class="text-xs" style="color: var(--text-3);">历史行程</span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-500">未开遥测 · 计入总表</span>
           </div>
           <div class="flex items-center gap-3">
             <div class="flex flex-col items-center gap-1 py-0.5">
               <span class="w-2 h-2 rounded-full border-2" style="border-color: var(--text-2);"></span>
               <span class="w-px h-3.5" style="background: var(--line);"></span>
-              <span class="w-2 h-2 rounded-full" style="background: var(--text-2);"></span>
+              <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
             </div>
             <div class="flex-1 min-w-0 space-y-1.5 text-sm font-medium">
               <div class="truncate">江岸住宅区</div>
@@ -463,6 +487,29 @@
             <div class="text-right tabular">
               <div class="text-lg font-bold">8.91 <span class="text-xs font-normal">km</span></div>
               <div class="text-xs" style="color: var(--text-2);">20% → 17%</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 阶段① 未开通 FSD 旧行程卡片 -->
+        <div class="surface-card p-4 space-y-3 drive-item" data-fsd="false">
+          <div class="flex items-center justify-between">
+            <span class="text-xs tabular" style="color: var(--text-2);">11月20日 08:02 · 24 分钟</span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-medium" style="background: var(--subtle); color: var(--text-3);">未开通 FSD</span>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="flex flex-col items-center gap-1 py-0.5">
+              <span class="w-2 h-2 rounded-full border-2" style="border-color: var(--text-2);"></span>
+              <span class="w-px h-3.5" style="background: var(--line);"></span>
+              <span class="w-2 h-2 rounded-full" style="background: var(--text-3);"></span>
+            </div>
+            <div class="flex-1 min-w-0 space-y-1.5 text-sm font-medium">
+              <div class="truncate">常青住宅区</div>
+              <div class="truncate">商务中心园区</div>
+            </div>
+            <div class="text-right tabular">
+              <div class="text-lg font-bold">7.87 <span class="text-xs font-normal">km</span></div>
+              <div class="text-xs" style="color: var(--text-2);">78% → 75%</div>
             </div>
           </div>
         </div>
@@ -513,6 +560,27 @@
             <button onclick="setTheme('light')" id="seg-light" class="flex-1 py-2 rounded-lg transition">纯净白昼</button>
             <button onclick="setTheme('dark')" id="seg-dark" class="flex-1 py-2 rounded-lg transition">曜石暗夜</button>
           </div>
+        </div>
+
+        <!-- FSD 启用起点校准卡 -->
+        <div class="surface-card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm font-semibold">FSD 启用起点校准</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-2);">剔除开通前里程，按车机硬件总表显校准占比</div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold tabular" style="background: var(--accent-soft); color: var(--accent);">起点 10,241 km</span>
+          </div>
+          <div class="px-3.5 py-2.5 rounded-xl text-xs tabular flex items-center justify-between" style="background: var(--subtle);">
+            <span style="color: var(--text-2);">FSD 正式启用日期</span>
+            <span class="font-semibold">2026-11-21</span>
+          </div>
+          <div class="text-[11px] tabular" style="color: var(--text-2);">
+            当前总表显 11,192.9 km − 启用起点 10,241.1 km = 启用后总行驶 951.8 km
+          </div>
+          <button onclick="runButtonDemo(this, '已按 2026-11-21 (起点 10,241.1 km) 重新校准总占比')" class="action-btn action-btn-secondary">
+            <span>保存 FSD 统计起点</span>
+          </button>
         </div>
 
         <!-- 新行程通知测试卡 -->

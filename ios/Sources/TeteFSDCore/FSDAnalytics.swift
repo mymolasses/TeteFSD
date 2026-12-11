@@ -81,6 +81,43 @@ public struct FSDPeriodBucket: Identifiable, Equatable, Sendable {
 }
 
 public enum FSDAnalyticsAggregator {
+    public static func parseActivationDate(
+        _ dateString: String?,
+        timeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+    ) -> Date? {
+        guard let raw = dateString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        let fmt = DateFormatter()
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = timeZone
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.date(from: raw)
+    }
+
+    public static func filterPostActivationDrives(
+        _ drives: [DriveRecord],
+        activatedAt: Date?
+    ) -> (active: [DriveRecord], excludedCount: Int, excludedKm: Double) {
+        guard let activatedAt else {
+            return (drives, 0, 0)
+        }
+        var active: [DriveRecord] = []
+        var excludedCount = 0
+        var excludedKm = 0.0
+        for drv in drives {
+            if drv.fsdEra(activatedAt: activatedAt) == .preFSD {
+                excludedCount += 1
+                excludedKm += drv.distanceKm
+            } else {
+                active.append(drv)
+            }
+        }
+        return (active, excludedCount, excludedKm)
+    }
+
     public static func buckets(
         for drives: [DriveRecord],
         period: FSDAnalyticsPeriod,
