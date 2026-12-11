@@ -122,26 +122,60 @@ struct SettingsTabView: View {
     }
 
     private var notificationCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let savedBark = store.fleetStatus?.barkURL ?? ""
+        let trimmedBark = barkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let barkConfigured = !savedBark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("新行程 FSD 通知")
+                    Text("新行程 FSD 秒级推送")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text("停车后自动计算本次 FSD 占比并推送")
+                    Text("挂 P 档驻车后自动刷新尾数、计算双口径占比并推送")
                         .font(.system(size: 12))
                         .foregroundStyle(TetePalette.textSecondary)
                 }
                 Spacer()
-                Text(store.notificationsAuthorized ? "已开启" : "未授权")
+                Text(barkConfigured ? "APNs 秒推已就绪" : (store.notificationsAuthorized ? "本地通知已开" : "未授权"))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(store.notificationsAuthorized ? TetePalette.emerald : Color.orange)
+                    .foregroundStyle(barkConfigured ? TetePalette.emerald : (store.notificationsAuthorized ? TetePalette.accent : Color.orange))
             }
 
-            recessedField(title: "Bark 锁屏推送地址（可选）", placeholder: "https://api.day.app/你的Key", text: $barkURL)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "bolt.badge.clock.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                        .padding(.top, 1)
+                    Text("为什么锁屏关闭 App 后需要 Bark 才能秒推：商业上架 App 拥有苹果官方 APNs 远程唤醒证书，而侧载签名的 IPA 在锁屏约 30 秒后会被 iOS 冻结后台长连接。绑定免费的 App Store「Bark」地址后，服务端挂 P 档即走苹果官方 APNs 通道 1 秒锁屏弹窗，点击通知直达 TeteFSD「行程」页。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineSpacing(2.8)
+                }
 
-            if !barkURL.isEmpty && barkURL != (store.fleetStatus?.barkURL ?? "") {
-                TeteActionButton(title: "保存 Bark 推送地址", variant: .secondary) {
+                Button {
+                    if let url = URL(string: "https://apps.apple.com/cn/app/bark-customed-notifications/id1403753865") {
+                        openURL(url)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.forward.app.fill")
+                            .font(.system(size: 12))
+                        Text("去 App Store 获取 Bark（免费开源 · 复制地址填入下方）")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(12)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            recessedField(title: "Bark 锁屏秒推地址（强烈推荐）", placeholder: "https://api.day.app/你的Key", text: $barkURL)
+
+            if trimmedBark != savedBark {
+                TeteActionButton(title: "保存 Bark 秒推地址", variant: .primary) {
                     try await saveCredentialsAction()
                 }
             }

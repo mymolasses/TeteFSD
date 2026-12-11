@@ -8,31 +8,36 @@ struct MainTabView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            TabView {
+            TabView(selection: $store.selectedTab) {
                 OverviewTabView()
                     .tabItem {
                         Label("总览", systemImage: "car.fill")
                     }
+                    .tag(0)
 
                 DrivesTabView()
                     .tabItem {
                         Label("行程", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
                     }
+                    .tag(1)
 
                 ChargesTabView()
                     .tabItem {
                         Label("充电", systemImage: "bolt.fill")
                     }
+                    .tag(2)
 
                 CamCutTabView()
                     .tabItem {
                         Label("影像", systemImage: "video.fill")
                     }
+                    .tag(3)
 
                 SettingsTabView()
                     .tabItem {
                         Label("设置", systemImage: "slider.horizontal.3")
                     }
+                    .tag(4)
             }
             .tint(TetePalette.accent)
 

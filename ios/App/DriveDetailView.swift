@@ -62,7 +62,7 @@ struct DriveDetailView: View {
     }
 
     private var fsdBreakdownCard: some View {
-        let era = drive.fsdEra(activatedAt: store.fsdActivatedAt)
+        let era = drive.fsdEra(activatedAt: store.fsdActivatedAt, telemetryEnabledAt: store.telemetryEnabledAt)
         let actDate = store.fsdActivatedDateString ?? "启用日"
         let telTime = store.telemetryEnabledDisplayText ?? "开启实时遥测"
 
@@ -72,8 +72,8 @@ struct DriveDetailView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(TetePalette.textPrimary)
                 Spacer()
-                if let ver = drive.fsdVersion {
-                    Text("v\(ver)")
+                if era == .telemetryTracked {
+                    Text(drive.formattedFSDVersionBadge ?? "实时遥测已记录")
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3)
@@ -86,6 +86,13 @@ struct DriveDetailView: View {
                         .padding(.vertical, 3)
                         .background(TetePalette.subtle, in: Capsule())
                         .foregroundStyle(TetePalette.textTertiary)
+                } else if era == .postTelemetryPendingThreshold {
+                    Text("短途待累计 · 计入总表")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                        .foregroundStyle(TetePalette.accent)
                 } else {
                     Text("未开遥测 · 计入总表")
                         .font(.system(size: 11, weight: .semibold))
@@ -97,10 +104,18 @@ struct DriveDetailView: View {
             }
 
             if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
+                let rawPct = drive.rawFsdPercentage ?? pct
+                let rawKm = drive.rawFsdKm ?? fsdKm
+
                 HStack(alignment: .bottom) {
-                    Text(String(format: "%.1f%%", pct))
-                        .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(format: "%.1f%%", pct))
+                            .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.accent)
+                        Text("主口径 · 成对增量比校准")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(String(format: "FSD 实际里程 %.2f km", fsdKm))
@@ -121,8 +136,62 @@ struct DriveDetailView: View {
                     }
                 }
                 .frame(height: 8)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Circle().fill(TetePalette.accent).frame(width: 6, height: 6)
+                            Text("成对增量比校准（主采用）")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                        }
+                        Spacer()
+                        Text(String(format: "%.1f%% · %.2f km", pct, fsdKm))
+                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+                            .foregroundStyle(TetePalette.accent)
+                    }
+
+                    HStack {
+                        HStack(spacing: 5) {
+                            Circle().fill(TetePalette.emerald).frame(width: 6, height: 6)
+                            Text("车机原始增量直算（对照）")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                        Spacer()
+                        Text(String(format: "%.1f%% · %.2f km", rawPct, rawKm))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                    }
+
+                    if let sampledKm = drive.sampledTotalKm, sampledKm > 0 {
+                        HStack {
+                            Text("本段车机表显采样覆盖")
+                                .font(.system(size: 11))
+                                .foregroundStyle(TetePalette.textTertiary)
+                            Spacer()
+                            Text(String(format: "%.2f / %.2f km", min(drive.distanceKm, sampledKm), drive.distanceKm))
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                    }
+
+                    Divider().overlay(TetePalette.hairline)
+
+                    Text("口径说明：两种方法均通过车机硬件累计表「结束值 − 出发值」相减求增量。① 主口径用同一遥测包成对上报的 ΔFSD累计表 ÷ Δ车机行驶总表 对齐分子分母，避免地库无信号未刷出末尾 <1.61 km 尾数时被假性拉低；② 对照口径直接用已落盘 ΔFSD累计表 ÷ GPS 全程（地面正常驻车自动刷出完整尾数后，两种结果完全一致）。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineSpacing(2.8)
+                }
+                .padding(12)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             } else if era == .preFSD {
                 Text("该行程发生于你设定的 FSD 启用日期（\(actDate)）之前，系统已自动将其从 FSD 智驾总里程与占比分母中剔除，不会拉低你的 FSD 表现统计。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(3.5)
+            } else if era == .postTelemetryPendingThreshold {
+                Text("该短途行程（< 1.61 km）停车时处于离线环境，暂未跨过特斯拉官方 1 英里遥测发包阈值；其里程已保存在车机硬件累加器中并自动计入总览累计表。")
                     .font(.system(size: 13))
                     .foregroundStyle(TetePalette.textSecondary)
                     .lineSpacing(3.5)

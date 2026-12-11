@@ -5,8 +5,11 @@ from fsd_calc import (
     FsdTripTracker,
     build_fleet_telemetry_config,
     compute_drive_fsd_stats,
+    extract_fsd_version_from_release_notes,
     format_drive_notification,
+    infer_fsd_version_from_firmware,
     parse_mqtt_metric_value,
+    resolve_effective_fsd_version,
     resolve_fsd_summary,
 )
 
@@ -16,7 +19,10 @@ class FsdCalcTests(unittest.TestCase):
         self.assertAlmostEqual(parse_mqtt_metric_value(b"123.45"), 123.45)
         self.assertAlmostEqual(parse_mqtt_metric_value(b'"123.45"'), 123.45)
         self.assertEqual(parse_mqtt_metric_value(b'"14.2.1"'), "14.2.1")
+        self.assertEqual(parse_mqtt_metric_value(b'"2026.26.200.11"'), "2026.26.200.11")
         self.assertIsNone(parse_mqtt_metric_value(b"null"))
+        self.assertIsNone(parse_mqtt_metric_value(b'"<invalid>"'))
+        self.assertIsNone(parse_mqtt_metric_value(b"<invalid>"))
 
     def test_compute_drive_fsd_stats_converts_miles_to_km_and_percentage(self):
         samples = [
@@ -177,6 +183,100 @@ class FsdCalcTests(unittest.TestCase):
         tracker.ingest_metric("5YJYGDEE0MF000001", "Odometer", 6954.965831814542, ts=100.0)
         state = tracker.latest_state("5YJYGDEE0MF000001")
         self.assertAlmostEqual(state["odometer_km"], 11192.93, places=2)
+
+    def test_compute_drive_fsd_stats_returns_both_paired_delta_and_raw_increment_methods(self):
+        # Scenario A: 2.181 km drive where 1-mile packet arrived mid-drive (1.00488 mi = 1.617 km) and car parked in no-signal garage
+        unflushed_samples = [
+            {"miles": 1356.6927490234375, "fsd_miles": 549.1363525390625, "car_version": "2026.26.200.11"},
+            {"miles": 1357.6976318359375, "fsd_miles": 550.1412353515625, "car_version": "2026.26.200.11"},
+        ]
+        res_unflushed = compute_drive_fsd_stats(total_km=2.181, samples=unflushed_samples)
+        self.assertIsNotNone(res_unflushed)
+        self.assertEqual(res_unflushed["calc_method"], "paired_delta")
+        # Method 1 (Primary paired delta): 1.00488 / 1.00488 = 100.0% -> 2.18 km
+        self.assertAlmostEqual(res_unflushed["fsd_percentage"], 100.0, places=1)
+        self.assertAlmostEqual(res_unflushed["fsd_km"], 2.18, places=2)
+        # Method 2 (Secondary raw 1-mile increment): 1.62 km / 2.181 km = 74.1%
+        self.assertAlmostEqual(res_unflushed["raw_fsd_km"], 1.62, places=2)
+        self.assertAlmostEqual(res_unflushed["raw_fsd_percentage"], 74.1, places=1)
+        self.assertAlmostEqual(res_unflushed["sampled_total_km"], 1.62, places=2)
+        self.assertEqual(res_unflushed["fsd_version"], "14.3.8")
+
+        # Scenario B: Same 2.181 km drive after post-park flush emitted exact sub-mile counters (+1.35498 mi total, +1.32648 mi FSD)
+        flushed_samples = unflushed_samples + [
+            {"miles": 1358.0477294921875, "fsd_miles": 550.4628295898438, "car_version": "2026.26.200.11"},
+        ]
+        res_flushed = compute_drive_fsd_stats(total_km=2.181, samples=flushed_samples)
+        self.assertIsNotNone(res_flushed)
+        self.assertAlmostEqual(res_flushed["fsd_percentage"], 97.9, places=1)
+        self.assertAlmostEqual(res_flushed["fsd_km"], 2.13, places=2)
+        self.assertAlmostEqual(res_flushed["raw_fsd_percentage"], 97.9, places=1)
+        self.assertAlmostEqual(res_flushed["raw_fsd_km"], 2.13, places=2)
+        self.assertAlmostEqual(res_flushed["sampled_total_km"], 2.18, places=2)
+
+    def test_compute_drive_fsd_stats_handles_pure_manual_and_sub_mile_micro_trips(self):
+        # Pure manual 2.20 km drive: MilesSinceReset advanced +1.05 mi, FSD stayed flat -> 0.0%
+        manual_samples = [
+            {"miles": 100.0, "fsd_miles": 50.0},
+            {"miles": 101.05, "fsd_miles": 50.0},
+        ]
+        manual_res = compute_drive_fsd_stats(total_km=2.20, samples=manual_samples)
+        self.assertIsNotNone(manual_res)
+        self.assertAlmostEqual(manual_res["fsd_percentage"], 0.0, places=1)
+        self.assertAlmostEqual(manual_res["fsd_km"], 0.0, places=2)
+
+        # Unflushed 1.10 km micro-trip (< 1.75 km) with zero 1-mile counter tick -> None (no false 0.0%)
+        micro_samples = [{"miles": 101.05, "fsd_miles": 50.0}]
+        self.assertIsNone(compute_drive_fsd_stats(total_km=1.10, samples=micro_samples))
+
+    def test_transient_zero_glitch_immunity_in_tracker_and_calc(self):
+        tracker = FsdTripTracker()
+        tracker.ingest_metric("VIN1", "MilesSinceReset", 1356.6927, ts=100.0)
+        tracker.ingest_metric("VIN1", "SelfDrivingMilesSinceReset", 549.1364, ts=100.0)
+        # Asymmetric MCU sleep glitch (one field drops to 0 while other > 20) must be suppressed
+        self.assertIsNone(tracker.ingest_metric("VIN1", "SelfDrivingMilesSinceReset", 0.0, ts=105.0))
+        # Even if a symmetric (0, 0) glitch slipped into DB before rebounding to 1356.69 / 549.136:
+        glitch_samples = [
+            {"miles": 1356.692749, "fsd_miles": 549.136353},
+            {"miles": 0.0, "fsd_miles": 0.0},
+            {"miles": 1356.692749, "fsd_miles": 549.136353},
+            {"miles": 1357.697632, "fsd_miles": 550.141235},
+        ]
+        res = compute_drive_fsd_stats(total_km=2.181, samples=glitch_samples)
+        self.assertIsNotNone(res)
+        self.assertAlmostEqual(res["raw_fsd_km"], 1.62, places=2)
+        self.assertAlmostEqual(res["fsd_percentage"], 100.0, places=1)
+
+    def test_three_tier_fsd_version_resolution_maps_2026_26_200_11_to_14_3_8(self):
+        # Tier 1: direct FSD version wins
+        self.assertEqual(
+            resolve_effective_fsd_version(fsd_version="14.4.1", car_version="2026.26.200.11"),
+            "14.4.1",
+        )
+        # Tier 2: release notes regex extraction for deployed branch
+        rn = {
+            "response": {
+                "deployed_version": "2027.10.200.1",
+                "release_notes": [
+                    {
+                        "customer_version": "2027.10.200.1",
+                        "title": "FSD 智能辅助驾驶",
+                        "description": "升级至 FSD (Supervised) v15.2.1，提升博弈流畅度。",
+                    }
+                ],
+            }
+        }
+        self.assertEqual(extract_fsd_version_from_release_notes(rn), "15.2.1")
+        self.assertEqual(
+            resolve_effective_fsd_version(fsd_version=None, car_version="2027.10.200.1", release_notes_payload=rn),
+            "15.2.1",
+        )
+        # Tier 3: China firmware 2026.26.200.11 -> 14.3.8
+        self.assertEqual(infer_fsd_version_from_firmware("2026.26.200.11"), "14.3.8")
+        self.assertEqual(
+            resolve_effective_fsd_version(fsd_version=None, car_version="2026.26.200.11"),
+            "14.3.8",
+        )
 
 
 if __name__ == "__main__":

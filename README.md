@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.5.0-b7.ipa`、`TeteFSD-v1.4.0-b6.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.5.1-b8.ipa`、`TeteFSD-v1.5.0-b7.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,11 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.5.1` (Build 8)**：
+  - **驻车自动刷出子英里硬件尾数 & 双口径 FSD 算法对照**：结束行程时自动触发车端遥测重同步以拉取不足 1 英里缓存尾数，并同时计算 **① 主口径「成对增量比校准（`ΔFSD累计表 ÷ Δ车机行驶总表`）」** 与 **② 对照口径「车机原始增量直算（`ΔFSD累计表 ÷ GPS全程`）」**，在行程详情页直观展示双口径对比、表显采样覆盖率与详细口径说明，同时过滤车机休眠唤醒瞬态 `0` 跳变噪点；
+  - **三级 FSD 版本号自动解析**：支持优先读取实时 `SelfDrivingSoftwareVersion`、其次提取 Fleet API `release_notes` 版本说明、再按国服/全球固件分支映射表自动匹配 FSD 版本（如 `2026.26.200.11 → FSD v14.3.8`）；
+  - **修复行程详情页右上角徽标回退问题**：已记录实时遥测的行程统一展示蓝色 `FSD vX.Y.Z` 或 `实时遥测已记录` 胶囊，不再在缺少版本号时误显示 `未开遥测 · 计入总表`；
+  - **挂 P 档秒级结算与 Bark 官方 APNs 锁屏秒推直达**：服务端监听 MQTT `ShiftStateP` 立即唤醒结算；新增 `tetefsd://drives` 深链点击直达「行程」页、iOS 切后台 25 秒长连接宽限期保活及设置页 Bark 免费官方 APNs 秒推一键引导。
 - **`v1.5.0` (Build 7)**：
   - 新增 **车机硬件总表显（Odometer）锚点校准** 与 **三阶段 FSD 统计口径**（`未开通 FSD` / `未开遥测 · 计入总表` / `已开启实时遥测`），彻底剔除开通 FSD 之前的历史里程；
   - 总览卡片新增三阶段构成拆解条，行程列表新增 `全部 / 开通FSD后 / 含单程遥测` 筛选与三阶段胶囊标签，行程详情与统计页新增完整口径说明，设置页支持自由校准 FSD 启用日期与起点表显。

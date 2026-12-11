@@ -103,6 +103,7 @@ public struct VehicleOverview: Equatable, Sendable {
 public enum DriveFSDEra: String, Equatable, Sendable {
     case preFSD
     case fsdBeforeTelemetry
+    case postTelemetryPendingThreshold
     case telemetryTracked
 }
 
@@ -120,6 +121,9 @@ public struct DriveRecord: Identifiable, Equatable, Sendable {
     public var fsdKm: Double?
     public var fsdPercentage: Double?
     public var fsdVersion: String?
+    public var rawFsdKm: Double?
+    public var rawFsdPercentage: Double?
+    public var sampledTotalKm: Double?
 
     public init(
         id: Int,
@@ -134,7 +138,10 @@ public struct DriveRecord: Identifiable, Equatable, Sendable {
         speedMaxKmh: Int?,
         fsdKm: Double? = nil,
         fsdPercentage: Double? = nil,
-        fsdVersion: String? = nil
+        fsdVersion: String? = nil,
+        rawFsdKm: Double? = nil,
+        rawFsdPercentage: Double? = nil,
+        sampledTotalKm: Double? = nil
     ) {
         self.id = id
         self.startDate = startDate
@@ -149,6 +156,9 @@ public struct DriveRecord: Identifiable, Equatable, Sendable {
         self.fsdKm = fsdKm
         self.fsdPercentage = fsdPercentage
         self.fsdVersion = fsdVersion
+        self.rawFsdKm = rawFsdKm
+        self.rawFsdPercentage = rawFsdPercentage
+        self.sampledTotalKm = sampledTotalKm
     }
 
     public var manualKm: Double? {
@@ -161,12 +171,28 @@ public struct DriveRecord: Identifiable, Equatable, Sendable {
         return s - e
     }
 
-    public func fsdEra(activatedAt: Date?) -> DriveFSDEra {
+    public var formattedFSDVersionBadge: String? {
+        guard let raw = fsdVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if raw.hasPrefix("202") {
+            return "固件 \(raw)"
+        }
+        if raw.lowercased().hasPrefix("v") {
+            return "FSD \(raw)"
+        }
+        return "FSD v\(raw)"
+    }
+
+    public func fsdEra(activatedAt: Date?, telemetryEnabledAt: Date? = nil) -> DriveFSDEra {
         if fsdPercentage != nil {
             return .telemetryTracked
         }
         if let activatedAt, startDate < activatedAt {
             return .preFSD
+        }
+        if let telemetryEnabledAt, startDate >= telemetryEnabledAt {
+            return .postTelemetryPendingThreshold
         }
         return .fsdBeforeTelemetry
     }

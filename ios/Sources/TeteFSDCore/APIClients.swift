@@ -53,14 +53,15 @@ public actor GrafanaClient {
 
     public func fetchDrives(config: AppConfiguration, limit: Int = 60) async throws -> [DriveRecord] {
         let cid = config.carID
-        let sqlWithFSD = """
+        let sqlWithDualFSD = """
             SELECT d.id, d.start_date, d.end_date,
                    COALESCE(sg.name, sa.name, sa.road, '起点') AS start_addr,
                    COALESCE(eg.name, ea.name, ea.road, '终点') AS end_addr,
                    d.distance, d.duration_min,
                    sp.battery_level AS start_soc, ep.battery_level AS end_soc,
                    d.speed_max,
-                   f.fsd_km, f.fsd_percentage, f.fsd_version
+                   f.fsd_km, f.fsd_percentage, f.fsd_version,
+                   f.raw_fsd_km, f.raw_fsd_percentage, f.sampled_total_km
             FROM drives d
             LEFT JOIN addresses sa ON sa.id = d.start_address_id
             LEFT JOIN addresses ea ON ea.id = d.end_address_id
@@ -76,10 +77,36 @@ public actor GrafanaClient {
         do {
             let data = try await executeQueries(
                 config: config,
-                queries: [makeQuery(refId: "drives", uid: config.datasourceUID, sql: sqlWithFSD)]
+                queries: [makeQuery(refId: "drives", uid: config.datasourceUID, sql: sqlWithDualFSD)]
             )
             return try GrafanaDecoder.decodeDrives(from: data, refId: "drives")
         } catch {
+            let sqlLegacyFSD = """
+                SELECT d.id, d.start_date, d.end_date,
+                       COALESCE(sg.name, sa.name, sa.road, '起点') AS start_addr,
+                       COALESCE(eg.name, ea.name, ea.road, '终点') AS end_addr,
+                       d.distance, d.duration_min,
+                       sp.battery_level AS start_soc, ep.battery_level AS end_soc,
+                       d.speed_max,
+                       f.fsd_km, f.fsd_percentage, f.fsd_version
+                FROM drives d
+                LEFT JOIN addresses sa ON sa.id = d.start_address_id
+                LEFT JOIN addresses ea ON ea.id = d.end_address_id
+                LEFT JOIN geofences sg ON sg.id = d.start_geofence_id
+                LEFT JOIN geofences eg ON eg.id = d.end_geofence_id
+                LEFT JOIN positions sp ON sp.id = d.start_position_id
+                LEFT JOIN positions ep ON ep.id = d.end_position_id
+                LEFT JOIN drive_fsd_stats f ON f.drive_id = d.id
+                WHERE d.car_id = \(cid) AND d.end_date IS NOT NULL
+                ORDER BY d.start_date DESC
+                LIMIT \(limit);
+                """
+            if let data = try? await executeQueries(
+                config: config,
+                queries: [makeQuery(refId: "drives", uid: config.datasourceUID, sql: sqlLegacyFSD)]
+            ), let decoded = try? GrafanaDecoder.decodeDrives(from: data, refId: "drives") {
+                return decoded
+            }
             // Graceful fallback if drive_fsd_stats table has not been initialized yet
             let fallbackSQL = """
                 SELECT d.id, d.start_date, d.end_date,

@@ -3,12 +3,16 @@ import SwiftUI
 #if canImport(TeteFSDCore)
 import TeteFSDCore
 #endif
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 final class AppStore: ObservableObject {
     @Published var config: AppConfiguration {
         didSet { saveConfig() }
     }
+    @Published var selectedTab: Int = 0
     @Published var overview: VehicleOverview?
     @Published var drives: [DriveRecord] = []
     @Published var charges: [ChargeRecord] = []
@@ -27,6 +31,9 @@ final class AppStore: ObservableObject {
     private let configKey = "tetefsd.appConfig.v1"
     private var sseTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    #if os(iOS)
+    private var bgKeepAliveID: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     var fsdActivatedDateString: String? {
         if let d = fsdSummary?.fsdActivatedDate, !d.isEmpty { return d }
@@ -39,15 +46,18 @@ final class AppStore: ObservableObject {
         FSDAnalyticsAggregator.parseActivationDate(fsdActivatedDateString)
     }
 
-    var telemetryEnabledDisplayText: String? {
+    var telemetryEnabledAt: Date? {
         guard let raw = fsdSummary?.telemetryEnabledAt ?? fleetStatus?.telemetryEnabledAt,
               !raw.isEmpty else {
             return nil
         }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let dt = iso.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
-        guard let dt else { return nil }
+        return iso.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+    }
+
+    var telemetryEnabledDisplayText: String? {
+        guard let dt = telemetryEnabledAt else { return nil }
         let out = DateFormatter()
         out.locale = Locale(identifier: "zh_CN")
         out.dateFormat = "MM月dd日 HH:mm"
@@ -147,6 +157,34 @@ final class AppStore: ObservableObject {
             await NotificationManager.shared.deliverNewNotifications(fresh)
         }
     }
+
+    #if os(iOS)
+    func handleEnteringBackground() {
+        NotificationManager.shared.scheduleBackgroundRefresh()
+        if bgKeepAliveID != .invalid {
+            UIApplication.shared.endBackgroundTask(bgKeepAliveID)
+            bgKeepAliveID = .invalid
+        }
+        bgKeepAliveID = UIApplication.shared.beginBackgroundTask(withName: "TeteFSDSSEGraceWindow") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.bgKeepAliveID != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(self.bgKeepAliveID)
+                self.bgKeepAliveID = .invalid
+            }
+        }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            await self?.pollPendingNotificationsInBackground()
+            try? await Task.sleep(nanoseconds: 14_000_000_000)
+            await self?.pollPendingNotificationsInBackground()
+            await MainActor.run {
+                guard let self, self.bgKeepAliveID != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(self.bgKeepAliveID)
+                self.bgKeepAliveID = .invalid
+            }
+        }
+    }
+    #endif
 
     func startSSEListener() {
         sseTask?.cancel()

@@ -311,4 +311,35 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(decoded.untrackedFsdKm ?? 0, 883.75, accuracy: 0.01)
         XCTAssertEqual(decoded.preFsdExcludedKm ?? 0, 1231.54, accuracy: 0.01)
     }
+
+    func testTelemetryTrackedVersionBadgeAndPostTelemetryMicroTripEra() {
+        let telemetryAt = Date(timeIntervalSince1970: 1796989729)
+        let activatedAt = Date(timeIntervalSince1970: 1795190400)
+
+        let trackedNoVer = DriveRecord(
+            id: 281, startDate: telemetryAt.addingTimeInterval(2000), endDate: telemetryAt.addingTimeInterval(2400),
+            startAddress: "A", endAddress: "B", distanceKm: 2.18, durationMin: 6,
+            startSoc: 68, endSoc: 67, speedMaxKmh: 55,
+            fsdKm: 2.13, fsdPercentage: 97.9, fsdVersion: nil,
+            rawFsdKm: 1.62, rawFsdPercentage: 74.1, sampledTotalKm: 1.62
+        )
+        XCTAssertEqual(trackedNoVer.fsdEra(activatedAt: activatedAt, telemetryEnabledAt: telemetryAt), .telemetryTracked)
+        XCTAssertNil(trackedNoVer.formattedFSDVersionBadge)
+        XCTAssertEqual(trackedNoVer.rawFsdPercentage ?? 0, 74.1, accuracy: 0.1)
+
+        var trackedWithFSDVer = trackedNoVer
+        trackedWithFSDVer.fsdVersion = "14.3.8"
+        XCTAssertEqual(trackedWithFSDVer.formattedFSDVersionBadge, "FSD v14.3.8")
+
+        var trackedWithFirmware = trackedNoVer
+        trackedWithFirmware.fsdVersion = "2026.26.200.11"
+        XCTAssertEqual(trackedWithFirmware.formattedFSDVersionBadge, "固件 2026.26.200.11")
+
+        let microTrip = DriveRecord(
+            id: 282, startDate: telemetryAt.addingTimeInterval(3600), endDate: telemetryAt.addingTimeInterval(3780),
+            startAddress: "B", endAddress: "C", distanceKm: 0.85, durationMin: 3,
+            startSoc: 67, endSoc: 67, speedMaxKmh: 35
+        )
+        XCTAssertEqual(microTrip.fsdEra(activatedAt: activatedAt, telemetryEnabledAt: telemetryAt), .postTelemetryPendingThreshold)
+    }
 }

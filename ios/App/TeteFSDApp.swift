@@ -49,9 +49,15 @@ struct TeteFSDApp: App {
                 }
                 .onOpenURL { url in
                     if url.scheme == "tetefsd" {
+                        let host = (url.host ?? "").lowercased()
                         Task {
-                            store.showToast("特斯拉账号授权已完成")
-                            await store.refreshAll()
+                            if host == "drives" {
+                                store.selectedTab = 1
+                                await store.refreshAll()
+                            } else {
+                                store.showToast("特斯拉账号授权已完成")
+                                await store.refreshAll()
+                            }
                         }
                     }
                 }
@@ -59,8 +65,9 @@ struct TeteFSDApp: App {
         .onChange(of: scenePhase) { newPhase in
             #if os(iOS)
             if newPhase == .background {
-                NotificationManager.shared.scheduleBackgroundRefresh()
+                store.handleEnteringBackground()
             } else if newPhase == .active {
+                store.startSSEListener()
                 Task { await store.refreshAll() }
             }
             #endif

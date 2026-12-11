@@ -149,7 +149,7 @@ struct DriveRowCard: View {
     let drive: DriveRecord
 
     private var era: DriveFSDEra {
-        drive.fsdEra(activatedAt: store.fsdActivatedAt)
+        drive.fsdEra(activatedAt: store.fsdActivatedAt, telemetryEnabledAt: store.telemetryEnabledAt)
     }
 
     var body: some View {
@@ -235,6 +235,13 @@ struct DriveRowCard: View {
                 .padding(.vertical, 3.5)
                 .background(TetePalette.subtle, in: Capsule())
                 .foregroundStyle(TetePalette.textTertiary)
+        } else if era == .postTelemetryPendingThreshold {
+            Text("短途待累计 · 计入总表")
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(TetePalette.accentSoft, in: Capsule())
+                .foregroundStyle(TetePalette.accent)
         } else {
             Text("未开遥测 · 计入总表")
                 .font(.system(size: 11, weight: .semibold))

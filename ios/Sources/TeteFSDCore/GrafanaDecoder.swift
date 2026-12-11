@@ -72,7 +72,10 @@ public enum GrafanaDecoder {
                 speedMaxKmh: asInt(row["speed_max"]),
                 fsdKm: asDouble(row["fsd_km"]),
                 fsdPercentage: asDouble(row["fsd_percentage"]),
-                fsdVersion: asString(row["fsd_version"])
+                fsdVersion: asString(row["fsd_version"]),
+                rawFsdKm: asDouble(row["raw_fsd_km"]),
+                rawFsdPercentage: asDouble(row["raw_fsd_percentage"]),
+                sampledTotalKm: asDouble(row["sampled_total_km"])
             )
         }
     }

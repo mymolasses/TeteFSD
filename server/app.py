@@ -35,6 +35,7 @@ from fsd_calc import (
     compute_drive_fsd_stats,
     format_drive_notification,
     parse_mqtt_metric_value,
+    resolve_effective_fsd_version,
     resolve_fsd_summary,
 )
 
@@ -71,9 +72,16 @@ CREATE TABLE IF NOT EXISTS public.drive_fsd_stats (
     end_miles_since_reset DOUBLE PRECISION,
     start_fsd_miles_since_reset DOUBLE PRECISION,
     end_fsd_miles_since_reset DOUBLE PRECISION,
+    raw_fsd_km DOUBLE PRECISION,
+    raw_fsd_percentage DOUBLE PRECISION,
+    sampled_total_km DOUBLE PRECISION,
     sample_count INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
 );
+
+ALTER TABLE public.drive_fsd_stats ADD COLUMN IF NOT EXISTS raw_fsd_km DOUBLE PRECISION;
+ALTER TABLE public.drive_fsd_stats ADD COLUMN IF NOT EXISTS raw_fsd_percentage DOUBLE PRECISION;
+ALTER TABLE public.drive_fsd_stats ADD COLUMN IF NOT EXISTS sampled_total_km DOUBLE PRECISION;
 
 CREATE TABLE IF NOT EXISTS public.fsd_telemetry_samples (
     id BIGSERIAL PRIMARY KEY,
@@ -146,6 +154,9 @@ class CompanionService:
         self.sse_queues: set[asyncio.Queue[dict[str, Any]]] = set()
         self.valid_token_cache: dict[str, float] = {}
         self.last_checked_drive_id: int = 0
+        self.drive_check_event = asyncio.Event()
+        self.last_telemetry_flush_ts: float = 0.0
+        self.release_notes_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.priv_pem, self.pub_pem = ensure_ec_prime256v1_keypair(
             os.path.join(KEYS_DIR, "private-key.pem"),
             os.path.join(KEYS_DIR, "com.tesla.3p.public-key.pem"),
@@ -167,7 +178,14 @@ class CompanionService:
             await conn.execute(SCHEMA_SQL)
             max_id = await conn.fetchval("SELECT COALESCE(MAX(id), 0) FROM public.drives WHERE end_date IS NOT NULL;")
             self.last_checked_drive_id = int(max_id or 0)
-            # Warm tracker from recent persisted samples (last 24h)
+            # Clean any historical asymmetric 0-value MCU sleep glitches & warm tracker from last 24h
+            await conn.execute(
+                """
+                DELETE FROM public.fsd_telemetry_samples
+                WHERE (miles_since_reset = 0 AND fsd_miles_since_reset > 20)
+                   OR (fsd_miles_since_reset = 0 AND miles_since_reset > 20);
+                """
+            )
             rows = await conn.fetch(
                 """
                 SELECT vin, ts, miles_since_reset, fsd_miles_since_reset, fsd_version
@@ -262,12 +280,58 @@ class CompanionService:
         if not bark_url or not self.http:
             return
         base = bark_url.rstrip("/")
-        url = f"{base}/{quote(title)}/{quote(body)}?group=TeslaFSD&sound=minuet"
+        url = f"{base}/{quote(title)}/{quote(body)}?group=TeteFSD&sound=minuet&url={quote('tetefsd://drives')}"
         try:
             async with self.http.get(url) as resp:
                 log.info("Sent Bark notification -> HTTP %d", resp.status)
         except Exception as exc:
             log.warning("Bark push failed: %s", exc)
+
+    async def flush_vehicle_telemetry_counters(self, vin: str, min_ts_utc: datetime) -> None:
+        """Re-push fleet_telemetry_config once on drive close so the car immediately emits its sub-mile
+        MilesSinceReset & SelfDrivingMilesSinceReset hardware accumulators instead of buffering until +1 mile."""
+        if not self.http or not self.pool or not vin:
+            return
+        if (await self.get_cfg("telemetry_configured", "false")) != "true":
+            return
+        now = time.time()
+        if now - self.last_telemetry_flush_ts < 60.0:
+            return
+        self.last_telemetry_flush_ts = now
+        try:
+            access_token = await self.get_valid_user_access_token()
+            ca_pem = Path(SERVER_CA_PATH).read_text(encoding="utf-8")
+            payload = build_fleet_telemetry_config(
+                vin=vin,
+                hostname=DOMAIN,
+                port=TELEMETRY_PORT,
+                ca_pem=ca_pem,
+            )
+            insecure_ssl = ssl.create_default_context()
+            insecure_ssl.check_hostname = False
+            insecure_ssl.verify_mode = ssl.CERT_NONE
+            async with self.http.post(
+                f"{TESLA_PROXY_URL}/api/1/vehicles/fleet_telemetry_config",
+                headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+                json=payload,
+                ssl=insecure_ssl,
+                timeout=aiohttp.ClientTimeout(total=6),
+            ) as resp:
+                if resp.status not in (200, 201):
+                    return
+            # Wait up to 5.5s for the reconnected vehicle telemetry snapshot to arrive in PostgreSQL
+            deadline = time.time() + 5.5
+            while time.time() < deadline:
+                latest_ts = await self.pool.fetchval(
+                    "SELECT MAX(ts) FROM public.fsd_telemetry_samples WHERE vin = $1 AND fsd_miles_since_reset > 0;",
+                    vin,
+                )
+                if latest_ts is not None and latest_ts >= min_ts_utc:
+                    log.info("Post-park sub-mile telemetry counter flushed at %s", latest_ts)
+                    return
+                await asyncio.sleep(0.45)
+        except Exception as exc:
+            log.warning("Post-park telemetry counter flush skipped: %s", exc)
 
     async def emit_notification(self, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.pool is not None
@@ -309,8 +373,27 @@ class CompanionService:
         start_dt: datetime = drive_row["start_date"]
         end_dt: datetime = drive_row["end_date"]
 
-        # Fetch baseline sample <= start_date + all samples inside [start_date, end_date + 2 min]
+        latest_post_end = await self.pool.fetchval(
+            "SELECT MAX(ts) FROM public.fsd_telemetry_samples WHERE vin = $1 AND ts >= $2 AND fsd_miles_since_reset > 0;",
+            vin,
+            end_dt - timedelta(seconds=8),
+        )
+        if latest_post_end is None:
+            await self.flush_vehicle_telemetry_counters(vin, min_ts_utc=end_dt - timedelta(seconds=5))
+
+        # Fetch latest non-zero baseline sample <= start_date (plus latest sample if genuinely reset to 0)
         baseline = await self.pool.fetchrow(
+            """
+            SELECT miles_since_reset, fsd_miles_since_reset, fsd_version
+            FROM public.fsd_telemetry_samples
+            WHERE vin = $1 AND ts <= $2 AND fsd_miles_since_reset IS NOT NULL
+              AND NOT (COALESCE(miles_since_reset, 0) = 0 AND fsd_miles_since_reset = 0)
+            ORDER BY ts DESC LIMIT 1;
+            """,
+            vin,
+            start_dt,
+        )
+        latest_any_baseline = await self.pool.fetchrow(
             """
             SELECT miles_since_reset, fsd_miles_since_reset, fsd_version
             FROM public.fsd_telemetry_samples
@@ -329,16 +412,38 @@ class CompanionService:
             """,
             vin,
             start_dt,
-            end_dt + timedelta(minutes=2),
+            end_dt + timedelta(minutes=3),
         )
 
+        # Fallback firmware version from TeslaMate updates table if telemetry didn't report version on this drive
+        tm_car_version = await self.pool.fetchval(
+            "SELECT SPLIT_PART(version, ' ', 1) FROM public.updates WHERE start_date <= $1 ORDER BY start_date DESC LIMIT 1;",
+            end_dt,
+        )
+        rn_payload = await self.fetch_release_notes_cached(vin)
+        inferred_fsd_ver = resolve_effective_fsd_version(
+            car_version=self.tracker.latest_state(vin).get("car_version") or tm_car_version,
+            release_notes_payload=rn_payload,
+        )
+
+        chosen_baseline = latest_any_baseline
+        if (
+            latest_any_baseline is not None
+            and (latest_any_baseline["fsd_miles_since_reset"] or 0) == 0
+            and baseline is not None
+        ):
+            # If in-window samples rebound > 20 miles, the (0, 0) row was a sleep glitch, so use non-zero baseline
+            if any((r["fsd_miles_since_reset"] or 0) > 20.0 or (r["miles_since_reset"] or 0) > 20.0 for r in window_rows):
+                chosen_baseline = baseline
+
         samples: list[dict[str, Any]] = []
-        if baseline:
+        if chosen_baseline:
             samples.append(
                 {
-                    "miles": baseline["miles_since_reset"],
-                    "fsd_miles": baseline["fsd_miles_since_reset"],
-                    "fsd_version": baseline["fsd_version"],
+                    "miles": chosen_baseline["miles_since_reset"],
+                    "fsd_miles": chosen_baseline["fsd_miles_since_reset"],
+                    "fsd_version": chosen_baseline["fsd_version"] or inferred_fsd_ver,
+                    "car_version": tm_car_version,
                 }
             )
         for r in window_rows:
@@ -346,13 +451,14 @@ class CompanionService:
                 {
                     "miles": r["miles_since_reset"],
                     "fsd_miles": r["fsd_miles_since_reset"],
-                    "fsd_version": r["fsd_version"],
+                    "fsd_version": r["fsd_version"] or inferred_fsd_ver,
+                    "car_version": tm_car_version,
                 }
             )
 
         stats = compute_drive_fsd_stats(total_km=total_km, samples=samples)
         if stats is None:
-            log.info("Drive %d closed (%.2f km), no Fleet Telemetry FSD samples yet.", drive_id, total_km)
+            log.info("Drive %d closed (%.2f km), no 1-mile Fleet Telemetry delta yet.", drive_id, total_km)
             return
 
         await self.pool.execute(
@@ -360,13 +466,21 @@ class CompanionService:
             INSERT INTO public.drive_fsd_stats (
                 drive_id, vin, total_km, fsd_km, fsd_percentage, fsd_version,
                 start_miles_since_reset, end_miles_since_reset,
-                start_fsd_miles_since_reset, end_fsd_miles_since_reset, sample_count
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                start_fsd_miles_since_reset, end_fsd_miles_since_reset,
+                raw_fsd_km, raw_fsd_percentage, sampled_total_km, sample_count
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             ON CONFLICT (drive_id) DO UPDATE SET
                 total_km = EXCLUDED.total_km,
                 fsd_km = EXCLUDED.fsd_km,
                 fsd_percentage = EXCLUDED.fsd_percentage,
                 fsd_version = EXCLUDED.fsd_version,
+                start_miles_since_reset = EXCLUDED.start_miles_since_reset,
+                end_miles_since_reset = EXCLUDED.end_miles_since_reset,
+                start_fsd_miles_since_reset = EXCLUDED.start_fsd_miles_since_reset,
+                end_fsd_miles_since_reset = EXCLUDED.end_fsd_miles_since_reset,
+                raw_fsd_km = EXCLUDED.raw_fsd_km,
+                raw_fsd_percentage = EXCLUDED.raw_fsd_percentage,
+                sampled_total_km = EXCLUDED.sampled_total_km,
                 sample_count = EXCLUDED.sample_count;
             """,
             drive_id,
@@ -379,6 +493,9 @@ class CompanionService:
             stats["end_miles_since_reset"],
             stats["start_fsd_miles_since_reset"],
             stats["end_fsd_miles_since_reset"],
+            stats["raw_fsd_km"],
+            stats["raw_fsd_percentage"],
+            stats["sampled_total_km"],
             stats["sample_count"],
         )
 
@@ -418,13 +535,17 @@ class CompanionService:
                         self.last_checked_drive_id,
                     )
                     for r in rows:
-                        # Give trailing 5s for last MQTT telemetry packet to arrive before finalizing
-                        await asyncio.sleep(5)
+                        # Short 1.5s settle before finalizing & auto-flushing sub-mile counters
+                        await asyncio.sleep(1.5)
                         await self.finalize_drive(r)
                         self.last_checked_drive_id = max(self.last_checked_drive_id, int(r["id"]))
             except Exception as exc:
                 log.warning("Drive watcher loop error: %s", exc)
-            await asyncio.sleep(10)
+            try:
+                await asyncio.wait_for(self.drive_check_event.wait(), timeout=3.0)
+            except asyncio.TimeoutError:
+                pass
+            self.drive_check_event.clear()
 
     def start_mqtt_loop(self, loop: asyncio.AbstractEventLoop) -> mqtt.Client:
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="tetefsd-companion")
@@ -447,6 +568,12 @@ class CompanionService:
                 snap = self.tracker.ingest_metric(vin, field_name, val)
                 if snap is not None:
                     asyncio.run_coroutine_threadsafe(self.persist_telemetry_snap(vin, snap), loop)
+                if field_name == "Gear" and val == "ShiftStateP":
+                    loop.call_soon_threadsafe(self.drive_check_event.set)
+            elif len(parts) == 4 and parts[0] == "teslamate" and parts[3] == "state":
+                state_str = msg.payload.decode("utf-8", errors="replace").strip()
+                if state_str in ("online", "asleep", "suspended"):
+                    loop.call_soon_threadsafe(self.drive_check_event.set)
 
         client.on_connect = on_connect
         client.on_disconnect = on_disconnect
@@ -454,6 +581,29 @@ class CompanionService:
         client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=30)
         client.loop_start()
         return client
+
+    async def fetch_release_notes_cached(self, vin: str) -> dict[str, Any] | None:
+        if not self.http or not vin:
+            return None
+        now = time.time()
+        cached = self.release_notes_cache.get(vin)
+        if cached and cached[0] > now:
+            return cached[1]
+        try:
+            access_token = await self.get_valid_user_access_token()
+            async with self.http.get(
+                f"{CHINA_FLEET_AUDIENCE}/api/1/vehicles/{vin}/release_notes",
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=aiohttp.ClientTimeout(total=6),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        self.release_notes_cache[vin] = (now + 21600.0, data)
+                        return data
+        except Exception as exc:
+            log.debug("Release notes lookup skipped: %s", exc)
+        return None
 
     async def get_valid_user_access_token(self) -> str:
         assert self.http is not None
@@ -653,10 +803,20 @@ a{{color:#58a6ff}}</style></head>
         counter_fsd_miles = live.get("fsd_miles")
         if counter_fsd_miles is None and latest_sample is not None:
             counter_fsd_miles = latest_sample["fsd_miles_since_reset"]
-        latest_ver = (
+        tm_latest_ver = await svc.pool.fetchval(
+            "SELECT SPLIT_PART(version, ' ', 1) FROM public.updates ORDER BY start_date DESC LIMIT 1;"
+        )
+        raw_ver = (
             live.get("fsd_version")
             or (latest_sample["fsd_version"] if latest_sample else None)
             or agg["latest_fsd_version"]
+        )
+        car_ver = live.get("car_version") or tm_latest_ver
+        rn_payload = await svc.fetch_release_notes_cached(vin) if (not raw_ver or str(raw_ver).startswith("202")) else None
+        latest_ver = resolve_effective_fsd_version(
+            fsd_version=raw_ver,
+            car_version=car_ver,
+            release_notes_payload=rn_payload,
         )
 
         resolved = resolve_fsd_summary(
@@ -698,6 +858,7 @@ a{{color:#58a6ff}}</style></head>
         rows = await svc.pool.fetch(
             """
             SELECT f.drive_id, f.vin, f.total_km, f.fsd_km, f.fsd_percentage, f.fsd_version, f.sample_count,
+                   f.raw_fsd_km, f.raw_fsd_percentage, f.sampled_total_km,
                    d.start_date, d.end_date, d.duration_min
             FROM public.drive_fsd_stats f
             JOIN public.drives d ON d.id = f.drive_id
@@ -713,6 +874,9 @@ a{{color:#58a6ff}}</style></head>
                 "total_km": float(r["total_km"]),
                 "fsd_km": float(r["fsd_km"]),
                 "fsd_percentage": float(r["fsd_percentage"]),
+                "raw_fsd_km": float(r["raw_fsd_km"]) if r["raw_fsd_km"] is not None else float(r["fsd_km"]),
+                "raw_fsd_percentage": float(r["raw_fsd_percentage"]) if r["raw_fsd_percentage"] is not None else float(r["fsd_percentage"]),
+                "sampled_total_km": float(r["sampled_total_km"]) if r["sampled_total_km"] is not None else None,
                 "fsd_version": r["fsd_version"],
                 "sample_count": int(r["sample_count"]),
                 "start_date": r["start_date"].replace(tzinfo=timezone.utc).isoformat() if r["start_date"] else None,

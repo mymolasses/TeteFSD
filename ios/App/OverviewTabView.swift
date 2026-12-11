@@ -178,7 +178,8 @@ struct OverviewTabView: View {
                 }
                 Spacer()
                 if let ver = sum?.fsdVersion, !ver.isEmpty {
-                    Text("v\(ver)")
+                    let label = ver.hasPrefix("202") ? "固件 \(ver)" : (ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)")
+                    Text(label)
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
