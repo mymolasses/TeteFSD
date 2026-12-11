@@ -226,16 +226,21 @@ struct OverviewTabView: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 4) {
-                            Text(String(format: "%.1f km", fsdKm))
-                                .font(.system(size: 17, weight: .bold).monospacedDigit())
-                                .foregroundStyle(TetePalette.textPrimary)
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text(String(format: "FSD %.1f km", fsdKm))
+                                    .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(TetePalette.accent)
+                                Text(String(format: "/ %.1f km", totalKm))
+                                    .font(.system(size: 13.5, weight: .medium, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                            }
                             Text(
                                 actDate != nil
-                                    ? String(format: "启用后总行驶 %.1f km", totalKm)
-                                    : String(format: "共统计 %.1f km · %d 段", totalKm, count)
+                                    ? "智驾里程 / 启用后总行驶"
+                                    : String(format: "已记录 %d 段智驾行程", count)
                             )
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(TetePalette.textSecondary)
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
                         }
                     }
 

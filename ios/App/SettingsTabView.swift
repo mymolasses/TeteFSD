@@ -7,6 +7,9 @@ struct SettingsTabView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.openURL) private var openURL
     @AppStorage("tetefsd.themeMode") private var themeModeRaw: String = AppThemeMode.system.rawValue
+    @AppStorage(DashcamExportFormatSpec.containerStorageKey) private var exportContainerRaw: String = DashcamExportContainer.mp4.rawValue
+    @AppStorage(DashcamExportFormatSpec.codecStorageKey) private var exportCodecRaw: String = DashcamExportCodec.h264.rawValue
+    @AppStorage(DashcamExportFormatSpec.resolutionStorageKey) private var exportResolutionRaw: String = DashcamExportResolution.hd1080p.rawValue
 
     @State private var clientID = ""
     @State private var clientSecret = ""
@@ -16,6 +19,7 @@ struct SettingsTabView: View {
     @State private var fsdActivatedOdometer = ""
     @State private var showAdvancedCredentials = false
     @State private var expandBaseline = false
+    @State private var expandVideoExport = false
     @State private var expandNotification = false
     @State private var expandFleet = false
     @State private var expandGrafana = false
@@ -26,6 +30,7 @@ struct SettingsTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     themeCard
+                    videoExportFormatCard
                     fsdBaselineCard
                     notificationCard
                     fleetWizardCard
@@ -100,6 +105,124 @@ struct SettingsTabView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private var currentExportSpec: DashcamExportFormatSpec {
+        DashcamExportFormatSpec(
+            container: DashcamExportContainer(rawValue: exportContainerRaw) ?? .mp4,
+            codec: DashcamExportCodec(rawValue: exportCodecRaw) ?? .h264,
+            resolution: DashcamExportResolution(rawValue: exportResolutionRaw) ?? .hd1080p
+        )
+    }
+
+    private var videoExportFormatCard: some View {
+        let spec = currentExportSpec
+        return VStack(alignment: .leading, spacing: 14) {
+            collapsibleCardHeader(
+                icon: "film.stack",
+                iconColor: TetePalette.accent,
+                title: "影像导出格式与画质",
+                subtitle: "查看与设置行车视频合成的封装格式、编码与分辨率",
+                badgeText: spec.summaryBadge,
+                badgeColor: TetePalette.accent,
+                isExpanded: $expandVideoExport
+            )
+
+            if expandVideoExport {
+                Divider().overlay(TetePalette.hairline)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("当前生效导出规格")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(spec.detailDescription)
+                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text("保留记录仪原片帧率（~36fps）、音轨及 FastStart 流媒体秒开元数据。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textTertiary)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. 视频封装文件格式")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    HStack(spacing: 6) {
+                        ForEach(DashcamExportContainer.allCases) { item in
+                            let selected = (spec.container == item)
+                            Button {
+                                exportContainerRaw = item.rawValue
+                            } label: {
+                                Text(item.title)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Text(spec.container.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("2. 视频硬件编码格式")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    HStack(spacing: 6) {
+                        ForEach(DashcamExportCodec.allCases) { item in
+                            let selected = (spec.codec == item)
+                            Button {
+                                exportCodecRaw = item.rawValue
+                            } label: {
+                                Text(item.title)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Text(spec.codec.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("3. 输出分辨率画质")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    HStack(spacing: 6) {
+                        ForEach(DashcamExportResolution.allCases) { item in
+                            let selected = (spec.resolution == item)
+                            Button {
+                                exportResolutionRaw = item.rawValue
+                            } label: {
+                                Text(item.title)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Text(spec.resolution.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
             }
         }
         .surfaceCard(padding: 18)
@@ -421,8 +544,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.1"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "17"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.2"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "18"
         return "v\(ver) (Build \(build))"
     }
 

@@ -515,5 +515,16 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertEqual(slices[1].metric, .speed)
         XCTAssertEqual(slices[2].metric, .throttle)
         XCTAssertFalse(slices[2].points.isEmpty)
+
+        // Verify export format spec defaults & summary badges
+        let defaultSpec = DashcamExportFormatSpec()
+        XCTAssertEqual(defaultSpec.container, .mp4)
+        XCTAssertEqual(defaultSpec.codec, .h264)
+        XCTAssertEqual(defaultSpec.resolution, .hd1080p)
+        XCTAssertEqual(defaultSpec.summaryBadge, "MP4 · H.264 · 1080P")
+
+        let hevc2kSpec = DashcamExportFormatSpec(container: .mov, codec: .hevc, resolution: .qhd2k)
+        XCTAssertEqual(hevc2kSpec.summaryBadge, "MOV · HEVC · 2K")
+        XCTAssertEqual(hevc2kSpec.resolution.maxPixelEdge, 2560.0, accuracy: 0.1)
     }
 }

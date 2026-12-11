@@ -211,6 +211,124 @@ public enum DashcamWatermarkStyle: String, CaseIterable, Identifiable, Sendable 
     }
 }
 
+public enum DashcamExportContainer: String, CaseIterable, Identifiable, Sendable {
+    case mp4 = "mp4"
+    case mov = "mov"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .mp4: return "MP4 (.mp4)"
+        case .mov: return "MOV (.mov)"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .mp4: return "MP4"
+        case .mov: return "MOV"
+        }
+    }
+
+    public var fileExtension: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .mp4: return "全平台通用标准封装（微信 / 抖音 / 小红书 / Windows / Mac 直发推荐）"
+        case .mov: return "Apple QuickTime 原生封装（iOS 系统相册 / 剪映 / Final Cut Pro）"
+        }
+    }
+}
+
+public enum DashcamExportCodec: String, CaseIterable, Identifiable, Sendable {
+    case h264 = "h264"
+    case hevc = "hevc"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .h264: return "H.264 (AVC)"
+        case .hevc: return "H.265 (HEVC)"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .h264: return "H.264"
+        case .hevc: return "HEVC"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .h264: return "最高跨平台兼容性，所有社交软件、网页与车载播放器 100% 秒播"
+        case .hevc: return "Apple 硬件高压缩编码，相同画质下视频体积减小约 40%，支持更高分辨率"
+        }
+    }
+}
+
+public enum DashcamExportResolution: String, CaseIterable, Identifiable, Sendable {
+    case hd720p = "720p"
+    case hd1080p = "1080p"
+    case qhd2k = "2k"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .hd720p: return "720p 极速"
+        case .hd1080p: return "1080p 高清"
+        case .qhd2k: return "2K 超清"
+        }
+    }
+
+    public var maxPixelEdge: Double {
+        switch self {
+        case .hd720p: return 1280.0
+        case .hd1080p: return 1920.0
+        case .qhd2k: return 2560.0
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .hd720p: return "最长边 1280px · 合成速度最快、文件最小，适合聊天群秒发"
+        case .hd1080p: return "最长边 1920px · 画质清晰度与合成速度最佳平衡（默认推荐）"
+        case .qhd2k: return "最长边 2560px · 适合多机位四宫格拼接，保留更多路牌与车牌细节"
+        }
+    }
+}
+
+public struct DashcamExportFormatSpec: Equatable, Sendable {
+    public static let containerStorageKey = "tetefsd.camcut.exportContainer"
+    public static let codecStorageKey = "tetefsd.camcut.exportCodec"
+    public static let resolutionStorageKey = "tetefsd.camcut.exportResolution"
+
+    public var container: DashcamExportContainer
+    public var codec: DashcamExportCodec
+    public var resolution: DashcamExportResolution
+
+    public init(
+        container: DashcamExportContainer = .mp4,
+        codec: DashcamExportCodec = .h264,
+        resolution: DashcamExportResolution = .hd1080p
+    ) {
+        self.container = container
+        self.codec = codec
+        self.resolution = resolution
+    }
+
+    public var summaryBadge: String {
+        "\(container.shortBadge) · \(codec.shortBadge) · \(resolution.rawValue.uppercased())"
+    }
+
+    public var detailDescription: String {
+        "\(container.title) · \(codec.title) · \(resolution.title)（最长边 \(Int(resolution.maxPixelEdge))px）"
+    }
+}
+
 public struct DashcamCanvasLayout: Equatable, Sendable {
     public let videoWidth: Int
     public let videoHeight: Int

@@ -177,10 +177,10 @@ struct DriveRowCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .center) {
                 Text("\(drive.startDate.formatted(.dateTime.month().day().hour().minute())) · \(drive.durationMin) 分钟")
-                    .font(.system(size: 12).monospacedDigit())
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
                 Spacer()
                 eraBadge
@@ -189,41 +189,54 @@ struct DriveRowCard: View {
             HStack(spacing: 12) {
                 VStack(spacing: 3) {
                     Circle()
-                        .stroke(TetePalette.textSecondary, lineWidth: 1.8)
-                        .frame(width: 7, height: 7)
+                        .fill(TetePalette.emerald)
+                        .frame(width: 6.5, height: 6.5)
                     Rectangle()
                         .fill(TetePalette.hairline)
-                        .frame(width: 1, height: 14)
+                        .frame(width: 1, height: 15)
                     Circle()
                         .fill(era == .telemetryTracked ? TetePalette.accent : (era == .fsdBeforeTelemetry ? TetePalette.emerald : TetePalette.textTertiary))
-                        .frame(width: 7, height: 7)
+                        .frame(width: 6.5, height: 6.5)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(drive.startAddress)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 14.5, weight: .medium))
                         .foregroundStyle(TetePalette.textPrimary)
                         .lineLimit(1)
                     Text(drive.endAddress)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 14.5, weight: .medium))
                         .foregroundStyle(TetePalette.textPrimary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
 
                 VStack(alignment: .trailing, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(String(format: "%.2f", drive.distanceKm))
-                            .font(.system(size: 18, weight: .bold).monospacedDigit())
-                            .foregroundStyle(TetePalette.textPrimary)
-                        Text("km")
-                            .font(.system(size: 12))
-                            .foregroundStyle(TetePalette.textSecondary)
+                    if let fsdKm = drive.fsdKm {
+                        HStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                            Text(String(format: "FSD %.1f", fsdKm))
+                                .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(TetePalette.accent)
+                            Text(String(format: "/ %.1f km", drive.distanceKm))
+                                .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(String(format: "%.1f", drive.distanceKm))
+                                .font(.system(size: 17.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Text("km")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
                     }
+
                     if let s = drive.startSoc, let e = drive.endSoc {
                         Text("\(s)% → \(e)%")
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(TetePalette.textSecondary)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
                     }
                 }
             }
@@ -237,7 +250,7 @@ struct DriveRowCard: View {
                             .frame(width: geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0)
                     }
                 }
-                .frame(height: 5)
+                .frame(height: 4.5)
             }
         }
         .surfaceCard(padding: 16)
@@ -245,11 +258,11 @@ struct DriveRowCard: View {
 
     @ViewBuilder
     private var eraBadge: some View {
-        if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
-            Text(String(format: "FSD %.1f%% · %.1f km", pct, fsdKm))
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
+        if let pct = drive.fsdPercentage {
+            Text(String(format: "FSD %.1f%%", pct))
+                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                .padding(.horizontal, 9.5)
+                .padding(.vertical, 3.5)
                 .background(TetePalette.accentSoft, in: Capsule())
                 .foregroundStyle(TetePalette.accent)
         } else if era == .preFSD {

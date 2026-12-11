@@ -33,6 +33,14 @@ struct CamCutSlotInput {
     let slot: DashcamLayoutSlot
     let angle: DashcamCameraAngle
     let url: URL
+    let liveAsset: AVAsset?
+
+    init(slot: DashcamLayoutSlot, angle: DashcamCameraAngle, url: URL, liveAsset: AVAsset? = nil) {
+        self.slot = slot
+        self.angle = angle
+        self.url = url
+        self.liveAsset = liveAsset
+    }
 }
 
 struct CamCutTrackBinding {
@@ -387,10 +395,71 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
 }
 
 enum CamCutVideoExporter {
+    private static func loadFirstVideoTrack(from asset: AVAsset) async -> AVAssetTrack? {
+        if let vTrack = (try? await asset.loadTracks(withMediaType: .video))?.first {
+            return vTrack
+        }
+        if let visTrack = (try? await asset.loadTracks(withMediaCharacteristic: .visual))?.first {
+            return visTrack
+        }
+        return nil
+    }
+
+    /// Ensures external USB / DocumentPicker files are locally readable inside the app sandbox for out-of-process `mediaserverd` export, with automatic fallback to the live `AVPlayer` asset.
+    private static func resolveReadableAssetAndVideoTrack(
+        for input: CamCutSlotInput,
+        stagingDir: URL,
+        stagedBySourcePath: inout [String: URL]
+    ) async -> (asset: AVAsset, videoTrack: AVAssetTrack, cacheKey: String)? {
+        let fm = FileManager.default
+        let homePath = NSHomeDirectory()
+        let srcURL = input.url
+        let srcPath = srcURL.standardizedFileURL.path
+
+        var workingURL: URL = srcURL
+        if let alreadyStaged = stagedBySourcePath[srcPath], fm.fileExists(atPath: alreadyStaged.path) {
+            workingURL = alreadyStaged
+        } else {
+            let didScope = srcURL.startAccessingSecurityScopedResource()
+            defer {
+                if didScope { srcURL.stopAccessingSecurityScopedResource() }
+            }
+
+            let isInsideAppSandbox = srcPath.hasPrefix(homePath) && !srcPath.contains("-Inbox/")
+            if fm.fileExists(atPath: srcPath) {
+                if !isInsideAppSandbox {
+                    try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                    let ext = srcURL.pathExtension.isEmpty ? "mp4" : srcURL.pathExtension
+                    let stagedURL = stagingDir.appendingPathComponent("slot_\(stagedBySourcePath.count)_\(UUID().uuidString.prefix(6)).\(ext)")
+                    if (try? fm.copyItem(at: srcURL, to: stagedURL)) != nil {
+                        stagedBySourcePath[srcPath] = stagedURL
+                        workingURL = stagedURL
+                    }
+                }
+            }
+        }
+
+        if fm.fileExists(atPath: workingURL.path) {
+            let urlAsset = AVURLAsset(url: workingURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            if let track = await loadFirstVideoTrack(from: urlAsset) {
+                return (urlAsset, track, workingURL.standardizedFileURL.path)
+            }
+        }
+
+        // Fallback: use the live AVAsset currently playing in AVPlayer (survives unlinked -Inbox descriptors!)
+        if let live = input.liveAsset, let track = await loadFirstVideoTrack(from: live) {
+            let key = (live as? AVURLAsset)?.url.standardizedFileURL.path ?? "live_slot_\(input.slot.index)"
+            return (live, track, key)
+        }
+
+        return nil
+    }
+
     static func exportCompositedVideo(
         slotInputs: [CamCutSlotInput],
         layout: DashcamMultiCamLayout,
         aspectMode: DashcamAspectMode = .autoMobile,
+        exportSpec: DashcamExportFormatSpec = DashcamExportFormatSpec(),
         trimStart: Double,
         trimEnd: Double,
         seiFrames: [DashcamSEIFrame],
@@ -411,15 +480,30 @@ enum CamCutVideoExporter {
             throw CamCutExportError.missingVideoTrack
         }
 
-        let primaryAsset = AVURLAsset(url: primaryInput.url)
-        guard let primarySrcTrack = (try? await primaryAsset.loadTracks(withMediaType: .video))?.first else {
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TeteFSD_ExportStage_\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: stagingDir)
+        }
+        var stagedBySourcePath: [String: URL] = [:]
+
+        guard let primaryResolved = await resolveReadableAssetAndVideoTrack(
+            for: primaryInput,
+            stagingDir: stagingDir,
+            stagedBySourcePath: &stagedBySourcePath
+        ) else {
             throw CamCutExportError.missingVideoTrack
         }
+        let primaryAsset = primaryResolved.asset
+        let primarySrcTrack = primaryResolved.videoTrack
 
-        let assetDuration = try await primaryAsset.load(.duration)
-        let totalSec = max(0.2, CMTimeGetSeconds(assetDuration))
-        let safeStart = max(0.0, min(trimStart, totalSec - 0.1))
-        let safeEnd = max(safeStart + 0.1, min(trimEnd, totalSec))
+        let assetDuration = (try? await primaryAsset.load(.duration)) ?? CMTime(seconds: 60, preferredTimescale: 600)
+        let trackRange = try? await primarySrcTrack.load(.timeRange)
+        let rawSec = CMTimeGetSeconds(assetDuration)
+        let trackSec = trackRange.map { CMTimeGetSeconds($0.duration) } ?? 0
+        let totalSec = max(0.2, (rawSec.isFinite && rawSec > 0.1) ? rawSec : ((trackSec.isFinite && trackSec > 0.1) ? trackSec : max(trimEnd, 1.0)))
+        let safeStart = max(0.0, min(trimStart, max(0.0, totalSec - 0.15)))
+        let safeEnd = max(safeStart + 0.1, min(max(trimEnd, safeStart + 0.1), totalSec))
         let primaryRange = CMTimeRange(
             start: CMTime(seconds: safeStart, preferredTimescale: 600),
             duration: CMTime(seconds: safeEnd - safeStart, preferredTimescale: 600)
@@ -427,13 +511,41 @@ enum CamCutVideoExporter {
 
         let composition = AVMutableComposition()
         var bindings: [CamCutTrackBinding] = []
+        var sharedCompositionTracks: [String: (trackID: CMPersistentTrackID, transform: CGAffineTransform)] = [:]
 
-        for input in slotInputs {
-            let asset = AVURLAsset(url: input.url)
-            guard let srcTrack = (try? await asset.loadTracks(withMediaType: .video))?.first else { continue }
-            let dur = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? totalSec
-            let clipEnd = min(safeEnd, dur)
-            guard clipEnd > safeStart + 0.1,
+        for (idx, input) in slotInputs.enumerated() {
+            let resolved: (asset: AVAsset, videoTrack: AVAssetTrack, cacheKey: String)?
+            if idx == 0 {
+                resolved = primaryResolved
+            } else {
+                resolved = await resolveReadableAssetAndVideoTrack(
+                    for: input,
+                    stagingDir: stagingDir,
+                    stagedBySourcePath: &stagedBySourcePath
+                )
+            }
+            guard let resolved else { continue }
+
+            // Reuse a single composition video track when multiple layout slots display the same source video file
+            if let existing = sharedCompositionTracks[resolved.cacheKey] {
+                bindings.append(
+                    CamCutTrackBinding(
+                        slot: input.slot,
+                        angle: input.angle,
+                        trackID: existing.trackID,
+                        preferredTransform: existing.transform
+                    )
+                )
+                continue
+            }
+
+            let asset = resolved.asset
+            let srcTrack = resolved.videoTrack
+            let assetDurSec = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? totalSec
+            let dur = (assetDurSec.isFinite && assetDurSec > 0.1) ? assetDurSec : totalSec
+            let slotStart = min(safeStart, max(0.0, dur - 0.15))
+            let clipEnd = max(slotStart + 0.08, min(safeEnd, dur))
+            guard clipEnd > slotStart + 0.05,
                   let compTrack = composition.addMutableTrack(
                       withMediaType: .video,
                       preferredTrackID: kCMPersistentTrackID_Invalid
@@ -441,11 +553,12 @@ enum CamCutVideoExporter {
                 continue
             }
             let range = CMTimeRange(
-                start: CMTime(seconds: safeStart, preferredTimescale: 600),
-                duration: CMTime(seconds: clipEnd - safeStart, preferredTimescale: 600)
+                start: CMTime(seconds: slotStart, preferredTimescale: 600),
+                duration: CMTime(seconds: clipEnd - slotStart, preferredTimescale: 600)
             )
             if (try? compTrack.insertTimeRange(range, of: srcTrack, at: .zero)) != nil {
                 let tx = (try? await srcTrack.load(.preferredTransform)) ?? .identity
+                sharedCompositionTracks[resolved.cacheKey] = (compTrack.trackID, tx)
                 bindings.append(
                     CamCutTrackBinding(
                         slot: input.slot,
@@ -483,8 +596,9 @@ enum CamCutVideoExporter {
         let singleAspect = Double(singleW / singleH)
 
         let stageAspect = layout.stageAspectRatio(singleCameraAspect: singleAspect)
-        let maxEdge: Double = 1920.0
-        let rawStageW: Double = min(maxEdge, max(1080.0, Double(singleW)))
+        let maxEdge: Double = exportSpec.resolution.maxPixelEdge
+        let desiredBaseW = (exportSpec.resolution == .qhd2k) ? max(1920.0, Double(singleW) * 1.5) : Double(singleW)
+        let rawStageW: Double = min(maxEdge, max(min(1080.0, maxEdge), desiredBaseW))
         let rawStageH: Double = rawStageW / max(0.35, stageAspect)
 
         let bottomLaneCount = (showTimeSeriesChart && chartPlacement == .bottomDocked) ? chartMetrics.count : 0
@@ -497,10 +611,10 @@ enum CamCutVideoExporter {
             layout: layout,
             aspectMode: aspectMode
         )
-        // Ensure total extended canvas stays within hardware H.264/HEVC encoder limits (<= 1920px max edge)
+        // Constrain longest edge strictly to user-selected resolution (1280 / 1920 / 2560 px)
         let longestCanvasEdge = Double(max(canvasGeo.canvasWidth, canvasGeo.canvasHeight))
-        if longestCanvasEdge > 1920.0 {
-            let fit = 1920.0 / longestCanvasEdge
+        if longestCanvasEdge > maxEdge {
+            let fit = maxEdge / longestCanvasEdge
             canvasGeo = DashcamCanvasLayout.compute(
                 videoWidth: Int((rawStageW * fit).rounded()),
                 videoHeight: Int((rawStageH * fit).rounded()),
@@ -543,18 +657,42 @@ enum CamCutVideoExporter {
         videoComp.frameDuration = CMTime(value: 1, timescale: fps)
         videoComp.instructions = [instruction]
 
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TeteFSD_CamCut_\(Int(Date().timeIntervalSince1970)).mp4")
-        try? FileManager.default.removeItem(at: outputURL)
+        let compatiblePresets = AVAssetExportSession.exportPresets(compatibleWith: composition)
+        let preferredPreset: String = {
+            if exportSpec.codec == .hevc || (exportSpec.resolution == .qhd2k && max(canvasGeo.canvasWidth, canvasGeo.canvasHeight) > 1920) {
+                if compatiblePresets.contains(AVAssetExportPresetHEVCHighestQuality) {
+                    return AVAssetExportPresetHEVCHighestQuality
+                }
+            }
+            return AVAssetExportPresetHighestQuality
+        }()
 
-        guard let session = AVAssetExportSession(
-            asset: composition,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else {
+        let session = AVAssetExportSession(asset: composition, presetName: preferredPreset)
+            ?? AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality)
+        guard let session else {
             throw CamCutExportError.exportCreationFailed
         }
+
+        let desiredFileType: AVFileType = (exportSpec.container == .mov) ? .mov : .mp4
+        let chosenFileType: AVFileType
+        let chosenExt: String
+        if session.supportedFileTypes.contains(desiredFileType) {
+            chosenFileType = desiredFileType
+            chosenExt = exportSpec.container.fileExtension
+        } else if session.supportedFileTypes.contains(.mp4) {
+            chosenFileType = .mp4
+            chosenExt = "mp4"
+        } else {
+            chosenFileType = session.supportedFileTypes.first ?? .mov
+            chosenExt = "mov"
+        }
+
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TeteFSD_CamCut_\(Int(Date().timeIntervalSince1970)).\(chosenExt)")
+        try? FileManager.default.removeItem(at: outputURL)
+
         session.outputURL = outputURL
-        session.outputFileType = .mp4
+        session.outputFileType = chosenFileType
         session.videoComposition = videoComp
         session.shouldOptimizeForNetworkUse = true
 

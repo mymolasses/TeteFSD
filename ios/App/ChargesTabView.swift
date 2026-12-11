@@ -67,18 +67,32 @@ struct ChargesTabView: View {
     }
 
     private func chargeCard(_ chg: ChargeRecord) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(chg.address)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(TetePalette.textPrimary)
                     .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
+                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(TetePalette.emerald)
+                    .fixedSize(horizontal: true, vertical: false)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(TetePalette.textTertiary)
+            }
+
+            HStack(alignment: .center, spacing: 8) {
+                Text(formatChargeTimeRange(chg))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineLimit(1)
+                    .layoutPriority(2)
+
+                Spacer(minLength: 6)
+
                 HStack(spacing: 6) {
-                    Text(formatChargeTimeRange(chg))
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(TetePalette.textSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                     if let addedKm = chg.addedRangeKm, addedKm >= 1 {
                         Text(String(format: "+%.0f km", addedKm))
                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
@@ -87,20 +101,12 @@ struct ChargesTabView: View {
                             .background(TetePalette.emerald.opacity(0.14), in: Capsule())
                             .foregroundStyle(TetePalette.emerald)
                     }
+                    Text("\(chg.startSoc)% → \(chg.endSoc)%")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
-                    .font(.system(size: 16, weight: .bold).monospacedDigit())
-                    .foregroundStyle(TetePalette.emerald)
-                Text("\(chg.startSoc)% → \(chg.endSoc)%")
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
-            }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(TetePalette.textTertiary)
         }
         .contentShape(Rectangle())
         .surfaceCard(padding: 16)
@@ -122,8 +128,10 @@ struct ChargesTabView: View {
         endFmt.locale = Locale(identifier: "zh_CN")
         if cal.isDate(chg.startDate, inSameDayAs: end) {
             endFmt.dateFormat = "HH:mm"
-        } else {
+        } else if cal.component(.year, from: chg.startDate) == cal.component(.year, from: end) {
             endFmt.dateFormat = "MM/dd HH:mm"
+        } else {
+            endFmt.dateFormat = "yyyy/MM/dd HH:mm"
         }
         return "\(startStr) - \(endFmt.string(from: end))"
     }

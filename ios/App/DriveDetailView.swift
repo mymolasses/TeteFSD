@@ -211,18 +211,29 @@ struct DriveDetailView: View {
             }
 
             if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
-                HStack(alignment: .bottom) {
-                    Text(String(format: "%.1f%%", pct))
-                        .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.accent)
+                HStack(alignment: .firstTextBaseline) {
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        Text(String(format: "%.1f", pct))
+                            .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
+                        Text("%")
+                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+
                     Spacer()
+
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(String(format: "FSD 实际里程 %.2f km", fsdKm))
-                            .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(TetePalette.textPrimary)
-                        Text(String(format: "人工驾驶 %.2f km", drive.manualKm ?? 0))
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(TetePalette.textSecondary)
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text(String(format: "FSD %.1f km", fsdKm))
+                                .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(TetePalette.accent)
+                            Text(String(format: "/ %.1f km", drive.distanceKm))
+                                .font(.system(size: 13.5, weight: .medium, design: .rounded).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                        Text(String(format: "人工接管 %.2f km · 用时 %d 分钟", drive.manualKm ?? 0, drive.durationMin))
+                            .font(.system(size: 11.5).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
                     }
                 }
 

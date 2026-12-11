@@ -333,6 +333,7 @@ final class CamCutStudioViewModel: ObservableObject {
 
     func exportCurrentClip(
         aspectMode: DashcamAspectMode,
+        exportSpec: DashcamExportFormatSpec,
         statusBarPosition: DashcamStatusBarPosition,
         statusBarOpacity: Double,
         showTrajectory: Bool,
@@ -355,7 +356,15 @@ final class CamCutStudioViewModel: ObservableObject {
         var inputs: [CamCutSlotInput] = []
         for slot in multiCamLayout.slots {
             if let url = videoURL(forSlot: slot.index) {
-                inputs.append(CamCutSlotInput(slot: slot, angle: angle(forSlot: slot.index), url: url))
+                let liveAsset = (slot.index < slotPlayers.count) ? slotPlayers[slot.index].currentItem?.asset : nil
+                inputs.append(
+                    CamCutSlotInput(
+                        slot: slot,
+                        angle: angle(forSlot: slot.index),
+                        url: url,
+                        liveAsset: liveAsset
+                    )
+                )
             }
         }
         guard !inputs.isEmpty else {
@@ -372,6 +381,7 @@ final class CamCutStudioViewModel: ObservableObject {
                 slotInputs: inputs,
                 layout: multiCamLayout,
                 aspectMode: aspectMode,
+                exportSpec: exportSpec,
                 trimStart: trimStartSec,
                 trimEnd: trimEndSec,
                 seiFrames: seiFrames,
@@ -495,6 +505,35 @@ final class CamCutStudioViewModel: ObservableObject {
         }
     }
 
+    nonisolated static func persistPickedVideoToSandbox(_ sourceURL: URL) -> URL {
+        let fm = FileManager.default
+        guard let cachesRoot = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return sourceURL
+        }
+        let importsRoot = cachesRoot.appendingPathComponent("CamCutImports", isDirectory: true)
+        // Clean older single-file import batches so sandbox cache never accumulates stale copies
+        if let oldBatches = try? fm.contentsOfDirectory(at: importsRoot, includingPropertiesForKeys: nil) {
+            for item in oldBatches {
+                try? fm.removeItem(at: item)
+            }
+        }
+        let batchDir = importsRoot.appendingPathComponent("pick_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6))", isDirectory: true)
+        try? fm.createDirectory(at: batchDir, withIntermediateDirectories: true)
+
+        let fileName = sourceURL.lastPathComponent.isEmpty ? "dashcam.mp4" : sourceURL.lastPathComponent
+        let dstURL = batchDir.appendingPathComponent(fileName)
+
+        let didScope = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if didScope { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+
+        if (try? fm.copyItem(at: sourceURL, to: dstURL)) != nil {
+            return dstURL
+        }
+        return sourceURL
+    }
+
     nonisolated private static func collectMP4Files(in rootURL: URL, maxDepth: Int) -> [URL] {
         var results: [URL] = []
         let fm = FileManager.default
@@ -542,6 +581,10 @@ struct CamCutTabView: View {
     @AppStorage("tetefsd.camcut.wmShowFW") private var wmShowFirmware: Bool = true
     @AppStorage("tetefsd.camcut.wmShowFSD") private var wmShowFSD: Bool = true
     @AppStorage("tetefsd.camcut.customWatermark") private var customWatermarkText: String = ""
+    @AppStorage(DashcamExportFormatSpec.containerStorageKey) private var exportContainerRaw: String = DashcamExportContainer.mp4.rawValue
+    @AppStorage(DashcamExportFormatSpec.codecStorageKey) private var exportCodecRaw: String = DashcamExportCodec.h264.rawValue
+    @AppStorage(DashcamExportFormatSpec.resolutionStorageKey) private var exportResolutionRaw: String = DashcamExportResolution.hd1080p.rawValue
+    @State private var showInlineFormatPicker = false
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -578,6 +621,14 @@ struct CamCutTabView: View {
 
     private var watermarkStyle: DashcamWatermarkStyle {
         DashcamWatermarkStyle(rawValue: watermarkStyleRaw) ?? .frostedCapsule
+    }
+
+    private var exportFormatSpec: DashcamExportFormatSpec {
+        DashcamExportFormatSpec(
+            container: DashcamExportContainer(rawValue: exportContainerRaw) ?? .mp4,
+            codec: DashcamExportCodec(rawValue: exportCodecRaw) ?? .h264,
+            resolution: DashcamExportResolution(rawValue: exportResolutionRaw) ?? .hd1080p
+        )
     }
 
     private var autoDetectedWatermarkText: String {
@@ -1541,13 +1592,99 @@ struct CamCutTabView: View {
     private var exportActionCard: some View {
         let clipLen = max(0.1, vm.trimEndSec - vm.trimStartSec)
         let slotCount = vm.multiCamLayout.slots.count
+        let spec = exportFormatSpec
         return VStack(spacing: 12) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "film")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Text("导出格式：\(spec.summaryBadge)")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                }
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showInlineFormatPicker.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(showInlineFormatPicker ? "收起格式" : "修改格式")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Image(systemName: showInlineFormatPicker ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if showInlineFormatPicker {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        ForEach(DashcamExportContainer.allCases) { c in
+                            let sel = (spec.container == c)
+                            Button {
+                                exportContainerRaw = c.rawValue
+                            } label: {
+                                Text(c.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(sel ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(sel ? TetePalette.accent : TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        ForEach(DashcamExportCodec.allCases) { cd in
+                            let sel = (spec.codec == cd)
+                            Button {
+                                exportCodecRaw = cd.rawValue
+                            } label: {
+                                Text(cd.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(sel ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(sel ? TetePalette.accent : TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        ForEach(DashcamExportResolution.allCases) { res in
+                            let sel = (spec.resolution == res)
+                            Button {
+                                exportResolutionRaw = res.rawValue
+                            } label: {
+                                Text(res.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(sel ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(sel ? TetePalette.accent : TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Text("也可在「设置 → 影像导出格式与画质」中随时查看与配置详细参数。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(TetePalette.textTertiary)
+                }
+                .padding(10)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
             Button {
                 guard !vm.isExporting else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task {
                     await vm.exportCurrentClip(
                         aspectMode: .autoMobile,
+                        exportSpec: spec,
                         statusBarPosition: statusBarPosition,
                         statusBarOpacity: statusBarOpacity,
                         showTrajectory: showTrajectory,
@@ -1894,7 +2031,7 @@ private struct DocumentPickerSheet: UIViewControllerRepresentable {
     let asCopy: Bool
     let onPick: (URL) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+    func makeCoordinator() -> Coordinator { Coordinator(asCopy: asCopy, onPick: onPick) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: asCopy)
@@ -1906,12 +2043,19 @@ private struct DocumentPickerSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let asCopy: Bool
         let onPick: (URL) -> Void
-        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+        init(asCopy: Bool, onPick: @escaping (URL) -> Void) {
+            self.asCopy = asCopy
+            self.onPick = onPick
+        }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             guard let first = urls.first else { return }
-            onPick(first)
+            // CRITICAL: When `asCopy == true`, UIKit places `first` in ephemeral `tmp/...-Inbox/` and deletes it right after sheet dismissal!
+            // Persist synchronously into `Caches/CamCutImports/` before returning so later hardware export always finds the video track.
+            let stableURL = asCopy ? CamCutStudioViewModel.persistPickedVideoToSandbox(first) : first
+            onPick(stableURL)
         }
     }
 }
@@ -1949,15 +2093,8 @@ private struct RawVideoPhotoPickerSheet: UIViewControllerRepresentable {
                     return
                 }
                 guard let tempURL else { return }
-                let dst = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("picked_\(Int(Date().timeIntervalSince1970))_\(tempURL.lastPathComponent)")
-                try? FileManager.default.removeItem(at: dst)
-                do {
-                    try FileManager.default.copyItem(at: tempURL, to: dst)
-                    DispatchQueue.main.async { self.onComplete(.success(dst)) }
-                } catch {
-                    DispatchQueue.main.async { self.onComplete(.failure(error)) }
-                }
+                let persisted = CamCutStudioViewModel.persistPickedVideoToSandbox(tempURL)
+                DispatchQueue.main.async { self.onComplete(.success(persisted)) }
             }
         }
     }
