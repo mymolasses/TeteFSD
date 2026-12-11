@@ -245,3 +245,37 @@ class FsdTripTracker:
             result.append(baseline)
         result.extend(in_window)
         return result
+
+
+def resolve_fsd_summary(
+    sum_total_km: float,
+    sum_fsd_km: float,
+    counter_miles: float | None,
+    counter_fsd_miles: float | None,
+) -> dict[str, float]:
+    counter_fsd_km = (
+        float(counter_fsd_miles) * MILE_TO_KM
+        if counter_fsd_miles is not None and counter_fsd_miles >= 0
+        else None
+    )
+    counter_total_km = (
+        float(counter_miles) * MILE_TO_KM
+        if counter_miles is not None and counter_miles >= 0
+        else None
+    )
+
+    if counter_fsd_km is not None and counter_fsd_km > sum_fsd_km:
+        effective_fsd_km = counter_fsd_km
+        base_total = counter_total_km if (counter_total_km is not None and counter_total_km >= counter_fsd_km) else counter_fsd_km
+        effective_total_km = max(sum_total_km, base_total)
+    else:
+        effective_fsd_km = sum_fsd_km
+        effective_total_km = sum_total_km
+
+    pct = round(min(100.0, effective_fsd_km / effective_total_km * 100.0), 1) if effective_total_km > 0 else 0.0
+    return {
+        "total_km": round(effective_total_km, 2),
+        "fsd_km": round(effective_fsd_km, 2),
+        "fsd_percentage": pct,
+    }
+

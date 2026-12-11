@@ -34,6 +34,7 @@ from fsd_calc import (
     compute_drive_fsd_stats,
     format_drive_notification,
     parse_mqtt_metric_value,
+    resolve_fsd_summary,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -552,19 +553,43 @@ a{{color:#58a6ff}}</style></head>
             FROM public.drive_fsd_stats;
             """
         )
-        vin = await svc.get_cfg("vin", DEFAULT_VIN)
-        sum_total = float(agg["sum_total_km"] or 0.0)
-        sum_fsd = float(agg["sum_fsd_km"] or 0.0)
-        overall_pct = round(sum_fsd / sum_total * 100.0, 1) if sum_total > 0 else 0.0
+        vin = (await svc.get_cfg("vin", DEFAULT_VIN)).strip()
+        latest_sample = await svc.pool.fetchrow(
+            """
+            SELECT miles_since_reset, fsd_miles_since_reset, fsd_version
+            FROM public.fsd_telemetry_samples
+            WHERE ($1 = '' OR vin = $1) AND fsd_miles_since_reset IS NOT NULL
+            ORDER BY ts DESC LIMIT 1;
+            """,
+            vin,
+        )
         live = svc.tracker.latest_state(vin)
+        counter_miles = live.get("miles")
+        if counter_miles is None and latest_sample is not None:
+            counter_miles = latest_sample["miles_since_reset"]
+        counter_fsd_miles = live.get("fsd_miles")
+        if counter_fsd_miles is None and latest_sample is not None:
+            counter_fsd_miles = latest_sample["fsd_miles_since_reset"]
+        latest_ver = (
+            live.get("fsd_version")
+            or (latest_sample["fsd_version"] if latest_sample else None)
+            or agg["latest_fsd_version"]
+        )
+
+        resolved = resolve_fsd_summary(
+            sum_total_km=float(agg["sum_total_km"] or 0.0),
+            sum_fsd_km=float(agg["sum_fsd_km"] or 0.0),
+            counter_miles=float(counter_miles) if counter_miles is not None else None,
+            counter_fsd_miles=float(counter_fsd_miles) if counter_fsd_miles is not None else None,
+        )
         return web.json_response(
             {
                 "vin": vin,
                 "tracked_drives": int(agg["drive_count"] or 0),
-                "total_km": round(sum_total, 2),
-                "fsd_km": round(sum_fsd, 2),
-                "fsd_percentage": overall_pct,
-                "fsd_version": live.get("fsd_version") or agg["latest_fsd_version"],
+                "total_km": resolved["total_km"],
+                "fsd_km": resolved["fsd_km"],
+                "fsd_percentage": resolved["fsd_percentage"],
+                "fsd_version": latest_ver,
                 "live_counters": live,
                 "telemetry_configured": (await svc.get_cfg("telemetry_configured", "false")) == "true",
             }

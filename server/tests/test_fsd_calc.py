@@ -7,6 +7,7 @@ from fsd_calc import (
     compute_drive_fsd_stats,
     format_drive_notification,
     parse_mqtt_metric_value,
+    resolve_fsd_summary,
 )
 
 
@@ -108,6 +109,29 @@ class FsdCalcTests(unittest.TestCase):
                 inc = cfg.get("include_fields", [])
                 self.assertNotIn("SelfDrivingMilesSinceReset", inc)
                 self.assertNotIn("MilesSinceReset", inc)
+
+    def test_resolve_fsd_summary_uses_vehicle_cumulative_counter_and_preserves_drive_history_on_reset(self):
+        # Vehicle reports cumulative 549.1363525390625 FSD miles (883.75 km) out of 1356.6927490234375 miles (2183.39 km)
+        res = resolve_fsd_summary(
+            sum_total_km=0.0,
+            sum_fsd_km=0.0,
+            counter_miles=1356.6927490234375,
+            counter_fsd_miles=549.1363525390625,
+        )
+        self.assertAlmostEqual(res["fsd_km"], 883.75, places=2)
+        self.assertAlmostEqual(res["total_km"], 2183.39, places=2)
+        self.assertAlmostEqual(res["fsd_percentage"], 40.5, places=1)
+
+        # If owner manually resets trip meter on car screen (counter drops below persisted drive_fsd_stats sum), keep persisted history
+        res_after_reset = resolve_fsd_summary(
+            sum_total_km=2500.0,
+            sum_fsd_km=1000.0,
+            counter_miles=10.0,
+            counter_fsd_miles=5.0,
+        )
+        self.assertAlmostEqual(res_after_reset["fsd_km"], 1000.0, places=2)
+        self.assertAlmostEqual(res_after_reset["total_km"], 2500.0, places=2)
+        self.assertAlmostEqual(res_after_reset["fsd_percentage"], 40.0, places=1)
 
 
 if __name__ == "__main__":
