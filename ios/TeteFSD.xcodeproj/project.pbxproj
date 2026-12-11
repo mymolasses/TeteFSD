@@ -1,0 +1,325 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		BB0000010000000000000002 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000010000000000000001 /* Models.swift */; };
+		BB0000020000000000000002 /* Utilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000020000000000000001 /* Utilities.swift */; };
+		BB0000030000000000000002 /* GrafanaDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000030000000000000001 /* GrafanaDecoder.swift */; };
+		BB0000040000000000000002 /* APIClients.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000040000000000000001 /* APIClients.swift */; };
+		BB0000050000000000000002 /* NotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000050000000000000001 /* NotificationManager.swift */; };
+		BB0000060000000000000002 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000060000000000000001 /* AppStore.swift */; };
+		BB0000070000000000000002 /* TeteFSDApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000070000000000000001 /* TeteFSDApp.swift */; };
+		BB0000080000000000000002 /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000080000000000000001 /* MainTabView.swift */; };
+		BB0000090000000000000002 /* OverviewTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000090000000000000001 /* OverviewTabView.swift */; };
+		BB0000100000000000000002 /* DrivesTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000100000000000000001 /* DrivesTabView.swift */; };
+		BB0000110000000000000002 /* DriveDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000110000000000000001 /* DriveDetailView.swift */; };
+		BB0000120000000000000002 /* ChargesTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000120000000000000001 /* ChargesTabView.swift */; };
+		BB0000130000000000000002 /* SettingsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000130000000000000001 /* SettingsTabView.swift */; };
+		BB0000140000000000000002 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000140000000000000001 /* DesignSystem.swift */; };
+		BB0000150000000000000002 /* FSDAnalytics.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000150000000000000001 /* FSDAnalytics.swift */; };
+		BB0000160000000000000002 /* FSDAnalyticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000160000000000000001 /* FSDAnalyticsView.swift */; };
+		BB0000170000000000000002 /* DashcamModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000170000000000000001 /* DashcamModels.swift */; };
+		BB0000180000000000000002 /* DashcamSEIParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000180000000000000001 /* DashcamSEIParser.swift */; };
+		BB0000190000000000000002 /* CamCutHUDRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000190000000000000001 /* CamCutHUDRenderer.swift */; };
+		BB0000200000000000000002 /* CamCutVideoExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000200000000000000001 /* CamCutVideoExporter.swift */; };
+		BB0000210000000000000002 /* CamCutTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000210000000000000001 /* CamCutTabView.swift */; };
+		BB0000900000000000000002 /* AppIcon60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000900000000000000001 /* AppIcon60x60@2x.png */; };
+		BB0000920000000000000002 /* AppIcon60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000920000000000000001 /* AppIcon60x60@3x.png */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AA0000010000000000000001 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Models.swift"; path = "Sources/TeteFSDCore/Models.swift"; sourceTree = "<group>"; };
+		AA0000020000000000000001 /* Utilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Utilities.swift"; path = "Sources/TeteFSDCore/Utilities.swift"; sourceTree = "<group>"; };
+		AA0000030000000000000001 /* GrafanaDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GrafanaDecoder.swift"; path = "Sources/TeteFSDCore/GrafanaDecoder.swift"; sourceTree = "<group>"; };
+		AA0000040000000000000001 /* APIClients.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "APIClients.swift"; path = "Sources/TeteFSDCore/APIClients.swift"; sourceTree = "<group>"; };
+		AA0000050000000000000001 /* NotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NotificationManager.swift"; path = "App/NotificationManager.swift"; sourceTree = "<group>"; };
+		AA0000060000000000000001 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppStore.swift"; path = "App/AppStore.swift"; sourceTree = "<group>"; };
+		AA0000070000000000000001 /* TeteFSDApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TeteFSDApp.swift"; path = "App/TeteFSDApp.swift"; sourceTree = "<group>"; };
+		AA0000080000000000000001 /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MainTabView.swift"; path = "App/MainTabView.swift"; sourceTree = "<group>"; };
+		AA0000090000000000000001 /* OverviewTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OverviewTabView.swift"; path = "App/OverviewTabView.swift"; sourceTree = "<group>"; };
+		AA0000100000000000000001 /* DrivesTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DrivesTabView.swift"; path = "App/DrivesTabView.swift"; sourceTree = "<group>"; };
+		AA0000110000000000000001 /* DriveDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DriveDetailView.swift"; path = "App/DriveDetailView.swift"; sourceTree = "<group>"; };
+		AA0000120000000000000001 /* ChargesTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChargesTabView.swift"; path = "App/ChargesTabView.swift"; sourceTree = "<group>"; };
+		AA0000130000000000000001 /* SettingsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsTabView.swift"; path = "App/SettingsTabView.swift"; sourceTree = "<group>"; };
+		AA0000140000000000000001 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DesignSystem.swift"; path = "App/DesignSystem.swift"; sourceTree = "<group>"; };
+		AA0000150000000000000001 /* FSDAnalytics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FSDAnalytics.swift"; path = "Sources/TeteFSDCore/FSDAnalytics.swift"; sourceTree = "<group>"; };
+		AA0000160000000000000001 /* FSDAnalyticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FSDAnalyticsView.swift"; path = "App/FSDAnalyticsView.swift"; sourceTree = "<group>"; };
+		AA0000170000000000000001 /* DashcamModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DashcamModels.swift"; path = "Sources/TeteFSDCore/DashcamModels.swift"; sourceTree = "<group>"; };
+		AA0000180000000000000001 /* DashcamSEIParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DashcamSEIParser.swift"; path = "Sources/TeteFSDCore/DashcamSEIParser.swift"; sourceTree = "<group>"; };
+		AA0000190000000000000001 /* CamCutHUDRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CamCutHUDRenderer.swift"; path = "App/CamCutHUDRenderer.swift"; sourceTree = "<group>"; };
+		AA0000200000000000000001 /* CamCutVideoExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CamCutVideoExporter.swift"; path = "App/CamCutVideoExporter.swift"; sourceTree = "<group>"; };
+		AA0000210000000000000001 /* CamCutTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CamCutTabView.swift"; path = "App/CamCutTabView.swift"; sourceTree = "<group>"; };
+		AA0000900000000000000001 /* AppIcon60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@2x.png"; path = "App/Resources/AppIcon60x60@2x.png"; sourceTree = "<group>"; };
+		AA0000920000000000000001 /* AppIcon60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@3x.png"; path = "App/Resources/AppIcon60x60@3x.png"; sourceTree = "<group>"; };
+		AA0000910000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "App/Info.plist"; sourceTree = "<group>"; };
+		AA0000990000000000000001 /* TeteFSD.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TeteFSD.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		CC0000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		DD0000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				DD0000020000000000000001 /* TeteFSD */,
+				DD0000030000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DD0000020000000000000001 /* TeteFSD */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000010000000000000001 /* Models.swift */,
+				AA0000020000000000000001 /* Utilities.swift */,
+				AA0000030000000000000001 /* GrafanaDecoder.swift */,
+				AA0000040000000000000001 /* APIClients.swift */,
+				AA0000050000000000000001 /* NotificationManager.swift */,
+				AA0000060000000000000001 /* AppStore.swift */,
+				AA0000070000000000000001 /* TeteFSDApp.swift */,
+				AA0000080000000000000001 /* MainTabView.swift */,
+				AA0000090000000000000001 /* OverviewTabView.swift */,
+				AA0000100000000000000001 /* DrivesTabView.swift */,
+				AA0000110000000000000001 /* DriveDetailView.swift */,
+				AA0000120000000000000001 /* ChargesTabView.swift */,
+				AA0000130000000000000001 /* SettingsTabView.swift */,
+				AA0000140000000000000001 /* DesignSystem.swift */,
+				AA0000150000000000000001 /* FSDAnalytics.swift */,
+				AA0000160000000000000001 /* FSDAnalyticsView.swift */,
+				AA0000170000000000000001 /* DashcamModels.swift */,
+				AA0000180000000000000001 /* DashcamSEIParser.swift */,
+				AA0000190000000000000001 /* CamCutHUDRenderer.swift */,
+				AA0000200000000000000001 /* CamCutVideoExporter.swift */,
+				AA0000210000000000000001 /* CamCutTabView.swift */,
+				AA0000900000000000000001 /* AppIcon60x60@2x.png */,
+				AA0000920000000000000001 /* AppIcon60x60@3x.png */,
+				AA0000910000000000000001 /* Info.plist */,
+			);
+			name = TeteFSD;
+			sourceTree = "<group>";
+		};
+		DD0000030000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000990000000000000001 /* TeteFSD.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		EE0000010000000000000001 /* TeteFSD */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FF0000020000000000000001 /* Build configuration list for PBXNativeTarget "TeteFSD" */;
+			buildPhases = (
+				CC0000020000000000000001 /* Sources */,
+				CC0000010000000000000001 /* Frameworks */,
+				CC0000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TeteFSD;
+			productName = TeteFSD;
+			productReference = AA0000990000000000000001 /* TeteFSD.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		EE0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = FF0000010000000000000001 /* Build configuration list for PBXProject "TeteFSD" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				zh_CN,
+				Base,
+			);
+			mainGroup = DD0000010000000000000001;
+			productRefGroup = DD0000030000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EE0000010000000000000001 /* TeteFSD */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		CC0000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BB0000900000000000000002 /* AppIcon60x60@2x.png in Resources */,
+				BB0000920000000000000002 /* AppIcon60x60@3x.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		CC0000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BB0000010000000000000002 /* Models.swift in Sources */,
+				BB0000020000000000000002 /* Utilities.swift in Sources */,
+				BB0000030000000000000002 /* GrafanaDecoder.swift in Sources */,
+				BB0000040000000000000002 /* APIClients.swift in Sources */,
+				BB0000050000000000000002 /* NotificationManager.swift in Sources */,
+				BB0000060000000000000002 /* AppStore.swift in Sources */,
+				BB0000070000000000000002 /* TeteFSDApp.swift in Sources */,
+				BB0000080000000000000002 /* MainTabView.swift in Sources */,
+				BB0000090000000000000002 /* OverviewTabView.swift in Sources */,
+				BB0000100000000000000002 /* DrivesTabView.swift in Sources */,
+				BB0000110000000000000002 /* DriveDetailView.swift in Sources */,
+				BB0000120000000000000002 /* ChargesTabView.swift in Sources */,
+				BB0000130000000000000002 /* SettingsTabView.swift in Sources */,
+				BB0000140000000000000002 /* DesignSystem.swift in Sources */,
+				BB0000150000000000000002 /* FSDAnalytics.swift in Sources */,
+				BB0000160000000000000002 /* FSDAnalyticsView.swift in Sources */,
+				BB0000170000000000000002 /* DashcamModels.swift in Sources */,
+				BB0000180000000000000002 /* DashcamSEIParser.swift in Sources */,
+				BB0000190000000000000002 /* CamCutHUDRenderer.swift in Sources */,
+				BB0000200000000000000002 /* CamCutVideoExporter.swift in Sources */,
+				BB0000210000000000000002 /* CamCutTabView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		FF0000110000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		FF0000120000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		FF0000210000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 6;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.4.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mymolasses.tetefsd;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FF0000220000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 6;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.4.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mymolasses.tetefsd;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FF0000010000000000000001 /* Build configuration list for PBXProject "TeteFSD" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0000110000000000000001 /* Debug */,
+				FF0000120000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FF0000020000000000000001 /* Build configuration list for PBXNativeTarget "TeteFSD" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0000210000000000000001 /* Debug */,
+				FF0000220000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = EE0000000000000000000001 /* Project object */;
+}

@@ -1,0 +1,87 @@
+import SwiftUI
+#if canImport(TeteFSDCore)
+import TeteFSDCore
+#endif
+
+struct ChargesTabView: View {
+    @EnvironmentObject var store: AppStore
+
+    private var totalEnergyKwh: Double {
+        store.charges.map(\.energyAddedKwh).reduce(0, +)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    summaryCard
+                    LazyVStack(spacing: 12) {
+                        ForEach(store.charges) { chg in
+                            chargeCard(chg)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .background(TetePalette.canvas.ignoresSafeArea())
+            .navigationTitle("充电记录")
+            .refreshable {
+                await store.refreshAll()
+            }
+        }
+    }
+
+    private var summaryCard: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("累计补充能量")
+                    .font(.system(size: 12))
+                    .foregroundStyle(TetePalette.textSecondary)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(String(format: "%.1f", totalEnergyKwh))
+                        .font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(TetePalette.emerald)
+                    Text("kWh")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.emerald)
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 6) {
+                Text("记录次数")
+                    .font(.system(size: 12))
+                    .foregroundStyle(TetePalette.textSecondary)
+                Text("\(store.charges.count) 次")
+                    .font(.system(size: 20, weight: .bold).monospacedDigit())
+                    .foregroundStyle(TetePalette.textPrimary)
+            }
+        }
+        .surfaceCard(padding: 20)
+    }
+
+    private func chargeCard(_ chg: ChargeRecord) -> some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(chg.address)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .lineLimit(1)
+                Text("\(chg.startDate.formatted(.dateTime.year().month().day().hour().minute())) · \(chg.durationMin) 分钟")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
+                    .font(.system(size: 16, weight: .bold).monospacedDigit())
+                    .foregroundStyle(TetePalette.emerald)
+                Text("\(chg.startSoc)% → \(chg.endSoc)%")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+}

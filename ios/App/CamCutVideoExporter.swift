@@ -1,0 +1,516 @@
+import Foundation
+#if os(iOS)
+import AVFoundation
+import CoreImage
+import CoreVideo
+import Photos
+import UIKit
+#if canImport(TeteFSDCore)
+import TeteFSDCore
+#endif
+
+enum CamCutExportError: Error, LocalizedError {
+    case missingVideoTrack
+    case exportCreationFailed
+    case exportFailed(String)
+    case photoPermissionDenied
+
+    var errorDescription: String? {
+        switch self {
+        case .missingVideoTrack:
+            return "所选视频中未检测到画面轨道"
+        case .exportCreationFailed:
+            return "无法初始化视频硬件编码器"
+        case .exportFailed(let reason):
+            return "视频导出失败：\(reason)"
+        case .photoPermissionDenied:
+            return "无系统相册写入权限，请在系统设置中允许访问照片"
+        }
+    }
+}
+
+struct CamCutSlotInput {
+    let slot: DashcamLayoutSlot
+    let angle: DashcamCameraAngle
+    let url: URL
+}
+
+struct CamCutTrackBinding {
+    let slot: DashcamLayoutSlot
+    let angle: DashcamCameraAngle
+    let trackID: CMPersistentTrackID
+    let preferredTransform: CGAffineTransform
+}
+
+final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructionProtocol {
+    var timeRange: CMTimeRange
+    var enablePostProcessing: Bool = true
+    var containsTweening: Bool = true
+    var requiredSourceTrackIDs: [NSValue]?
+    var passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
+
+    let bindings: [CamCutTrackBinding]
+    let layout: DashcamMultiCamLayout
+    let videoStageHeight: CGFloat
+    let trimStartOffsetSec: Double
+    let trimEndSec: Double
+    let seiFrames: [DashcamSEIFrame]
+    let statusBarPosition: DashcamStatusBarPosition
+    let statusBarOpacity: Double
+    let showTrajectory: Bool
+    let showTimeSeriesChart: Bool
+    let chartMetric: DashcamChartMetric
+
+    init(
+        timeRange: CMTimeRange,
+        bindings: [CamCutTrackBinding],
+        layout: DashcamMultiCamLayout,
+        videoStageHeight: CGFloat,
+        trimStartOffsetSec: Double,
+        trimEndSec: Double,
+        seiFrames: [DashcamSEIFrame],
+        statusBarPosition: DashcamStatusBarPosition,
+        statusBarOpacity: Double,
+        showTrajectory: Bool,
+        showTimeSeriesChart: Bool,
+        chartMetric: DashcamChartMetric
+    ) {
+        self.timeRange = timeRange
+        self.bindings = bindings
+        self.layout = layout
+        self.videoStageHeight = videoStageHeight
+        self.trimStartOffsetSec = trimStartOffsetSec
+        self.trimEndSec = trimEndSec
+        self.seiFrames = seiFrames
+        self.statusBarPosition = statusBarPosition
+        self.statusBarOpacity = statusBarOpacity
+        self.showTrajectory = showTrajectory
+        self.showTimeSeriesChart = showTimeSeriesChart
+        self.chartMetric = chartMetric
+        self.requiredSourceTrackIDs = bindings.map { NSNumber(value: $0.trackID) }
+        super.init()
+    }
+}
+
+final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
+    private let renderQueue = DispatchQueue(label: "com.mymolasses.tetefsd.camcut.compositor", qos: .userInitiated)
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var renderContext: AVVideoCompositionRenderContext?
+    private var isCancelled = false
+
+    var sourcePixelBufferAttributes: [String: Any]? {
+        [
+            kCVPixelBufferPixelFormatTypeKey as String: [
+                kCVPixelFormatType_32BGRA,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            ]
+        ]
+    }
+
+    var requiredPixelBufferAttributesForRenderContext: [String: Any] {
+        [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ]
+    }
+
+    func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {
+        renderQueue.sync {
+            self.renderContext = newRenderContext
+        }
+    }
+
+    func cancelAllPendingVideoCompositionRequests() {
+        renderQueue.sync {
+            isCancelled = true
+        }
+        renderQueue.async {
+            self.isCancelled = false
+        }
+    }
+
+    func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+        renderQueue.async {
+            autoreleasepool {
+                if self.isCancelled {
+                    request.finishCancelledRequest()
+                    return
+                }
+                guard let instruction = request.videoCompositionInstruction as? CamCutCompositionInstruction,
+                      !instruction.bindings.isEmpty,
+                      let dstBuffer = request.renderContext.newPixelBuffer() else {
+                    request.finish(with: CamCutExportError.missingVideoTrack)
+                    return
+                }
+
+                let totalSize = request.renderContext.size
+                let videoStageRect = CGRect(x: 0, y: 0, width: totalSize.width, height: instruction.videoStageHeight)
+
+                // 1. Composite base (non-PiP) camera tiles in hardware CIImage space (bottom-left origin)
+                var composedCI = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: totalSize))
+                let useAspectFillForBase = instruction.bindings.filter { !$0.slot.isOverlayPiP }.count > 1
+
+                for binding in instruction.bindings where !binding.slot.isOverlayPiP {
+                    guard let srcBuf = request.sourceFrame(byTrackID: binding.trackID) else { continue }
+                    let topLeftSlotRect = CamCutHUDRenderer.resolveSlotRect(
+                        for: binding.slot,
+                        in: videoStageRect,
+                        avoiding: instruction.statusBarPosition
+                    )
+                    // Convert top-left rect -> bottom-left CIImage rect
+                    let ciSlotRect = CGRect(
+                        x: topLeftSlotRect.minX,
+                        y: totalSize.height - topLeftSlotRect.maxY,
+                        width: topLeftSlotRect.width,
+                        height: topLeftSlotRect.height
+                    )
+                    let tileCI = Self.placedCIImage(
+                        from: srcBuf,
+                        preferredTransform: binding.preferredTransform,
+                        into: ciSlotRect,
+                        aspectFill: useAspectFillForBase
+                    )
+                    composedCI = tileCI.composited(over: composedCI)
+                }
+
+                self.ciContext.render(composedCI, to: dstBuffer)
+
+                // Pre-extract CGImages for any floating overlay PiP slots
+                var pipImages: [(rect: CGRect, cgImage: CGImage)] = []
+                for binding in instruction.bindings where binding.slot.isOverlayPiP {
+                    guard let pipBuf = request.sourceFrame(byTrackID: binding.trackID) else { continue }
+                    let oriented = Self.orientedCIImage(from: pipBuf, preferredTransform: binding.preferredTransform)
+                    if oriented.extent.width > 0, oriented.extent.height > 0,
+                       let cg = self.ciContext.createCGImage(oriented, from: oriented.extent) {
+                        let rect = CamCutHUDRenderer.resolveSlotRect(
+                            for: binding.slot,
+                            in: videoStageRect,
+                            avoiding: instruction.statusBarPosition
+                        )
+                        pipImages.append((rect, cg))
+                    }
+                }
+
+                CVPixelBufferLockBaseAddress(dstBuffer, [])
+                defer { CVPixelBufferUnlockBaseAddress(dstBuffer, []) }
+
+                let width = CVPixelBufferGetWidth(dstBuffer)
+                let height = CVPixelBufferGetHeight(dstBuffer)
+                let bytesPerRow = CVPixelBufferGetBytesPerRow(dstBuffer)
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+
+                if let baseAddr = CVPixelBufferGetBaseAddress(dstBuffer),
+                   let cgCtx = CGContext(
+                       data: baseAddr,
+                       width: width,
+                       height: height,
+                       bitsPerComponent: 8,
+                       bytesPerRow: bytesPerRow,
+                       space: colorSpace,
+                       bitmapInfo: bitmapInfo
+                   ) {
+                    cgCtx.translateBy(x: 0, y: CGFloat(height))
+                    cgCtx.scaleBy(x: 1.0, y: -1.0)
+
+                    UIGraphicsPushContext(cgCtx)
+                    let s = max(0.55, totalSize.width / 460.0)
+
+                    // 2. Draw floating rounded PiP camera windows
+                    for pip in pipImages {
+                        let clipPath = UIBezierPath(roundedRect: pip.rect, cornerRadius: 10.0 * s)
+                        cgCtx.saveGState()
+                        cgCtx.setShadow(offset: CGSize(width: 0, height: 3 * s), blur: 10 * s, color: UIColor.black.withAlphaComponent(0.38).cgColor)
+                        UIColor.black.setFill()
+                        clipPath.fill()
+                        cgCtx.setShadow(offset: .zero, blur: 0, color: nil)
+                        clipPath.addClip()
+                        Self.drawAspectFilled(UIImage(cgImage: pip.cgImage), in: pip.rect)
+                        cgCtx.restoreGState()
+
+                        UIColor(white: 1.0, alpha: 0.25).setStroke()
+                        clipPath.lineWidth = 1.2 * s
+                        clipPath.stroke()
+                    }
+
+                    // 3. Resolve trajectory target slot (whichever non-PiP slot displays Front camera) & slot badges
+                    var trajRect: CGRect?
+                    var badges: [CamCutSlotBadgeInfo] = []
+                    for binding in instruction.bindings {
+                        let rect = CamCutHUDRenderer.resolveSlotRect(
+                            for: binding.slot,
+                            in: videoStageRect,
+                            avoiding: instruction.statusBarPosition
+                        )
+                        badges.append(CamCutSlotBadgeInfo(rect: rect, title: binding.angle.title, isOverlayPiP: binding.slot.isOverlayPiP))
+                        if trajRect == nil && binding.angle == .front && !binding.slot.isOverlayPiP {
+                            trajRect = rect
+                        }
+                    }
+
+                    let originalTimeSec = instruction.trimStartOffsetSec + CMTimeGetSeconds(request.compositionTime)
+                    let seiFrame = DashcamSEIParser.nearestFrame(in: instruction.seiFrames, at: originalTimeSec)
+                    let chartSlice: DashcamTimeSeriesSlice? = instruction.showTimeSeriesChart
+                        ? DashcamTimeSeriesSampler.sample(
+                            frames: instruction.seiFrames,
+                            trimStart: instruction.trimStartOffsetSec,
+                            trimEnd: instruction.trimEndSec,
+                            currentTime: originalTimeSec,
+                            metric: instruction.chartMetric
+                        )
+                        : nil
+
+                    CamCutHUDRenderer.drawOverlays(
+                        in: cgCtx,
+                        totalCanvasSize: totalSize,
+                        videoStageRect: videoStageRect,
+                        trajectoryTargetRect: trajRect,
+                        slotBadges: badges,
+                        frame: seiFrame,
+                        position: instruction.statusBarPosition,
+                        barOpacity: instruction.statusBarOpacity,
+                        showTrajectory: instruction.showTrajectory,
+                        timeSeriesSlice: chartSlice,
+                        layout: instruction.layout
+                    )
+                    UIGraphicsPopContext()
+                }
+
+                request.finish(withComposedVideoFrame: dstBuffer)
+            }
+        }
+    }
+
+    static func orientedCIImage(from buffer: CVPixelBuffer, preferredTransform t: CGAffineTransform) -> CIImage {
+        let base = CIImage(cvPixelBuffer: buffer)
+        let angle = atan2(t.b, t.a)
+        if abs(angle - (.pi / 2)) < 0.1 {
+            return base.oriented(.right)
+        } else if abs(angle + (.pi / 2)) < 0.1 {
+            return base.oriented(.left)
+        } else if abs(abs(angle) - .pi) < 0.1 {
+            return base.oriented(.down)
+        }
+        return base
+    }
+
+    private static func placedCIImage(
+        from buffer: CVPixelBuffer,
+        preferredTransform: CGAffineTransform,
+        into dstRect: CGRect,
+        aspectFill: Bool
+    ) -> CIImage {
+        let oriented = orientedCIImage(from: buffer, preferredTransform: preferredTransform)
+        let ext = oriented.extent
+        guard ext.width > 0, ext.height > 0, dstRect.width > 0, dstRect.height > 0 else { return oriented }
+        let scale = aspectFill
+            ? max(dstRect.width / ext.width, dstRect.height / ext.height)
+            : min(dstRect.width / ext.width, dstRect.height / ext.height)
+        let scaled = oriented
+            .transformed(by: CGAffineTransform(translationX: -ext.origin.x, y: -ext.origin.y))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let dx = dstRect.minX + (dstRect.width - ext.width * scale) / 2.0
+        let dy = dstRect.minY + (dstRect.height - ext.height * scale) / 2.0
+        return scaled
+            .transformed(by: CGAffineTransform(translationX: dx, y: dy))
+            .cropped(to: dstRect)
+    }
+
+    private static func drawAspectFilled(_ image: UIImage, in targetRect: CGRect) {
+        let imgSz = image.size
+        guard imgSz.width > 0, imgSz.height > 0 else {
+            image.draw(in: targetRect)
+            return
+        }
+        let scale = max(targetRect.width / imgSz.width, targetRect.height / imgSz.height)
+        let drawW = imgSz.width * scale
+        let drawH = imgSz.height * scale
+        let drawRect = CGRect(
+            x: targetRect.midX - drawW / 2.0,
+            y: targetRect.midY - drawH / 2.0,
+            width: drawW,
+            height: drawH
+        )
+        image.draw(in: drawRect)
+    }
+}
+
+enum CamCutVideoExporter {
+    static func exportCompositedVideo(
+        slotInputs: [CamCutSlotInput],
+        layout: DashcamMultiCamLayout,
+        trimStart: Double,
+        trimEnd: Double,
+        seiFrames: [DashcamSEIFrame],
+        statusBarPosition: DashcamStatusBarPosition,
+        statusBarOpacity: Double,
+        showTrajectory: Bool,
+        showTimeSeriesChart: Bool,
+        chartMetric: DashcamChartMetric,
+        onProgress: @Sendable @escaping (Double) -> Void
+    ) async throws -> URL {
+        guard let primaryInput = slotInputs.first else {
+            throw CamCutExportError.missingVideoTrack
+        }
+
+        let primaryAsset = AVURLAsset(url: primaryInput.url)
+        guard let primarySrcTrack = (try? await primaryAsset.loadTracks(withMediaType: .video))?.first else {
+            throw CamCutExportError.missingVideoTrack
+        }
+
+        let assetDuration = try await primaryAsset.load(.duration)
+        let totalSec = max(0.2, CMTimeGetSeconds(assetDuration))
+        let safeStart = max(0.0, min(trimStart, totalSec - 0.1))
+        let safeEnd = max(safeStart + 0.1, min(trimEnd, totalSec))
+        let primaryRange = CMTimeRange(
+            start: CMTime(seconds: safeStart, preferredTimescale: 600),
+            duration: CMTime(seconds: safeEnd - safeStart, preferredTimescale: 600)
+        )
+
+        let composition = AVMutableComposition()
+        var bindings: [CamCutTrackBinding] = []
+
+        for input in slotInputs {
+            let asset = AVURLAsset(url: input.url)
+            guard let srcTrack = (try? await asset.loadTracks(withMediaType: .video))?.first else { continue }
+            let dur = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? totalSec
+            let clipEnd = min(safeEnd, dur)
+            guard clipEnd > safeStart + 0.1,
+                  let compTrack = composition.addMutableTrack(
+                      withMediaType: .video,
+                      preferredTrackID: kCMPersistentTrackID_Invalid
+                  ) else {
+                continue
+            }
+            let range = CMTimeRange(
+                start: CMTime(seconds: safeStart, preferredTimescale: 600),
+                duration: CMTime(seconds: clipEnd - safeStart, preferredTimescale: 600)
+            )
+            if (try? compTrack.insertTimeRange(range, of: srcTrack, at: .zero)) != nil {
+                let tx = (try? await srcTrack.load(.preferredTransform)) ?? .identity
+                bindings.append(
+                    CamCutTrackBinding(
+                        slot: input.slot,
+                        angle: input.angle,
+                        trackID: compTrack.trackID,
+                        preferredTransform: tx
+                    )
+                )
+            } else {
+                composition.removeTrack(compTrack)
+            }
+        }
+
+        guard !bindings.isEmpty else {
+            throw CamCutExportError.missingVideoTrack
+        }
+
+        if let srcAudio = (try? await primaryAsset.loadTracks(withMediaType: .audio))?.first,
+           let compAudio = composition.addMutableTrack(
+               withMediaType: .audio,
+               preferredTrackID: kCMPersistentTrackID_Invalid
+           ) {
+            if (try? compAudio.insertTimeRange(primaryRange, of: srcAudio, at: .zero)) == nil {
+                composition.removeTrack(compAudio)
+            }
+        }
+
+        let naturalSize = try await primarySrcTrack.load(.naturalSize)
+        let mainTransform = try await primarySrcTrack.load(.preferredTransform)
+        let nominalFPS = try await primarySrcTrack.load(.nominalFrameRate)
+
+        let transformedRect = CGRect(origin: .zero, size: naturalSize).applying(mainTransform)
+        let singleW = abs(transformedRect.width) > 10 ? abs(transformedRect.width) : 1448.0
+        let singleH = abs(transformedRect.height) > 10 ? abs(transformedRect.height) : 938.0
+        let singleAspect = Double(singleW / singleH)
+
+        let stageAspect = layout.stageAspectRatio(singleCameraAspect: singleAspect)
+        let maxEdge: Double = 1920.0
+        let rawStageW: Double
+        let rawStageH: Double
+        if stageAspect >= 1.0 {
+            rawStageW = min(maxEdge, max(1280.0, Double(singleW)))
+            rawStageH = rawStageW / stageAspect
+        } else {
+            rawStageH = min(maxEdge, max(1280.0, Double(singleH) * 1.5))
+            rawStageW = rawStageH * stageAspect
+        }
+
+        let canvasGeo = DashcamCanvasLayout.compute(
+            videoWidth: Int(rawStageW.rounded()),
+            videoHeight: Int(rawStageH.rounded()),
+            position: statusBarPosition
+        )
+
+        let fps = (nominalFPS >= 10 && nominalFPS <= 60) ? Int32(nominalFPS.rounded()) : 36
+        let instruction = CamCutCompositionInstruction(
+            timeRange: CMTimeRange(start: .zero, duration: composition.duration),
+            bindings: bindings,
+            layout: layout,
+            videoStageHeight: CGFloat(canvasGeo.videoHeight),
+            trimStartOffsetSec: safeStart,
+            trimEndSec: safeEnd,
+            seiFrames: seiFrames,
+            statusBarPosition: statusBarPosition,
+            statusBarOpacity: statusBarOpacity,
+            showTrajectory: showTrajectory,
+            showTimeSeriesChart: showTimeSeriesChart,
+            chartMetric: chartMetric
+        )
+
+        let videoComp = AVMutableVideoComposition()
+        videoComp.customVideoCompositorClass = CamCutVideoCompositor.self
+        videoComp.renderSize = CGSize(width: canvasGeo.canvasWidth, height: canvasGeo.canvasHeight)
+        videoComp.frameDuration = CMTime(value: 1, timescale: fps)
+        videoComp.instructions = [instruction]
+
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TeteFSD_CamCut_\(Int(Date().timeIntervalSince1970)).mp4")
+        try? FileManager.default.removeItem(at: outputURL)
+
+        guard let session = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else {
+            throw CamCutExportError.exportCreationFailed
+        }
+        session.outputURL = outputURL
+        session.outputFileType = .mp4
+        session.videoComposition = videoComp
+        session.shouldOptimizeForNetworkUse = true
+
+        let progressTask = Task {
+            while !Task.isCancelled {
+                onProgress(Double(session.progress))
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        defer { progressTask.cancel() }
+
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            session.exportAsynchronously {
+                cont.resume()
+            }
+        }
+
+        switch session.status {
+        case .completed:
+            onProgress(1.0)
+            return outputURL
+        default:
+            let msg = session.error?.localizedDescription ?? "状态码 \(session.status.rawValue)"
+            throw CamCutExportError.exportFailed(msg)
+        }
+    }
+
+    static func saveToPhotoLibrary(videoURL: URL) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw CamCutExportError.photoPermissionDenied
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: videoURL)
+        }
+    }
+}
+#endif

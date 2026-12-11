@@ -1,0 +1,32 @@
+# Xcode & SwiftPM build caches
+ios/build/
+ios/.build/
+ios/*.xcodeproj/xcuserdata/
+ios/*.xcodeproj/project.xcworkspace/xcuserdata/
+*.ipa
+
+# macOS & Editor metadata
+.DS_Store
+*.swp
+
+# Local secrets, certificates, keys, tokens & private notes (NEVER commit to GitHub)
+.env
+.env.*
+!.env.example
+!server/.env.example
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+ios/App/Resources/LocalDefaults.plist
+.agents/rules/*.local.md
+local-private/
+docs/session/
+
+# Python bytecode
+__pycache__/
+*.py[cod]

@@ -1,0 +1,432 @@
+import XCTest
+@testable import TeteFSDCore
+
+final class DashcamSEITests: XCTestCase {
+
+    // MARK: - Protobuf + H.264 Emulation Prevention Helpers
+
+    private func encodeVarint(_ value: UInt64) -> [UInt8] {
+        var v = value
+        var out: [UInt8] = []
+        while v >= 0x80 {
+            out.append(UInt8((v & 0x7F) | 0x80))
+            v >>= 7
+        }
+        out.append(UInt8(v))
+        return out
+    }
+
+    private func insertEmulationPreventionBytes(_ raw: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        var zeroCount = 0
+        for b in raw {
+            if zeroCount == 2 && b <= 0x03 {
+                out.append(0x03)
+                zeroCount = 0
+            }
+            out.append(b)
+            if b == 0x00 {
+                zeroCount += 1
+            } else {
+                zeroCount = 0
+            }
+        }
+        return out
+    }
+
+    private func buildSampleSEIProtobuf(
+        seq: UInt64,
+        gear: Int,
+        speedMps: Float,
+        pedal: Float,
+        steeringDeg: Float,
+        blinkerL: Bool = false,
+        blinkerR: Bool = false,
+        brake: Bool = false,
+        autopilot: Int,
+        lat: Double = 30.5, // IEEE-754 LE contains 0x00 0x00 0x00 -> triggers emulation prevention!
+        lon: Double = 114.25,
+        accelX: Double = 0.0
+    ) -> [UInt8] {
+        var pb: [UInt8] = []
+        // 1: version = 1
+        pb += encodeVarint((1 << 3) | 0) + encodeVarint(1)
+        // 2: gear_state
+        pb += encodeVarint((2 << 3) | 0) + encodeVarint(UInt64(gear))
+        // 3: frame_seq_no
+        pb += encodeVarint((3 << 3) | 0) + encodeVarint(seq)
+        // 4: vehicle_speed_mps (float32, wire type 5)
+        pb += encodeVarint((4 << 3) | 5)
+        withUnsafeBytes(of: speedMps.bitPattern.littleEndian) { pb += Array($0) }
+        // 5: accelerator_pedal_position (float32)
+        pb += encodeVarint((5 << 3) | 5)
+        withUnsafeBytes(of: pedal.bitPattern.littleEndian) { pb += Array($0) }
+        // 6: steering_wheel_angle (float32, signed via bitPattern)
+        pb += encodeVarint((6 << 3) | 5)
+        withUnsafeBytes(of: steeringDeg.bitPattern.littleEndian) { pb += Array($0) }
+        // 7, 8, 9: blinkers & brake
+        pb += encodeVarint((7 << 3) | 0) + encodeVarint(blinkerL ? 1 : 0)
+        pb += encodeVarint((8 << 3) | 0) + encodeVarint(blinkerR ? 1 : 0)
+        pb += encodeVarint((9 << 3) | 0) + encodeVarint(brake ? 1 : 0)
+        // 10: autopilot_state
+        pb += encodeVarint((10 << 3) | 0) + encodeVarint(UInt64(autopilot))
+        // 11, 12: lat, lon (double64, wire type 1)
+        pb += encodeVarint((11 << 3) | 1)
+        withUnsafeBytes(of: lat.bitPattern.littleEndian) { pb += Array($0) }
+        pb += encodeVarint((12 << 3) | 1)
+        withUnsafeBytes(of: lon.bitPattern.littleEndian) { pb += Array($0) }
+        // 14: linear_acceleration_mps2_x
+        pb += encodeVarint((14 << 3) | 1)
+        withUnsafeBytes(of: accelX.bitPattern.littleEndian) { pb += Array($0) }
+        return pb
+    }
+
+    private func wrapInH264SEINAL(_ protoBytes: [UInt8]) -> Data {
+        // H.264 NAL header 0x06 (SEI), payloadType 0x05, size byte, Tesla 'BBBi' (0x42,0x42,0x42,0x69), RBSP trailing 0x80
+        let escaped = insertEmulationPreventionBytes(protoBytes)
+        var nal: [UInt8] = [0x06, 0x05, UInt8(min(254, escaped.count + 4)), 0x42, 0x42, 0x42, 0x69]
+        nal += escaped
+        nal.append(0x80)
+        return Data(nal)
+    }
+
+    // MARK: - Tests
+
+    func testExtractsAndDecodesSEINALWithEmulationPreventionBytes() {
+        let pb = buildSampleSEIProtobuf(
+            seq: 42,
+            gear: 1, // DRIVE
+            speedMps: 20.0, // 72.0 km/h
+            pedal: 0.35,
+            steeringDeg: -18.5,
+            blinkerL: true,
+            blinkerR: false,
+            brake: false,
+            autopilot: 1, // SELF_DRIVING
+            lat: 30.5,
+            lon: 114.25,
+            accelX: 0.8
+        )
+        let nal = wrapInH264SEINAL(pb)
+        let extracted = DashcamSEIParser.extractSEIPayload(fromNAL: nal)
+        XCTAssertNotNil(extracted)
+
+        let frame = DashcamSEIParser.decodeProtobufFrame(extracted!, timestampSec: 1.5)
+        XCTAssertNotNil(frame)
+        XCTAssertEqual(frame?.frameSeqNo, 42)
+        XCTAssertEqual(frame?.gear, .drive)
+        XCTAssertEqual(frame?.speedKmh ?? 0, 72.0, accuracy: 0.05)
+        XCTAssertEqual(frame?.acceleratorPedal ?? 0, 0.35, accuracy: 0.001)
+        XCTAssertEqual(frame?.steeringAngleDeg ?? 0, -18.5, accuracy: 0.01)
+        XCTAssertEqual(frame?.blinkerLeft, true)
+        XCTAssertEqual(frame?.blinkerRight, false)
+        XCTAssertEqual(frame?.brakeApplied, false)
+        XCTAssertEqual(frame?.autopilotState, .selfDriving)
+        XCTAssertEqual(frame?.latitude ?? 0, 30.5, accuracy: 0.00001)
+        XCTAssertEqual(frame?.longitude ?? 0, 114.25, accuracy: 0.00001)
+    }
+
+    func testParsesSyntheticMP4FileAndNormalizesPercentagePedalAndDetectsTakeover() throws {
+        // Build a valid minimal ISO-BMFF MP4 with 3 video samples @ 1.0s each (timescale 1000, delta 1000):
+        // Frame 0 (t=0s): FSD active, pedal=45.0 (0..100 scale!)
+        // Frame 1 (t=1s): FSD active, pedal=30.0
+        // Frame 2 (t=2s): Manual takeover (autopilot=0) + hard brake (accelX = -4.2)
+        func be32(_ v: UInt32) -> Data {
+            var big = v.bigEndian
+            return Data(bytes: &big, count: 4)
+        }
+        func box(_ type: String, _ payload: Data) -> Data {
+            let size = UInt32(8 + payload.count)
+            return be32(size) + type.data(using: .ascii)! + payload
+        }
+        func fullBox(_ type: String, version: UInt8 = 0, _ body: Data) -> Data {
+            return box(type, Data([version, 0, 0, 0]) + body)
+        }
+
+        let nals: [Data] = [
+            wrapInH264SEINAL(buildSampleSEIProtobuf(seq: 1, gear: 1, speedMps: 22.0, pedal: 45.0, steeringDeg: 4.0, autopilot: 1)),
+            wrapInH264SEINAL(buildSampleSEIProtobuf(seq: 2, gear: 1, speedMps: 21.0, pedal: 30.0, steeringDeg: 12.0, autopilot: 1)),
+            wrapInH264SEINAL(buildSampleSEIProtobuf(seq: 3, gear: 1, speedMps: 16.0, pedal: 0.0, steeringDeg: -22.0, brake: true, autopilot: 0, accelX: -4.2))
+        ]
+        // Append a dummy 2048-byte VCL slice NAL (type 1) to every sample to verify VCL skipping
+        let dummyVCL = Data([0x41]) + Data(repeating: 0xAA, count: 2047)
+        let samples: [Data] = nals.map { sei in
+            be32(UInt32(sei.count)) + sei + be32(UInt32(dummyVCL.count)) + dummyVCL
+        }
+
+        let ftyp = box("ftyp", "isom".data(using: .ascii)! + be32(0x200) + "isommp42".data(using: .ascii)!)
+
+        // Build stbl children (we compute stco offset after knowing moov size)
+        let hdlr = fullBox("hdlr", be32(0) + "vide".data(using: .ascii)! + Data(repeating: 0, count: 12))
+        let mdhd = fullBox("mdhd", be32(0) + be32(0) + be32(1000) + be32(3000) + be32(0)) // timescale=1000
+        let avc1Payload = Data(repeating: 0, count: 78) + box("avcC", Data([1, 0x64, 0, 0x1F, 0xFF])) // lengthSizeMinusOne = 3 -> 4 bytes
+        let stsd = fullBox("stsd", be32(1) + box("avc1", avc1Payload))
+        let stts = fullBox("stts", be32(1) + be32(3) + be32(1000)) // 3 samples, delta=1000 => 0s, 1s, 2s
+        let stsc = fullBox("stsc", be32(1) + be32(1) + be32(3) + be32(1)) // chunk 1 has all 3 samples
+        var stszBody = be32(0) + be32(UInt32(samples.count))
+        for s in samples { stszBody += be32(UInt32(s.count)) }
+        let stsz = fullBox("stsz", stszBody)
+
+        func makeMoov(chunkOffset: UInt32) -> Data {
+            let stco = fullBox("stco", be32(1) + be32(chunkOffset))
+            let stbl = box("stbl", stsd + stts + stsc + stsz + stco)
+            let minf = box("minf", stbl)
+            let mdia = box("mdia", mdhd + hdlr + minf)
+            let trak = box("trak", mdia)
+            return box("moov", trak)
+        }
+
+        let placeholderMoov = makeMoov(chunkOffset: 0)
+        let mdatHeaderSize = 8
+        let firstSampleOffset = UInt32(ftyp.count + placeholderMoov.count + mdatHeaderSize)
+        let finalMoov = makeMoov(chunkOffset: firstSampleOffset)
+        var mdatPayload = Data()
+        for s in samples { mdatPayload += s }
+        let mdat = box("mdat", mdatPayload)
+
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("test_dashcam_\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        try (ftyp + finalMoov + mdat).write(to: tmpURL)
+
+        let parsed = try DashcamSEIParser.parseMP4(at: tmpURL)
+        XCTAssertEqual(parsed.count, 3)
+        XCTAssertEqual(parsed[0].timestampSec, 0.0, accuracy: 0.001)
+        XCTAssertEqual(parsed[1].timestampSec, 1.0, accuracy: 0.001)
+        XCTAssertEqual(parsed[2].timestampSec, 2.0, accuracy: 0.001)
+        // Pedal 45.0 -> auto-normalized to 0.45
+        XCTAssertEqual(parsed[0].acceleratorPedal, 0.45, accuracy: 0.001)
+        XCTAssertEqual(parsed[1].acceleratorPedal, 0.30, accuracy: 0.001)
+        XCTAssertEqual(parsed[2].autopilotState, .none)
+        XCTAssertTrue(parsed[2].brakeApplied)
+
+        // Detect takeover & hard brake markers
+        let events = DashcamSEIParser.detectEvents(in: parsed)
+        XCTAssertTrue(events.contains(where: { $0.kind == .takeover && abs($0.timestampSec - 2.0) < 0.01 }))
+        XCTAssertTrue(events.contains(where: { $0.kind == .hardBrake && abs($0.timestampSec - 2.0) < 0.01 }))
+
+        // Nearest frame binary search
+        XCTAssertEqual(DashcamSEIParser.nearestFrame(in: parsed, at: 0.9)?.frameSeqNo, 2)
+        XCTAssertEqual(DashcamSEIParser.nearestFrame(in: parsed, at: 12.0)?.frameSeqNo, 3)
+    }
+
+    func test3DTrajectoryRibbonProjectsSteeringCurvatureAndAutopilotState() {
+        let straightFSD = DashcamSEIFrame(
+            timestampSec: 0, frameSeqNo: 1, gear: .drive, speedMps: 20,
+            acceleratorPedal: 0.2, steeringAngleDeg: 0, blinkerLeft: false, blinkerRight: false,
+            brakeApplied: false, autopilotState: .selfDriving, latitude: 0, longitude: 0,
+            headingDeg: 0, accelXMps2: 0, accelYMps2: 0, accelZMps2: 0
+        )
+        let straightRibbon = DashcamTrajectoryProjector.projectRibbon(for: straightFSD)
+        XCTAssertTrue(straightRibbon.isAutonomous)
+        XCTAssertFalse(straightRibbon.isBraking)
+        XCTAssertEqual(straightRibbon.centerLine.last?.xNorm ?? 0, 0.5, accuracy: 0.001)
+
+        var rightTurn = straightFSD
+        rightTurn.steeringAngleDeg = 35.0
+        let rightRibbon = DashcamTrajectoryProjector.projectRibbon(for: rightTurn)
+        XCTAssertGreaterThan(rightRibbon.centerLine.last?.xNorm ?? 0.5, 0.52)
+
+        var leftTurnManualBrake = straightFSD
+        leftTurnManualBrake.steeringAngleDeg = -35.0
+        leftTurnManualBrake.autopilotState = .none
+        leftTurnManualBrake.brakeApplied = true
+        let leftRibbon = DashcamTrajectoryProjector.projectRibbon(for: leftTurnManualBrake)
+        XCTAssertLessThan(leftRibbon.centerLine.last?.xNorm ?? 0.5, 0.48)
+        XCTAssertFalse(leftRibbon.isAutonomous)
+        XCTAssertTrue(leftRibbon.isBraking)
+    }
+
+    func testGroupsTeslaCamUSBDirectoryClipsByTimestampPrefix() {
+        let urls = [
+            URL(fileURLWithPath: "/Volumes/TESLACAM/SavedClips/2026-12-11_15-30-12-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLACAM/SavedClips/2026-12-11_15-30-12-left_repeater.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLACAM/SavedClips/2026-12-11_15-30-12-right_repeater.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLACAM/SavedClips/2026-12-11_15-29-12-front.mp4")
+        ]
+        let groups = DashcamSEIParser.groupDirectoryClips(urls: urls)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].id, "2026-12-11_15-30-12")
+        XCTAssertEqual(groups[0].cameraURLs.count, 3)
+        XCTAssertNotNil(groups[0].cameraURLs[.front])
+        XCTAssertNotNil(groups[0].cameraURLs[.leftRepeater])
+    }
+
+    func testProto3OmittedParkGearDefaultsToParkAndSurvives64BitHighVarint() {
+        // Build Protobuf omitting field 2 (GEAR_PARK = 0 in proto3) + negative varint (-1 = 10-byte 0xFF..0x01) on field 10
+        var pb: [UInt8] = []
+        pb += encodeVarint((1 << 3) | 0) + encodeVarint(1) // version = 1 (field 2 omitted -> must be .park!)
+        pb += encodeVarint((3 << 3) | 0) + encodeVarint(99)
+        // Field 10 with 64-bit all-ones varint (UInt64.max, negative int32 in proto wire format)
+        pb += encodeVarint((10 << 3) | 0) + [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01]
+
+        let decoded = DashcamSEIParser.decodeProtobufFrame(Data(pb), timestampSec: 0.5)
+        XCTAssertNotNil(decoded)
+        XCTAssertEqual(decoded?.gear, .park)
+        XCTAssertEqual(decoded?.autopilotState, DashcamAutopilotState.none)
+    }
+
+    func testHEVCTrackSkips0x26IDRSliceWithFakeBBBiAndAppliesCTTSAndDebouncesTakeover() throws {
+        func be32(_ v: UInt32) -> Data {
+            var big = v.bigEndian
+            return Data(bytes: &big, count: 4)
+        }
+        func beSigned32(_ v: Int32) -> Data {
+            be32(UInt32(bitPattern: v))
+        }
+        func box(_ type: String, _ payload: Data) -> Data {
+            be32(UInt32(8 + payload.count)) + type.data(using: .ascii)! + payload
+        }
+        func fullBox(_ type: String, version: UInt8 = 0, _ body: Data) -> Data {
+            box(type, Data([version, 0, 0, 0]) + body)
+        }
+        func wrapInHEVCSEINAL(_ protoBytes: [UInt8]) -> Data {
+            // HEVC Prefix SEI: nal_unit_type = 39 -> byte0 = (39 << 1) = 0x4E, byte1 = 0x01
+            let escaped = insertEmulationPreventionBytes(protoBytes)
+            var nal: [UInt8] = [0x4E, 0x01, 0x05, UInt8(min(254, escaped.count + 4)), 0x42, 0x42, 0x42, 0x69]
+            nal += escaped
+            nal.append(0x80)
+            return Data(nal)
+        }
+
+        // Fake HEVC IDR_W_RADL slice (type 19 -> firstByte = 0x26, where 0x26 & 0x1F == 6!) containing bogus 'BBBi' with speed=99 m/s!
+        let bogusPB = buildSampleSEIProtobuf(seq: 999, gear: 1, speedMps: 99.0, pedal: 0.5, steeringDeg: 0, autopilot: 1)
+        let fakeHEVCIDR = Data([0x26, 0x01, 0x05, 0x20, 0x42, 0x42, 0x42, 0x69]) + Data(bogusPB) + Data([0x80])
+
+        // 4 samples in decode order with ctts version 1 reordering:
+        // Sample 0: DTS=0, CTS=0    => PTS=0.0s (seq 10, FSD)
+        // Sample 1: DTS=1000, CTS=1000 => PTS=2.0s (seq 12, FSD -> Manual takeover #2 within 1s of PTS=1.0s => must debounce!)
+        // Sample 2: DTS=2000, CTS=-1000 => PTS=1.0s (seq 11, Manual takeover #1)
+        // Sample 3: DTS=3000, CTS=-1500 => PTS=1.5s (seq 115, FSD brief re-engage)
+        let realSEIs: [Data] = [
+            wrapInHEVCSEINAL(buildSampleSEIProtobuf(seq: 10, gear: 1, speedMps: 20.0, pedal: 0.4, steeringDeg: 0, autopilot: 1)),
+            wrapInHEVCSEINAL(buildSampleSEIProtobuf(seq: 12, gear: 1, speedMps: 18.0, pedal: 0.2, steeringDeg: 5, autopilot: 0)),
+            wrapInHEVCSEINAL(buildSampleSEIProtobuf(seq: 11, gear: 1, speedMps: 19.0, pedal: 0.0, steeringDeg: -4, autopilot: 0)),
+            wrapInHEVCSEINAL(buildSampleSEIProtobuf(seq: 115, gear: 1, speedMps: 18.5, pedal: 0.3, steeringDeg: 2, autopilot: 1))
+        ]
+
+        // Put fakeHEVCIDR BEFORE realSEI in every sample! If parser doesn't distinguish HEVC vs H.264, it will decode speed=99 m/s!
+        let samples: [Data] = realSEIs.map { sei in
+            be32(UInt32(fakeHEVCIDR.count)) + fakeHEVCIDR + be32(UInt32(sei.count)) + sei
+        }
+
+        let ftyp = box("ftyp", "isom".data(using: .ascii)! + be32(0x200) + "isomhvc1".data(using: .ascii)!)
+        let hdlr = fullBox("hdlr", be32(0) + "vide".data(using: .ascii)! + Data(repeating: 0, count: 12))
+        let mdhd = fullBox("mdhd", be32(0) + be32(0) + be32(1000) + be32(4000) + be32(0))
+        var hvcCPayload = Data(repeating: 0, count: 22)
+        hvcCPayload[21] = 0xFF // 4-byte NAL length
+        let hvc1Payload = Data(repeating: 0, count: 78) + box("hvcC", hvcCPayload)
+        let stsd = fullBox("stsd", be32(1) + box("hvc1", hvc1Payload))
+        let stts = fullBox("stts", be32(1) + be32(4) + be32(1000))
+        // ctts version 1: 4 entries: 0, +1000, -1000, -1500
+        var cttsBody = be32(4)
+        for offsetVal: Int32 in [0, 1000, -1000, -1500] {
+            cttsBody.append(be32(1))
+            cttsBody.append(beSigned32(offsetVal))
+        }
+        let ctts = fullBox("ctts", version: 1, cttsBody)
+        let stsc = fullBox("stsc", be32(1) + be32(1) + be32(4) + be32(1))
+        var stszBody = be32(0) + be32(UInt32(samples.count))
+        for s in samples { stszBody += be32(UInt32(s.count)) }
+        let stsz = fullBox("stsz", stszBody)
+
+        func makeMoov(chunkOffset: UInt32) -> Data {
+            let stco = fullBox("stco", be32(1) + be32(chunkOffset))
+            let stbl = box("stbl", stsd + stts + ctts + stsc + stsz + stco)
+            return box("moov", box("trak", box("mdia", mdhd + hdlr + box("minf", stbl))))
+        }
+
+        let placeholder = makeMoov(chunkOffset: 0)
+        let firstOffset = UInt32(ftyp.count + placeholder.count + 8)
+        let moov = makeMoov(chunkOffset: firstOffset)
+        var mdatBody = Data()
+        for s in samples { mdatBody += s }
+        let mp4 = ftyp + moov + box("mdat", mdatBody)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hevc_ctts_\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try mp4.write(to: url)
+
+        let frames = try DashcamSEIParser.parseMP4(at: url)
+        XCTAssertEqual(frames.count, 4)
+        // Must be sorted by PTS = [0.0, 1.0, 1.5, 2.0] and must NOT have speed 99 m/s from fake 0x26 IDR!
+        XCTAssertEqual(frames.map(\.frameSeqNo), [10, 11, 115, 12])
+        XCTAssertEqual(frames[0].speedMps, 20.0, accuracy: 0.01)
+        // Pedal 0.4 must stay 0.4 (not divided by 100!)
+        XCTAssertEqual(frames[0].acceleratorPedal, 0.4, accuracy: 0.001)
+
+        // Rapid oscillations at PTS 1.0s and PTS 2.0s (< 3.0s apart) must debounce to exactly 1 takeover marker!
+        let events = DashcamSEIParser.detectEvents(in: frames)
+        let takeovers = events.filter { $0.kind == .takeover }
+        XCTAssertEqual(takeovers.count, 1)
+        XCTAssertEqual(takeovers[0].timestampSec, 1.0, accuracy: 0.01)
+    }
+
+    func testOutsideBottomCanvasLayoutExtendsBelowVideoWithEvenDimensions() {
+        let outside = DashcamCanvasLayout.compute(videoWidth: 1448, videoHeight: 938, position: .outsideBottom)
+        XCTAssertTrue(DashcamStatusBarPosition.outsideBottom.isOutsideVideo)
+        XCTAssertEqual(outside.videoWidth, 1448)
+        XCTAssertEqual(outside.videoHeight, 938)
+        XCTAssertGreaterThan(outside.footerHeight, 80)
+        XCTAssertEqual(outside.footerHeight % 2, 0)
+        XCTAssertEqual(outside.canvasHeight, 938 + outside.footerHeight)
+        XCTAssertEqual(outside.canvasHeight % 2, 0)
+
+        let inside = DashcamCanvasLayout.compute(videoWidth: 1448, videoHeight: 938, position: .bottomCenter)
+        XCTAssertFalse(DashcamStatusBarPosition.bottomCenter.isOutsideVideo)
+        XCTAssertEqual(inside.footerHeight, 0)
+        XCTAssertEqual(inside.canvasHeight, 938)
+    }
+
+    func testTimeSeriesSamplerSlicesTrimWindowAndTracksPlayheadAndMetrics() {
+        let demo = DashcamSEIParser.demoFrames(durationSec: 36.0)
+        // Trim around the 20.5s takeover: [12.0s ... 27.0s], playhead at 19.5s (halfway => progress = 0.5)
+        let speedSeries = DashcamTimeSeriesSampler.sample(
+            frames: demo,
+            trimStart: 12.0,
+            trimEnd: 27.0,
+            currentTime: 19.5,
+            metric: .speed,
+            maxPoints: 60
+        )
+        XCTAssertFalse(speedSeries.points.isEmpty)
+        XCTAssertLessThanOrEqual(speedSeries.points.count, 60)
+        XCTAssertEqual(speedSeries.playheadXNorm, 0.5, accuracy: 0.01)
+        // Contains both autonomous (before 20.5s) and manual (after 20.5s) points
+        XCTAssertTrue(speedSeries.points.contains(where: { $0.isAutonomous }))
+        XCTAssertTrue(speedSeries.points.contains(where: { !$0.isAutonomous }))
+        XCTAssertTrue(speedSeries.currentValueText.contains("km/h"))
+        XCTAssertNil(speedSeries.zeroLineYNorm)
+
+        let gSeries = DashcamTimeSeriesSampler.sample(
+            frames: demo,
+            trimStart: 12.0,
+            trimEnd: 27.0,
+            currentTime: 19.5,
+            metric: .gForce,
+            maxPoints: 60
+        )
+        XCTAssertNotNil(gSeries.zeroLineYNorm)
+        XCTAssertTrue(gSeries.currentValueText.contains("G"))
+    }
+
+    func testMultiCamLayoutPresetsProvideSlotLabelsRectsAndSmartCameraDefaults() {
+        let available: [DashcamCameraAngle] = [.front, .back, .leftRepeater, .rightRepeater, .leftPillar, .rightPillar]
+
+        // 1. Top-Main + Bottom-Pair (3 slots, 1.5x height => stageAspect = singleAspect * 2/3)
+        let triSlots = DashcamMultiCamLayout.topMainBottomPair.slots
+        XCTAssertEqual(triSlots.count, 3)
+        XCTAssertEqual(triSlots.map(\.positionTitle), ["上方主画面", "左下分屏", "右下分屏"])
+        let triAssign = DashcamMultiCamLayout.topMainBottomPair.defaultAssignments(availableAngles: available)
+        XCTAssertEqual(triAssign, [.front, .leftRepeater, .rightRepeater])
+        let triAspect = DashcamMultiCamLayout.topMainBottomPair.stageAspectRatio(singleCameraAspect: 1.5)
+        XCTAssertEqual(triAspect, 1.0, accuracy: 0.01)
+
+        // 2. Quad Grid (4 slots, 2x2 => preserves singleCameraAspect)
+        let quadSlots = DashcamMultiCamLayout.quadGrid.slots
+        XCTAssertEqual(quadSlots.count, 4)
+        XCTAssertEqual(quadSlots.map(\.positionTitle), ["左上画面", "右上画面", "左下画面", "右下画面"])
+        let quadAssign = DashcamMultiCamLayout.quadGrid.defaultAssignments(availableAngles: available)
+        XCTAssertEqual(quadAssign, [.front, .back, .leftRepeater, .rightRepeater])
+        XCTAssertEqual(DashcamMultiCamLayout.quadGrid.stageAspectRatio(singleCameraAspect: 1.54), 1.54, accuracy: 0.001)
+    }
+}

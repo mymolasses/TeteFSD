@@ -1,0 +1,1603 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TeteFSD — 日夜双栖极简设计原型</title>
+  <!-- 设计尺寸：390×844px (iPhone Pro) | 产品类型：iOS 原生 App -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .theme-light {
+      --canvas: #F5F6F8;
+      --card: #FFFFFF;
+      --subtle: #EEF0F4;
+      --text-1: #111318;
+      --text-2: #68707E;
+      --text-3: #9AA1AE;
+      --line: rgba(17, 19, 24, 0.06);
+      --accent: #2563EB;
+      --accent-soft: rgba(37, 99, 235, 0.10);
+      --primary-btn-bg: #111318;
+      --primary-btn-fg: #FFFFFF;
+      --sec-btn-bg: #EEF0F4;
+      --sec-btn-fg: #111318;
+      --card-shadow: 0 4px 20px -2px rgba(17, 19, 24, 0.04);
+      --tab-bg: rgba(255, 255, 255, 0.88);
+      --toast-bg: rgba(17, 19, 24, 0.92);
+      --toast-fg: #FFFFFF;
+    }
+    .theme-dark {
+      --canvas: #0B0C0E;
+      --card: #15171C;
+      --subtle: #1E2128;
+      --text-1: #F4F6F9;
+      --text-2: #8A93A2;
+      --text-3: #5B6372;
+      --line: rgba(255, 255, 255, 0.06);
+      --accent: #4F7CFF;
+      --accent-soft: rgba(79, 124, 255, 0.14);
+      --primary-btn-bg: #3E6AE1;
+      --primary-btn-fg: #FFFFFF;
+      --sec-btn-bg: #1E2128;
+      --sec-btn-fg: #F4F6F9;
+      --card-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+      --tab-bg: rgba(21, 23, 28, 0.88);
+      --toast-bg: rgba(244, 246, 249, 0.95);
+      --toast-fg: #111318;
+    }
+
+    body.device-simulation {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 24px 16px;
+      background: var(--background, #E5E7EB);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mobile-frame {
+      width: 390px;
+      height: 844px;
+      border: 12px solid #141518;
+      border-radius: 48px;
+      box-shadow: 0 28px 60px -15px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255,255,255,0.12);
+      background: var(--canvas);
+      color: var(--text-1);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: background-color 260ms var(--ease-out), color 260ms var(--ease-out);
+    }
+
+    .scroll-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 20px 104px 20px;
+      scroll-behavior: smooth;
+    }
+    .scroll-area::-webkit-scrollbar { display: none; }
+
+    .surface-card {
+      background: var(--card);
+      box-shadow: var(--card-shadow);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      transition: background-color 260ms var(--ease-out), border-color 260ms var(--ease-out);
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    .action-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      height: 46px;
+      border-radius: 14px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      transition: transform 180ms var(--ease-out), background-color 220ms var(--ease-out), opacity 200ms;
+    }
+    .action-btn:active { transform: scale(0.975); }
+    .action-btn-primary {
+      background: var(--primary-btn-bg);
+      color: var(--primary-btn-fg);
+    }
+    .action-btn-secondary {
+      background: var(--sec-btn-bg);
+      color: var(--sec-btn-fg);
+    }
+    .action-btn-success {
+      background: rgba(16, 185, 129, 0.15) !important;
+      color: #10B981 !important;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner {
+      width: 16px;
+      height: 16px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 999px;
+      animation: spin 0.65s linear infinite;
+    }
+
+    .bottom-toast {
+      position: absolute;
+      left: 20px;
+      right: 20px;
+      bottom: 92px;
+      background: var(--toast-bg);
+      color: var(--toast-fg);
+      padding: 12px 16px;
+      border-radius: 16px;
+      font-size: 13px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+      transform: translateY(24px);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 260ms var(--ease-out), opacity 220ms var(--ease-out);
+      z-index: 40;
+    }
+    .bottom-toast.show {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  </style>
+</head>
+<body class="device-simulation">
+
+  <!-- 顶部原型控制台（方便在预览中一键切日夜） -->
+  <div class="mb-4 flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/80 text-white text-xs">
+    <span class="opacity-75">设计预览：</span>
+    <button onclick="setTheme('light')" id="ext-light" class="px-2.5 py-1 rounded-full font-medium transition">A · 纯净白昼</button>
+    <button onclick="setTheme('dark')" id="ext-dark" class="px-2.5 py-1 rounded-full font-medium transition">B · 曜石暗夜</button>
+  </div>
+
+  <!-- iPhone 390x844 设备模拟容器 -->
+  <div id="phone" class="mobile-frame theme-dark">
+    <!-- iOS 状态栏 + 灵动岛留白 -->
+    <div class="px-7 pt-3.5 pb-2 flex items-center justify-between text-xs font-semibold select-none">
+      <span class="tabular">15:45</span>
+      <div class="w-24 h-6 rounded-full bg-black"></div>
+      <div class="flex items-center gap-1.5">
+        <span>5G</span>
+        <div class="w-5 h-2.5 rounded-sm border border-current p-0.5 flex items-center">
+          <div class="w-3.5 h-full bg-current rounded-[1px]"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 顶栏标题 + 日夜快切胶囊 -->
+    <header class="px-5 pt-2 pb-3 flex items-center justify-between">
+      <div>
+        <button id="back-btn" onclick="switchTab('overview')" class="hidden items-center gap-1 text-xs font-semibold mb-1 transition" style="color: var(--accent);">
+          <span>‹</span><span>返回总览</span>
+        </button>
+        <h1 id="page-title" class="text-2xl font-bold tracking-tight">Model Y</h1>
+        <p id="page-sub" class="text-xs mt-0.5" style="color: var(--text-2);">在线 · 刚刚同步</p>
+      </div>
+      <button onclick="toggleTheme()" class="h-9 px-3.5 rounded-full text-xs font-semibold flex items-center gap-1.5 transition" style="background: var(--subtle); color: var(--text-1);">
+        <span id="theme-icon">☾</span>
+        <span id="theme-label">暗夜</span>
+      </button>
+    </header>
+
+    <!-- 页面滚动区 -->
+    <main class="scroll-area space-y-4">
+
+      <!-- TAB 1: 总览 -->
+      <section id="tab-overview" class="space-y-4">
+        <!-- 核心电量卡片（大字对比，无杂乱图标） -->
+        <div class="surface-card p-5 space-y-4">
+          <div class="flex items-baseline justify-between">
+            <div class="flex items-baseline gap-2.5">
+              <span class="text-5xl font-bold tracking-tight tabular">83<span class="text-2xl font-semibold">%</span></span>
+              <span class="text-sm font-medium tabular" style="color: var(--text-2);">355 km 续航</span>
+            </div>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-500">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>在线
+            </span>
+          </div>
+
+          <div class="w-full h-2 rounded-full overflow-hidden" style="background: var(--subtle);">
+            <div class="h-full rounded-full bg-emerald-500 transition-all duration-500" style="width: 83%;"></div>
+          </div>
+
+          <div class="flex items-center justify-between text-xs tabular pt-0.5" style="color: var(--text-2);">
+            <span>总里程 11,166.7 km</span>
+            <span>基准能耗 140 Wh/km</span>
+          </div>
+        </div>
+
+        <!-- FSD 智驾核心焦点卡（点击进入日/月/年/全量详情） -->
+        <div onclick="openFsdAnalytics()" class="surface-card p-5 space-y-4 cursor-pointer active:scale-[0.98] transition-transform">
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-semibold">FSD 智驾表现</span>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold tabular" style="background: var(--accent-soft); color: var(--accent);">v14.2.1</span>
+              <span class="text-xs font-medium flex items-center gap-0.5" style="color: var(--text-2);">日/月/年/全量 <span class="text-sm leading-none">›</span></span>
+            </div>
+          </div>
+
+          <div class="flex items-end justify-between">
+            <div>
+              <div class="text-4xl font-bold tracking-tight tabular" style="color: var(--accent);">86.4<span class="text-xl">%</span></div>
+              <div class="text-xs mt-1" style="color: var(--text-2);">累计智驾占比</div>
+            </div>
+            <div class="text-right tabular">
+              <div class="text-base font-semibold">312.8 km</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-2);">共统计 362.0 km · 14 段</div>
+            </div>
+          </div>
+
+          <!-- 极简分段条：智驾 vs 人工 -->
+          <div class="space-y-1.5">
+            <div class="w-full h-2 rounded-full overflow-hidden flex gap-0.5" style="background: var(--subtle);">
+              <div class="h-full rounded-l-full" style="width: 86.4%; background: var(--accent);"></div>
+            </div>
+            <div class="flex justify-between text-xs tabular" style="color: var(--text-2);">
+              <span>FSD 智驾 312.8 km</span>
+              <span>人工接管 49.2 km</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2x2 极简指标矩阵（8pt 留白呼吸感） -->
+        <div class="grid grid-cols-2 gap-3">
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">车内 / 车外温度</div>
+            <div class="text-lg font-bold tabular mt-1.5">22.2° / 9.5°C</div>
+          </div>
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">哨兵与车锁</div>
+            <div class="text-lg font-bold mt-1.5">已锁车 · 哨兵开</div>
+          </div>
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">前轮胎压 (左 / 右)</div>
+            <div class="text-lg font-bold tabular mt-1.5">2.90 / 2.90 <span class="text-xs font-normal" style="color: var(--text-2);">bar</span></div>
+          </div>
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">后轮胎压 (左 / 右)</div>
+            <div class="text-lg font-bold tabular mt-1.5">2.92 / 2.92 <span class="text-xs font-normal" style="color: var(--text-2);">bar</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 二级下钻页: FSD 智驾表现（每日 / 每月 / 每年 / 全量） -->
+      <section id="tab-fsd-analytics" class="space-y-4 hidden">
+        <!-- 4 维分段控制器 -->
+        <div class="p-1 rounded-xl grid grid-cols-4 gap-1 text-xs font-semibold" style="background: var(--subtle);">
+          <button onclick="setFsdPeriod('daily')" id="prd-daily" class="py-2 rounded-lg transition">每日</button>
+          <button onclick="setFsdPeriod('monthly')" id="prd-monthly" class="py-2 rounded-lg transition">每月</button>
+          <button onclick="setFsdPeriod('yearly')" id="prd-yearly" class="py-2 rounded-lg transition">每年</button>
+          <button onclick="setFsdPeriod('allTime')" id="prd-allTime" class="py-2 rounded-lg transition">全量</button>
+        </div>
+
+        <!-- 焦点统计看板 -->
+        <div class="surface-card p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <div id="an-title" class="text-base font-bold">2026年12月11日</div>
+              <div id="an-sub" class="text-xs tabular mt-0.5" style="color: var(--text-2);">共 2 段行程 · 53 分钟</div>
+            </div>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold tabular" style="background: var(--accent-soft); color: var(--accent);">v14.2.1</span>
+          </div>
+
+          <div class="flex items-end justify-between">
+            <div>
+              <div class="text-4xl font-bold tracking-tight tabular" style="color: var(--accent);">
+                <span id="an-pct">89.2</span><span class="text-xl">%</span>
+              </div>
+              <div id="an-pct-label" class="text-xs mt-1" style="color: var(--text-2);">FSD 遥测智驾占比</div>
+            </div>
+            <div class="text-right tabular">
+              <div id="an-fsd-km" class="text-base font-bold">FSD 24.8 km</div>
+              <div id="an-total-km" class="text-xs mt-0.5" style="color: var(--text-2);">总里程 27.8 km</div>
+            </div>
+          </div>
+
+          <div class="w-full h-2 rounded-full overflow-hidden flex" style="background: var(--subtle);">
+            <div id="an-bar-fsd" class="h-full transition-all duration-300" style="width: 89.2%; background: var(--accent);"></div>
+          </div>
+
+          <div class="grid grid-cols-3 pt-1 text-xs tabular">
+            <div>
+              <div style="color: var(--text-2);">FSD 智驾</div>
+              <div id="an-m1" class="font-bold mt-0.5" style="color: var(--accent);">24.8 km</div>
+            </div>
+            <div>
+              <div style="color: var(--text-2);">人工接管</div>
+              <div id="an-m2" class="font-bold mt-0.5">3.0 km</div>
+            </div>
+            <div class="text-right">
+              <div style="color: var(--text-2);">遥测段数</div>
+              <div id="an-m3" class="font-bold mt-0.5">2 / 2 段</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 全量专属 2x2 Bento 指标卡 -->
+        <div id="an-bento" class="grid grid-cols-2 gap-3 hidden">
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">全量历史总里程</div>
+            <div class="text-lg font-bold tabular mt-1">11,166.7 km</div>
+            <div class="text-[11px] mt-0.5 tabular" style="color: var(--text-3);">共 279 段历史行程</div>
+          </div>
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">累计 FSD 智驾里程</div>
+            <div class="text-lg font-bold tabular mt-1" style="color: var(--accent);">312.8 km</div>
+            <div class="text-[11px] mt-0.5 tabular" style="color: var(--text-3);">遥测覆盖 14 段 (362.0 km)</div>
+          </div>
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">累计人工接管里程</div>
+            <div class="text-lg font-bold tabular mt-1">49.2 km</div>
+            <div class="text-[11px] mt-0.5" style="color: var(--text-3);">遥测行程内人工里程</div>
+          </div>
+          <div class="surface-card p-4">
+            <div class="text-xs" style="color: var(--text-2);">累计总驾驶时长</div>
+            <div class="text-lg font-bold tabular mt-1">246小时18分</div>
+            <div class="text-[11px] mt-0.5" style="color: var(--text-3);">覆盖全部已同步行程</div>
+          </div>
+        </div>
+
+        <!-- 趋势柱状对比图（宽列距横向滑动 + 点击柱体联动） -->
+        <div class="surface-card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <div id="an-chart-title" class="text-sm font-semibold">每日里程与 FSD 趋势</div>
+              <div class="text-[11px] mt-0.5" style="color: var(--text-3);">左右滑动浏览 · 点击柱体切换周期</div>
+            </div>
+            <div class="flex items-center gap-3 text-[11px]" style="color: var(--text-2);">
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full" style="background: var(--accent);"></span>FSD</span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full" style="background: var(--text-3);"></span>其他</span>
+            </div>
+          </div>
+          <div id="an-chart-scroll" class="overflow-x-auto pb-1" style="scrollbar-width: none;">
+            <div id="an-chart-bars" class="h-36 pt-4 flex items-end"></div>
+          </div>
+        </div>
+
+        <!-- 明细汇总列表 -->
+        <div class="space-y-2.5">
+          <div id="an-list-title" class="text-xs font-semibold px-1" style="color: var(--text-2);">每日汇总列表（点击切换焦点）</div>
+          <div id="an-list-items" class="space-y-2.5"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: 行程记录 -->
+      <section id="tab-drives" class="space-y-3.5 hidden">
+        <!-- 分段胶囊切换 -->
+        <div class="p-1 rounded-xl flex text-xs font-semibold" style="background: var(--subtle);">
+          <button onclick="filterDrives('all')" id="flt-all" class="flex-1 py-2 rounded-lg transition" style="background: var(--card); color: var(--text-1);">全部行程 (231)</button>
+          <button onclick="filterDrives('fsd')" id="flt-fsd" class="flex-1 py-2 rounded-lg transition" style="color: var(--text-2);">仅看 FSD</button>
+        </div>
+
+        <!-- 行程卡片 1 -->
+        <div class="surface-card p-4 space-y-3.5 drive-item" data-fsd="true">
+          <div class="flex items-center justify-between">
+            <span class="text-xs tabular" style="color: var(--text-2);">今天 08:42 · 31 分钟</span>
+            <span class="px-2.5 py-1 rounded-full text-xs font-semibold tabular" style="background: var(--accent-soft); color: var(--accent);">
+              FSD 89.2% · 16.4 km
+            </span>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="flex flex-col items-center gap-1 py-0.5">
+              <span class="w-2 h-2 rounded-full border-2" style="border-color: var(--text-2);"></span>
+              <span class="w-px h-3.5" style="background: var(--line);"></span>
+              <span class="w-2 h-2 rounded-full" style="background: var(--accent);"></span>
+            </div>
+            <div class="flex-1 min-w-0 space-y-1.5 text-sm font-medium">
+              <div class="truncate">常青花园</div>
+              <div class="truncate">光谷创意天地</div>
+            </div>
+            <div class="text-right tabular">
+              <div class="text-lg font-bold">18.38 <span class="text-xs font-normal">km</span></div>
+              <div class="text-xs" style="color: var(--text-2);">83% → 79%</div>
+            </div>
+          </div>
+          <div class="w-full h-1.5 rounded-full overflow-hidden" style="background: var(--subtle);">
+            <div class="h-full rounded-full" style="width: 89.2%; background: var(--accent);"></div>
+          </div>
+        </div>
+
+        <!-- 行程卡片 2 -->
+        <div class="surface-card p-4 space-y-3.5 drive-item" data-fsd="true">
+          <div class="flex items-center justify-between">
+            <span class="text-xs tabular" style="color: var(--text-2);">12月5日 22:07 · 86 分钟</span>
+            <span class="px-2.5 py-1 rounded-full text-xs font-semibold tabular" style="background: var(--accent-soft); color: var(--accent);">
+              FSD 84.5% · 62.3 km
+            </span>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="flex flex-col items-center gap-1 py-0.5">
+              <span class="w-2 h-2 rounded-full border-2" style="border-color: var(--text-2);"></span>
+              <span class="w-px h-3.5" style="background: var(--line);"></span>
+              <span class="w-2 h-2 rounded-full" style="background: var(--accent);"></span>
+            </div>
+            <div class="flex-1 min-w-0 space-y-1.5 text-sm font-medium">
+              <div class="truncate">武汉天河机场</div>
+              <div class="truncate">创意天地地下停车场</div>
+            </div>
+            <div class="text-right tabular">
+              <div class="text-lg font-bold">73.79 <span class="text-xs font-normal">km</span></div>
+              <div class="text-xs" style="color: var(--text-2);">91% → 68%</div>
+            </div>
+          </div>
+          <div class="w-full h-1.5 rounded-full overflow-hidden" style="background: var(--subtle);">
+            <div class="h-full rounded-full" style="width: 84.5%; background: var(--accent);"></div>
+          </div>
+        </div>
+
+        <!-- 历史无 FSD 行程卡片 -->
+        <div class="surface-card p-4 space-y-3 drive-item" data-fsd="false">
+          <div class="flex items-center justify-between">
+            <span class="text-xs tabular" style="color: var(--text-2);">12月9日 10:17 · 33 分钟</span>
+            <span class="text-xs" style="color: var(--text-3);">历史行程</span>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="flex flex-col items-center gap-1 py-0.5">
+              <span class="w-2 h-2 rounded-full border-2" style="border-color: var(--text-2);"></span>
+              <span class="w-px h-3.5" style="background: var(--line);"></span>
+              <span class="w-2 h-2 rounded-full" style="background: var(--text-2);"></span>
+            </div>
+            <div class="flex-1 min-w-0 space-y-1.5 text-sm font-medium">
+              <div class="truncate">江岸住宅区</div>
+              <div class="truncate">软件园中路</div>
+            </div>
+            <div class="text-right tabular">
+              <div class="text-lg font-bold">8.91 <span class="text-xs font-normal">km</span></div>
+              <div class="text-xs" style="color: var(--text-2);">20% → 17%</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: 充电记录 -->
+      <section id="tab-charges" class="space-y-3.5 hidden">
+        <div class="surface-card p-5 flex items-center justify-between">
+          <div>
+            <div class="text-xs" style="color: var(--text-2);">累计补充能量</div>
+            <div class="text-3xl font-bold tabular mt-1 text-emerald-500">618.4 <span class="text-base font-medium">kWh</span></div>
+          </div>
+          <div class="text-right">
+            <div class="text-xs" style="color: var(--text-2);">记录次数</div>
+            <div class="text-xl font-bold tabular mt-1">16 次</div>
+          </div>
+        </div>
+
+        <div class="surface-card p-4 flex items-center justify-between">
+          <div class="space-y-1">
+            <div class="text-sm font-semibold">家充桩 · 地下车库</div>
+            <div class="text-xs tabular" style="color: var(--text-2);">12月4日 00:41 · 268 分钟</div>
+          </div>
+          <div class="text-right tabular">
+            <div class="text-base font-bold text-emerald-500">+43.98 kWh</div>
+            <div class="text-xs mt-0.5" style="color: var(--text-2);">28% → 100%</div>
+          </div>
+        </div>
+
+        <div class="surface-card p-4 flex items-center justify-between">
+          <div class="space-y-1">
+            <div class="text-sm font-semibold">国网快充站（已修复找回）</div>
+            <div class="text-xs tabular" style="color: var(--text-2);">8月21日 01:25 · 189 分钟</div>
+          </div>
+          <div class="text-right tabular">
+            <div class="text-base font-bold text-emerald-500">+32.22 kWh</div>
+            <div class="text-xs mt-0.5" style="color: var(--text-2);">17% → 70%</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: 设置与 Fleet 向导（重点演示独立内联 Loading 与底部轻提示） -->
+      <section id="tab-settings" class="space-y-4 hidden">
+        <!-- 外观切换卡 -->
+        <div class="surface-card p-4 space-y-3">
+          <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(--text-2);">外观主题</div>
+          <div class="p-1 rounded-xl flex text-xs font-semibold" style="background: var(--subtle);">
+            <button onclick="setTheme('light')" id="seg-light" class="flex-1 py-2 rounded-lg transition">纯净白昼</button>
+            <button onclick="setTheme('dark')" id="seg-dark" class="flex-1 py-2 rounded-lg transition">曜石暗夜</button>
+          </div>
+        </div>
+
+        <!-- 新行程通知测试卡 -->
+        <div class="surface-card p-4 space-y-3.5">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm font-semibold">新行程 FSD 通知</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-2);">行程结束自动计算占比并推送提醒</div>
+            </div>
+            <span class="text-xs font-semibold text-emerald-500">已开启</span>
+          </div>
+          <button onclick="runButtonDemo(this, '测试通知已推送：FSD 智驾 87.5% (22.4 km)')" class="action-btn action-btn-secondary">
+            <span>发送测试行程 FSD 通知</span>
+          </button>
+        </div>
+
+        <!-- Fleet API 极简步骤卡（点击任意按钮单独 Loading，其他按钮绝不变白） -->
+        <div class="surface-card p-4 space-y-4">
+          <div>
+            <div class="text-sm font-semibold">国服 Fleet 实时遥测连接</div>
+            <div class="text-xs mt-0.5" style="color: var(--text-2);">前 3 步服务器已完成，仅剩车内最后配对</div>
+          </div>
+
+          <div class="space-y-2.5 text-xs">
+            <div class="flex items-center justify-between py-1.5 border-b" style="border-color: var(--line);">
+              <span style="color: var(--text-2);">1. 域名公钥与 7 项权限</span>
+              <span class="font-semibold text-emerald-500">✓ 已就绪</span>
+            </div>
+            <div class="flex items-center justify-between py-1.5 border-b" style="border-color: var(--line);">
+              <span style="color: var(--text-2);">2. 国服 Partner 域名注册</span>
+              <span class="font-semibold text-emerald-500">✓ 已注册</span>
+            </div>
+          </div>
+
+          <div class="space-y-2.5">
+            <button onclick="runButtonDemo(this, '已唤起国服 OAuth 车主授权页')" class="action-btn action-btn-secondary">
+              <span>授权特斯拉国服车主账号</span>
+            </button>
+            <button onclick="runButtonDemo(this, '已检测：请坐进车内连蓝牙完成虚拟钥匙写入')" class="action-btn action-btn-secondary">
+              <span>车内配对并检测虚拟钥匙</span>
+            </button>
+            <button onclick="runButtonDemo(this, 'FSD 实时遥测订阅已成功下发至车机')" class="action-btn action-btn-primary">
+              <span>一键开启车辆 FSD 实时遥测</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Grafana 连接卡 -->
+        <div class="surface-card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-semibold">Grafana 数据源</span>
+            <span class="text-xs tabular" style="color: var(--text-2);">v13.3.1</span>
+          </div>
+          <div class="px-3.5 py-2.5 rounded-xl text-xs tabular truncate" style="background: var(--subtle); color: var(--text-2);">
+            https://grafana.example.com
+          </div>
+          <button onclick="runButtonDemo(this, 'Grafana 13.3.1 连接正常 · 数据已同步')" class="action-btn action-btn-secondary">
+            <span>测试连接并同步数据</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- TAB 5: 行车影像（仿 CamCut 极简 SEI 遥测、多路机位合并、实时折线图与 3D 预计轨迹工作台 v1.4） -->
+      <section id="tab-camcut" class="space-y-3.5 hidden">
+        <!-- 导入工具栏 -->
+        <div class="surface-card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm font-semibold">导入特斯拉记录仪素材</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-2);">直读 U 盘多路机位目录或原片 MP4 · 本地解析 SEI</div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold" style="background: var(--accent-soft); color: var(--accent);">已载入 6 机位</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-xs font-semibold">
+            <button onclick="loadMockUsbClip()" class="py-2.5 rounded-xl transition active:scale-95" style="background: var(--subtle);">读取 U 盘目录</button>
+            <button onclick="setCamcutLayout('single'); showToast('已解析单路原片 2,158 帧车机 SEI 遥测流')" class="py-2.5 rounded-xl transition active:scale-95" style="background: var(--subtle);">文件选视频</button>
+            <button onclick="showToast('已以原片字节流模式导入，保留完整 SEI 数据')" class="py-2.5 rounded-xl transition active:scale-95" style="background: var(--subtle);">系统相册</button>
+          </div>
+        </div>
+
+        <!-- 仿 CamCut 实时多机位预览画布（支持视频外底部延展画布 + 实时折线图 + 3D 轨迹光毯） -->
+        <div class="rounded-[20px] overflow-hidden border relative" style="border-color: var(--line); background: #0A0D13;">
+          <canvas id="camcut-canvas" width="640" height="486" class="w-full h-auto block"></canvas>
+        </div>
+
+        <!-- 时间轴与 ⚡ 接管点自动标记 -->
+        <div class="surface-card p-4 space-y-3">
+          <div class="flex items-center justify-between text-xs">
+            <button onclick="toggleCamcutPlay()" id="cc-play-btn" class="px-3.5 py-1.5 rounded-full font-semibold" style="background: var(--subtle);">⏸ 暂停</button>
+            <span id="cc-time-label" class="font-semibold tabular" style="color: var(--text-2);">00:19.6 / 00:36.0</span>
+            <span class="px-2.5 py-1 rounded-full font-semibold bg-emerald-500/15 text-emerald-500 tabular">1,080 帧 SEI</span>
+          </div>
+
+          <div class="relative pt-1">
+            <input id="cc-slider" type="range" min="0" max="36" step="0.1" value="19.6" oninput="scrubCamcut(this.value)" class="w-full accent-blue-500 cursor-pointer" />
+          </div>
+
+          <div class="flex items-center gap-2 overflow-x-auto pb-0.5" style="scrollbar-width:none;">
+            <button onclick="jumpCamcutTakeover(20.5)" class="shrink-0 px-3 py-1.5 rounded-full text-[11px] font-semibold bg-orange-500/15 text-orange-500 active:scale-95 transition">
+              ⚡ FSD 接管 00:20.5 · 截取15s
+            </button>
+            <button onclick="jumpCamcutTakeover(18.8)" class="shrink-0 px-3 py-1.5 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-500 active:scale-95 transition">
+              ⚠ 急刹博弈 00:18.8 · 截取15s
+            </button>
+          </div>
+        </div>
+
+        <!-- 多路机位合并布局（7 预设 + 槽位位置与对应视频清单） -->
+        <div class="surface-card p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-semibold">多路机位合并布局</span>
+            <span id="cc-layout-badge" class="text-xs font-medium" style="color: var(--accent);">3 路同屏 · 上主下双三拼</span>
+          </div>
+          <div class="flex gap-1.5 overflow-x-auto pb-0.5 text-xs font-semibold" style="scrollbar-width:none;">
+            <button onclick="setCamcutLayout('single')" id="cclay-single" class="shrink-0 px-3 py-2 rounded-lg transition">单主画面</button>
+            <button onclick="setCamcutLayout('pipTopRight')" id="cclay-pipTopRight" class="shrink-0 px-3 py-2 rounded-lg transition">右上画中画</button>
+            <button onclick="setCamcutLayout('pipTopLeft')" id="cclay-pipTopLeft" class="shrink-0 px-3 py-2 rounded-lg transition">左上画中画</button>
+            <button onclick="setCamcutLayout('tripleBlindSpot')" id="cclay-tripleBlindSpot" class="shrink-0 px-3 py-2 rounded-lg transition">主视+双盲区</button>
+            <button onclick="setCamcutLayout('splitTopBottom')" id="cclay-splitTopBottom" class="shrink-0 px-3 py-2 rounded-lg transition">上下双分屏</button>
+            <button onclick="setCamcutLayout('topMainBottomPair')" id="cclay-topMainBottomPair" class="shrink-0 px-3 py-2 rounded-lg transition">上主下双三拼</button>
+            <button onclick="setCamcutLayout('quadGrid')" id="cclay-quadGrid" class="shrink-0 px-3 py-2 rounded-lg transition">2×2 四宫格</button>
+          </div>
+
+          <div class="pt-1 space-y-1.5">
+            <div class="flex items-center justify-between text-[11px]" style="color: var(--text-2);">
+              <span>合并画面位置 ↔ 对应机位视频</span>
+              <span>点击机位可任意切换</span>
+            </div>
+            <div id="cc-slot-list" class="space-y-1.5"></div>
+          </div>
+        </div>
+
+        <!-- 状态栏 5 档位置（默认最底下视频外）+ 透明度滑块 + 实时折线图 + 3D 轨迹 -->
+        <div class="surface-card p-4 space-y-3.5">
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-semibold">状态栏位置</span>
+            <span id="cc-pos-badge" class="text-xs font-medium" style="color: var(--accent);">视频外独立底栏 · 0% 遮挡画面</span>
+          </div>
+          <div class="flex gap-1.5 overflow-x-auto pb-0.5 text-xs font-semibold" style="scrollbar-width:none;">
+            <button onclick="setCamcutPos('outsideBottom')" id="ccpos-outsideBottom" class="shrink-0 px-3 py-2 rounded-lg transition">最底下(视频外)</button>
+            <button onclick="setCamcutPos('bottomCenter')" id="ccpos-bottomCenter" class="shrink-0 px-3 py-2 rounded-lg transition">画面内底中</button>
+            <button onclick="setCamcutPos('topCenter')" id="ccpos-topCenter" class="shrink-0 px-3 py-2 rounded-lg transition">画面内顶中</button>
+            <button onclick="setCamcutPos('bottomLeft')" id="ccpos-bottomLeft" class="shrink-0 px-3 py-2 rounded-lg transition">左下悬浮</button>
+            <button onclick="setCamcutPos('bottomRight')" id="ccpos-bottomRight" class="shrink-0 px-3 py-2 rounded-lg transition">右下悬浮</button>
+          </div>
+
+          <!-- 状态栏背景不透明度 -->
+          <div class="pt-2 border-t space-y-1.5" style="border-color: var(--line);">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-sm">状态栏背景不透明度</span>
+              <span id="cc-opacity-label" class="font-bold tabular" style="color: var(--accent);">84%</span>
+            </div>
+            <input id="cc-opacity-slider" type="range" min="0" max="100" step="2" value="84" oninput="setCamcutOpacity(this.value)" class="w-full accent-blue-500 cursor-pointer" />
+          </div>
+
+          <!-- CamCut 实时遥测折线图 -->
+          <div class="pt-2 border-t space-y-2.5" style="border-color: var(--line);">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="text-sm font-semibold">CamCut 实时遥测折线图</div>
+                <div class="text-[11px] mt-0.5" style="color: var(--text-2);">FSD 电光蓝 / 接管琥珀橙双色曲线 + 同步游标</div>
+              </div>
+              <button onclick="toggleCamcutChart()" id="cc-chart-btn" class="px-3 py-1.5 rounded-full text-xs font-semibold text-white" style="background: var(--accent);">已开启</button>
+            </div>
+            <div id="cc-chart-metrics" class="grid grid-cols-3 gap-1.5 text-xs font-semibold">
+              <button onclick="setCamcutMetric('speed')" id="ccmet-speed" class="py-1.5 rounded-lg transition">车速 km/h</button>
+              <button onclick="setCamcutMetric('gForce')" id="ccmet-gForce" class="py-1.5 rounded-lg transition">加减速 G值</button>
+              <button onclick="setCamcutMetric('steering')" id="ccmet-steering" class="py-1.5 rounded-lg transition">方向盘转角</button>
+            </div>
+          </div>
+
+          <!-- 3D 预计轨迹光毯 -->
+          <div class="pt-2 border-t flex items-center justify-between" style="border-color: var(--line);">
+            <div>
+              <div class="text-sm font-semibold">3D 车辆行驶预计轨迹光毯</div>
+              <div class="text-[11px] mt-0.5" style="color: var(--text-2);">自动贴合前视主画面 · 人工接管银白 · 刹车泛红</div>
+            </div>
+            <button onclick="toggleCamcutTraj()" id="cc-traj-btn" class="px-3 py-1.5 rounded-full text-xs font-semibold text-white" style="background: var(--accent);">已开启</button>
+          </div>
+        </div>
+
+        <!-- 硬件合成导出按钮 -->
+        <div class="surface-card p-4">
+          <button onclick="runButtonDemo(this, '已多路硬件合成带视频外底栏与遥测折线图的高清 MP4 至相册')" class="action-btn action-btn-primary">
+            <span id="cc-export-label">多路合成并导出高清视频 (3 机位 · 15.0 秒)</span>
+          </button>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- 底部拇指区悬浮轻提示（替代原顶部远距离横幅） -->
+    <div id="toast" class="bottom-toast">
+      <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+      <span id="toast-text" class="truncate">操作已完成</span>
+    </div>
+
+    <!-- 底部毛玻璃极简 Tab 栏 (5 Tabs) -->
+    <nav class="absolute bottom-0 inset-x-0 h-20 px-2 pb-4 pt-2 backdrop-blur-xl border-t grid grid-cols-5 items-center text-[11px] font-medium" style="background: var(--tab-bg); border-color: var(--line);">
+      <button onclick="switchTab('overview')" id="nav-overview" class="flex flex-col items-center gap-1 transition" style="color: var(--accent);">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13l2-5.5A2 2 0 016.88 6h10.24a2 2 0 011.88 1.5L21 13v6a1 1 0 01-1 1h-1a1 1 0 01-1-1v-1H6v1a1 1 0 01-1 1H4a1 1 0 01-1-1v-6z"/></svg>
+        <span>总览</span>
+      </button>
+      <button onclick="switchTab('drives')" id="nav-drives" class="flex flex-col items-center gap-1 transition" style="color: var(--text-2);">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/></svg>
+        <span>行程</span>
+      </button>
+      <button onclick="switchTab('charges')" id="nav-charges" class="flex flex-col items-center gap-1 transition" style="color: var(--text-2);">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+        <span>充电</span>
+      </button>
+      <button onclick="switchTab('camcut')" id="nav-camcut" class="flex flex-col items-center gap-1 transition" style="color: var(--text-2);">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+        <span>影像</span>
+      </button>
+      <button onclick="switchTab('settings')" id="nav-settings" class="flex flex-col items-center gap-1 transition" style="color: var(--text-2);">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+  </div>
+
+  <script>
+    let currentTheme = 'dark';
+    let toastTimer = null;
+
+    function setTheme(mode) {
+      currentTheme = mode;
+      const phone = document.getElementById('phone');
+      phone.classList.toggle('theme-light', mode === 'light');
+      phone.classList.toggle('theme-dark', mode === 'dark');
+
+      document.getElementById('theme-icon').textContent = mode === 'light' ? '☀' : '☾';
+      document.getElementById('theme-label').textContent = mode === 'light' ? '白昼' : '暗夜';
+
+      const segL = document.getElementById('seg-light');
+      const segD = document.getElementById('seg-dark');
+      if (mode === 'light') {
+        segL.style.background = 'var(--card)'; segL.style.color = 'var(--text-1)';
+        segD.style.background = 'transparent'; segD.style.color = 'var(--text-2)';
+        document.getElementById('ext-light').className = 'px-2.5 py-1 rounded-full font-medium bg-white text-black transition';
+        document.getElementById('ext-dark').className = 'px-2.5 py-1 rounded-full font-medium text-white/70 transition';
+      } else {
+        segD.style.background = 'var(--card)'; segD.style.color = 'var(--text-1)';
+        segL.style.background = 'transparent'; segL.style.color = 'var(--text-2)';
+        document.getElementById('ext-dark').className = 'px-2.5 py-1 rounded-full font-medium bg-white text-black transition';
+        document.getElementById('ext-light').className = 'px-2.5 py-1 rounded-full font-medium text-white/70 transition';
+      }
+    }
+
+    function toggleTheme() {
+      setTheme(currentTheme === 'dark' ? 'light' : 'dark');
+    }
+
+    function switchTab(tab) {
+      const titles = {
+        overview: ['Model Y', '在线 · 刚刚同步'],
+        drives: ['行程记录', '自动记录每段 FSD 智驾占比'],
+        charges: ['充电记录', '累计已记录 16 次补能'],
+        camcut: ['行车影像', 'CamCut 极简 SEI 遥测与 3D 预计轨迹导出'],
+        settings: ['Fleet 与设置', '日夜外观与实时遥测向导']
+      };
+      document.getElementById('tab-fsd-analytics').classList.add('hidden');
+      const backBtn = document.getElementById('back-btn');
+      backBtn.classList.add('hidden');
+      backBtn.classList.remove('inline-flex');
+
+      ['overview', 'drives', 'charges', 'camcut', 'settings'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+        document.getElementById('nav-' + t).style.color = (t === tab) ? 'var(--accent)' : 'var(--text-2)';
+      });
+      document.getElementById('page-title').textContent = titles[tab][0];
+      document.getElementById('page-sub').textContent = titles[tab][1];
+      if (tab === 'camcut') startCamcutLoop();
+    }
+
+    const fsdDataset = {
+      daily: {
+        chartTitle: '每日里程与 FSD 趋势',
+        listTitle: '每日汇总列表（点击切换日期）',
+        items: [
+          { title: '2026年12月11日', short: '12/11', sub: '共 2 段行程 · 53 分钟', pct: 89.2, fsd: 24.8, manual: 3.0, total: 27.8, seg: '2 / 2 段' },
+          { title: '2026年12月10日', short: '12/10', sub: '共 3 段行程 · 68 分钟', pct: 85.0, fsd: 35.7, manual: 6.3, total: 42.0, seg: '3 / 3 段' },
+          { title: '2026年12月08日', short: '12/08', sub: '共 2 段行程 · 44 分钟', pct: 81.5, fsd: 22.0, manual: 5.0, total: 27.0, seg: '2 / 2 段' },
+          { title: '2026年12月05日', short: '12/05', sub: '共 2 段行程 · 98 分钟', pct: 88.4, fsd: 78.5, manual: 10.3, total: 88.8, seg: '2 / 2 段' },
+          { title: '2026年12月03日', short: '12/03', sub: '共 3 段行程 · 75 分钟', pct: 84.1, fsd: 58.2, manual: 11.0, total: 69.2, seg: '3 / 3 段' },
+          { title: '2026年12月01日', short: '12/01', sub: '共 2 段行程 · 112 分钟', pct: 86.9, fsd: 93.6, manual: 13.6, total: 107.2, seg: '2 / 2 段' }
+        ]
+      },
+      monthly: {
+        chartTitle: '每月里程与 FSD 趋势',
+        listTitle: '每月汇总列表（点击切换月份）',
+        items: [
+          { title: '2026年12月', short: '26/12', sub: '共 18 段行程 · 9小时12分', pct: 86.4, fsd: 312.8, manual: 49.2, total: 418.5, seg: '14 / 18 段' },
+          { title: '2026年11月', short: '26/11', sub: '共 46 段行程 · 32小时40分', pct: 0, fsd: 0, manual: 0, total: 1482.0, seg: '遥测前' },
+          { title: '2026年10月', short: '26/10', sub: '共 52 段行程 · 38小时15分', pct: 0, fsd: 0, manual: 0, total: 1860.4, seg: '遥测前' },
+          { title: '2026年09月', short: '26/09', sub: '共 41 段行程 · 29小时05分', pct: 0, fsd: 0, manual: 0, total: 1320.8, seg: '遥测前' }
+        ]
+      },
+      yearly: {
+        chartTitle: '年度里程与 FSD 趋势',
+        listTitle: '每年汇总列表（点击切换年份）',
+        items: [
+          { title: '2026年', short: '2026', sub: '共 215 段行程 · 189小时10分', pct: 86.4, fsd: 312.8, manual: 49.2, total: 8640.5, seg: '14 / 215 段' },
+          { title: '2025年', short: '2025', sub: '共 64 段行程 · 57小时08分', pct: 0, fsd: 0, manual: 0, total: 2526.2, seg: '遥测前' }
+        ]
+      },
+      allTime: {
+        chartTitle: '月度里程与智驾演进',
+        listTitle: '单程 FSD 智驾里程榜',
+        items: [
+          { title: '全量累计智驾表现', short: '全量', sub: '2025.09.12 — 2026.12.11 · 共 279 段', pct: 86.4, fsd: 312.8, manual: 49.2, total: 11166.7, seg: '14 段已覆盖' }
+        ]
+      }
+    };
+
+    let currentFsdPeriod = 'daily';
+
+    function openFsdAnalytics() {
+      ['overview', 'drives', 'charges', 'camcut', 'settings'].forEach(t => {
+        document.getElementById('tab-' + t).classList.add('hidden');
+      });
+      document.getElementById('tab-fsd-analytics').classList.remove('hidden');
+      const backBtn = document.getElementById('back-btn');
+      backBtn.classList.remove('hidden');
+      backBtn.classList.add('inline-flex');
+      document.getElementById('page-title').textContent = 'FSD 智驾表现';
+      document.getElementById('page-sub').textContent = '每日 · 每月 · 每年 · 全量数据';
+      setFsdPeriod(currentFsdPeriod);
+    }
+
+    function setFsdPeriod(period) {
+      currentFsdPeriod = period;
+      ['daily', 'monthly', 'yearly', 'allTime'].forEach(p => {
+        const btn = document.getElementById('prd-' + p);
+        if (p === period) {
+          btn.style.background = 'var(--card)';
+          btn.style.color = 'var(--text-1)';
+        } else {
+          btn.style.background = 'transparent';
+          btn.style.color = 'var(--text-2)';
+        }
+      });
+
+      const cfg = fsdDataset[period];
+      document.getElementById('an-bento').classList.toggle('hidden', period !== 'allTime');
+      document.getElementById('an-chart-title').textContent = cfg.chartTitle;
+      document.getElementById('an-list-title').textContent = cfg.listTitle;
+      selectFsdBucket(0);
+      renderFsdChart(period);
+    }
+
+    let currentFsdBucketIdx = 0;
+
+    function selectFsdBucket(idx) {
+      currentFsdBucketIdx = idx;
+      const items = fsdDataset[currentFsdPeriod].items;
+      const b = items[idx] || items[0];
+      document.getElementById('an-title').textContent = b.title;
+      document.getElementById('an-sub').textContent = b.sub;
+      document.getElementById('an-pct').textContent = b.fsd > 0 ? b.pct.toFixed(1) : '--';
+      document.getElementById('an-pct-label').textContent = b.fsd > 0 ? 'FSD 遥测智驾占比' : '开启遥测前历史周期';
+      document.getElementById('an-fsd-km').textContent = `FSD ${b.fsd.toFixed(1)} km`;
+      document.getElementById('an-total-km').textContent = `总里程 ${b.total.toFixed(1)} km`;
+      document.getElementById('an-bar-fsd').style.width = `${b.fsd > 0 ? b.pct : 0}%`;
+      document.getElementById('an-m1').textContent = `${b.fsd.toFixed(1)} km`;
+      document.getElementById('an-m2').textContent = b.fsd > 0 ? `${b.manual.toFixed(1)} km` : '--';
+      document.getElementById('an-m3').textContent = b.seg;
+      renderFsdChart(currentFsdPeriod);
+
+      const listEl = document.getElementById('an-list-items');
+      if (currentFsdPeriod === 'allTime') {
+        const topDrives = [
+          { route: '光谷创意天地 → 汉口火车站', date: '12月01日 · 112 分钟', fsd: '93.6 km', pct: 87.3, total: '107.2 km' },
+          { route: '武汉天河机场 → 创意天地', date: '12月05日 · 86 分钟', fsd: '62.3 km', pct: 84.5, total: '73.8 km' },
+          { route: '常青花园 → 光谷软件园', date: '今天 08:42 · 31 分钟', fsd: '16.4 km', pct: 89.2, total: '18.4 km' }
+        ];
+        listEl.innerHTML = topDrives.map(d => `
+          <div class="surface-card p-4 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-semibold truncate">${d.route}</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold tabular" style="background: var(--accent-soft); color: var(--accent);">FSD ${d.pct}% · ${d.fsd}</span>
+            </div>
+            <div class="flex justify-between text-xs tabular" style="color: var(--text-2);">
+              <span>${d.date}</span>
+              <span>总里程 ${d.total}</span>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        listEl.innerHTML = items.map((item, i) => `
+          <div onclick="selectFsdBucket(${i})" class="surface-card p-4 space-y-2.5 cursor-pointer transition" style="${i === idx ? 'border-color: var(--accent);' : ''}">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="text-sm font-semibold">${item.title}</div>
+                <div class="text-xs tabular mt-0.5" style="color: var(--text-2);">${item.sub}</div>
+              </div>
+              <div class="text-right tabular">
+                ${item.fsd > 0
+                  ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold" style="background: var(--accent-soft); color: var(--accent);">FSD ${item.pct.toFixed(1)}% · ${item.fsd.toFixed(1)} km</span>`
+                  : `<span class="px-2 py-0.5 rounded-full text-[11px]" style="background: var(--subtle); color: var(--text-3);">未含遥测</span>`
+                }
+                <div class="text-xs mt-1" style="color: var(--text-2);">总里程 ${item.total.toFixed(1)} km</div>
+              </div>
+            </div>
+          </div>
+        `).join('');
+      }
+    }
+
+    function renderFsdChart(period) {
+      const rawItems = period === 'allTime' ? fsdDataset.monthly.items : fsdDataset[period].items;
+      const src = rawItems.map((it, origIdx) => ({ ...it, origIdx })).slice().reverse();
+      const maxTotal = Math.max(...src.map(x => x.total), 1);
+      const container = document.getElementById('an-chart-bars');
+      container.innerHTML = src.map(item => {
+        const isSelected = period !== 'allTime' && item.origIdx === currentFsdBucketIdx;
+        const totalH = Math.max(12, Math.round((item.total / maxTotal) * 84));
+        const fsdH = item.fsd > 0 ? Math.max(6, Math.round((item.fsd / item.total) * totalH)) : 0;
+        const otherH = Math.max(0, totalH - fsdH);
+        const labelText = period === 'monthly' || period === 'allTime'
+          ? item.short.split('/')[1].replace(/^0/, '') + '月'
+          : item.short;
+        return `
+          <div onclick="${period !== 'allTime' ? `selectFsdBucket(${item.origIdx})` : ''}" class="shrink-0 flex flex-col items-center gap-1.5 cursor-pointer select-none" style="min-width: 50px; flex: 1;">
+            <span class="text-[10px] font-bold tabular h-3.5" style="color: ${item.fsd > 0 ? 'var(--accent)' : 'var(--text-1)'};">${isSelected ? Math.round(item.total) : ''}</span>
+            <div class="w-[18px] flex flex-col justify-end rounded-[5px] overflow-hidden" style="height: 84px;">
+              ${otherH > 0 ? `<div style="height:${otherH}px; background: var(--subtle);"></div>` : ''}
+              ${fsdH > 0 ? `<div style="height:${fsdH}px; background: var(--accent); opacity:${isSelected || period === 'allTime' ? '1' : '0.82'};"></div>` : ''}
+            </div>
+            <span class="text-[11px] whitespace-nowrap tabular px-1.5 py-0.5 rounded-full ${isSelected ? 'font-bold' : 'font-medium'}" style="color: ${isSelected ? 'var(--accent)' : 'var(--text-2)'}; background: ${isSelected ? 'var(--accent-soft)' : 'transparent'};">${labelText}</span>
+          </div>
+        `;
+      }).join('');
+      const scroller = document.getElementById('an-chart-scroll');
+      if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+    }
+
+    function filterDrives(mode) {
+      const allBtn = document.getElementById('flt-all');
+      const fsdBtn = document.getElementById('flt-fsd');
+      if (mode === 'all') {
+        allBtn.style.background = 'var(--card)'; allBtn.style.color = 'var(--text-1)';
+        fsdBtn.style.background = 'transparent'; fsdBtn.style.color = 'var(--text-2)';
+      } else {
+        fsdBtn.style.background = 'var(--card)'; fsdBtn.style.color = 'var(--text-1)';
+        allBtn.style.background = 'transparent'; allBtn.style.color = 'var(--text-2)';
+      }
+      document.querySelectorAll('.drive-item').forEach(el => {
+        el.style.display = (mode === 'all' || el.dataset.fsd === 'true') ? '' : 'none';
+      });
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      document.getElementById('toast-text').textContent = msg;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
+    }
+
+    function runButtonDemo(btn, doneToast) {
+      if (btn.dataset.busy === '1') return;
+      btn.dataset.busy = '1';
+      const origHTML = btn.innerHTML;
+      btn.innerHTML = '<span class="spinner"></span><span>处理中...</span>';
+      btn.style.opacity = '0.88';
+
+      setTimeout(() => {
+        btn.style.opacity = '1';
+        btn.classList.add('action-btn-success');
+        btn.innerHTML = '<span>✓ 已完成</span>';
+        showToast(doneToast);
+
+        setTimeout(() => {
+          btn.classList.remove('action-btn-success');
+          btn.innerHTML = origHTML;
+          btn.dataset.busy = '0';
+        }, 1800);
+      }, 750);
+    }
+
+    // === CamCut Interactive Live Canvas Engine v1.4 (7 Multi-Cam Presets + Outside Footer + Opacity + Time-Series Chart) ===
+    let ccTime = 18.0;
+    let ccPlaying = true;
+    let ccPos = 'outsideBottom';
+    let ccBarOpacity = 0.84;
+    let ccShowTraj = true;
+    let ccShowChart = true;
+    let ccChartMetric = 'speed';
+    let ccLayout = 'topMainBottomPair';
+    let ccRaf = null;
+
+    const CC_CAMERAS = [
+      { id: 'front', title: '前视主摄', file: '2026-12-11_18-12-03-front.mp4', hue: '#172338', dir: 1 },
+      { id: 'back', title: '后视广角', file: '2026-12-11_18-12-03-back.mp4', hue: '#1B1F33', dir: -1 },
+      { id: 'left_repeater', title: '左翼子板盲区', file: '2026-12-11_18-12-03-left_repeater.mp4', hue: '#15252E', dir: -0.6 },
+      { id: 'right_repeater', title: '右翼子板盲区', file: '2026-12-11_18-12-03-right_repeater.mp4', hue: '#16242D', dir: 0.6 },
+      { id: 'left_pillar', title: '左侧 B 柱', file: '2026-12-11_18-12-03-left_pillar.mp4', hue: '#1E2230', dir: -0.4 },
+      { id: 'right_pillar', title: '右侧 B 柱', file: '2026-12-11_18-12-03-right_pillar.mp4', hue: '#1E2230', dir: 0.4 }
+    ];
+
+    const CC_LAYOUTS = {
+      single: {
+        title: '单主画面',
+        videoH: 416,
+        defaults: ['front'],
+        slots: [
+          { posLabel: '全屏主画面', x: 0, y: 0, w: 1, h: 1, pip: false }
+        ]
+      },
+      pipTopRight: {
+        title: '右上画中画',
+        videoH: 416,
+        defaults: ['front', 'left_repeater'],
+        slots: [
+          { posLabel: '主画面 (全屏底图)', x: 0, y: 0, w: 1, h: 1, pip: false },
+          { posLabel: '右上角悬浮小窗', x: 0.67, y: 0.045, w: 0.30, h: 0.30, pip: true }
+        ]
+      },
+      pipTopLeft: {
+        title: '左上画中画',
+        videoH: 416,
+        defaults: ['front', 'right_repeater'],
+        slots: [
+          { posLabel: '主画面 (全屏底图)', x: 0, y: 0, w: 1, h: 1, pip: false },
+          { posLabel: '左上角悬浮小窗', x: 0.03, y: 0.045, w: 0.30, h: 0.30, pip: true }
+        ]
+      },
+      tripleBlindSpot: {
+        title: '主视+双盲区',
+        videoH: 416,
+        defaults: ['front', 'left_repeater', 'right_repeater'],
+        slots: [
+          { posLabel: '主画面 (全屏底图)', x: 0, y: 0, w: 1, h: 1, pip: false },
+          { posLabel: '左下盲区画中画', x: 0.025, y: 0.65, w: 0.28, h: 0.28, pip: true },
+          { posLabel: '右下盲区画中画', x: 0.695, y: 0.65, w: 0.28, h: 0.28, pip: true }
+        ]
+      },
+      splitTopBottom: {
+        title: '上下双分屏',
+        videoH: 520,
+        defaults: ['front', 'back'],
+        slots: [
+          { posLabel: '上半屏 (1/2)', x: 0, y: 0, w: 1, h: 0.5, pip: false },
+          { posLabel: '下半屏 (1/2)', x: 0, y: 0.5, w: 1, h: 0.5, pip: false }
+        ]
+      },
+      topMainBottomPair: {
+        title: '上主下双三拼',
+        videoH: 540,
+        defaults: ['front', 'left_repeater', 'right_repeater'],
+        slots: [
+          { posLabel: '顶部主视野 (2/3 高)', x: 0, y: 0, w: 1, h: 0.64, pip: false },
+          { posLabel: '左下盲区分屏', x: 0, y: 0.64, w: 0.5, h: 0.36, pip: false },
+          { posLabel: '右下盲区分屏', x: 0.5, y: 0.64, w: 0.5, h: 0.36, pip: false }
+        ]
+      },
+      quadGrid: {
+        title: '2×2 四宫格',
+        videoH: 416,
+        defaults: ['front', 'back', 'left_repeater', 'right_repeater'],
+        slots: [
+          { posLabel: '左上角 (1/4)', x: 0, y: 0, w: 0.5, h: 0.5, pip: false },
+          { posLabel: '右上角 (1/4)', x: 0.5, y: 0, w: 0.5, h: 0.5, pip: false },
+          { posLabel: '左下角 (1/4)', x: 0, y: 0.5, w: 0.5, h: 0.5, pip: false },
+          { posLabel: '右下角 (1/4)', x: 0.5, y: 0.5, w: 0.5, h: 0.5, pip: false }
+        ]
+      }
+    };
+
+    let ccSlotAssignments = ['front', 'left_repeater', 'right_repeater'];
+
+    function sampleCamcutFrame(t) {
+      const isFSD = (t < 20.5) || (t >= 29.0);
+      const blinkerL = (t >= 7.0 && t <= 12.5) && (Math.floor(t * 2.5) % 2 === 0);
+      const blinkerR = (t >= 21.0 && t <= 25.0) && (Math.floor(t * 2.5) % 2 === 0);
+      const brake = (t >= 18.8 && t <= 21.4);
+      let steer = 3.2 * Math.sin(t * 0.7);
+      if (t >= 8.0 && t < 11.5) steer = -26 * Math.sin(((t - 8.0) / 3.5) * Math.PI);
+      else if (t >= 20.5 && t < 24.5) steer = 36 * Math.sin(((t - 20.5) / 4.0) * Math.PI);
+      let speed = 68 + 4 * Math.sin(t * 0.4);
+      if (t >= 18.5 && t < 21.5) speed = Math.max(36, 68 - (t - 18.5) * 10.5);
+      else if (t >= 21.5) speed = Math.min(66, 36.5 + (t - 21.5) * 3.8);
+      let gForce = 0.04 * Math.cos(t * 0.4);
+      if (t >= 18.5 && t < 21.5) gForce = -0.38 * Math.sin(((t - 18.5) / 3.0) * Math.PI);
+      else if (t >= 21.5 && t < 29.0) gForce = 0.19;
+      const pedal = brake ? 0 : (0.22 + 0.16 * Math.max(0, Math.sin(t * 0.6)));
+      return { isFSD, blinkerL, blinkerR, brake, steer, speed: Math.round(speed), rawSpeed: speed, gForce, pedal };
+    }
+
+    const CC_SERIES = Array.from({ length: 73 }, (_, i) => {
+      const t = i * 0.5;
+      const s = sampleCamcutFrame(t);
+      return { t, isFSD: s.isFSD, speed: s.rawSpeed, gForce: s.gForce, steering: s.steer };
+    });
+
+    function loadMockUsbClip() {
+      setCamcutLayout('topMainBottomPair');
+      showToast('已挂载 TeslaCam U盘事件 · 自动匹配 6 路机位并启用三拼布局');
+    }
+
+    function setCamcutLayout(layoutKey) {
+      ccLayout = layoutKey;
+      const spec = CC_LAYOUTS[layoutKey];
+      ccSlotAssignments = spec.defaults.slice();
+      Object.keys(CC_LAYOUTS).forEach(k => {
+        const b = document.getElementById('cclay-' + k);
+        if (!b) return;
+        b.style.background = (k === layoutKey) ? 'var(--accent)' : 'var(--subtle)';
+        b.style.color = (k === layoutKey) ? '#fff' : 'var(--text-1)';
+      });
+      document.getElementById('cc-layout-badge').textContent =
+        `${spec.slots.length} 路同屏 · ${spec.title}`;
+      const expLabel = document.getElementById('cc-export-label');
+      if (expLabel) {
+        expLabel.textContent = spec.slots.length > 1
+          ? `多路合成并导出高清视频 (${spec.slots.length} 机位 · 15.0 秒)`
+          : '合成并导出高清视频 (单机位 · 15.0 秒)';
+      }
+      renderCamcutSlotList();
+      drawCamcutFrame();
+    }
+
+    function cycleSlotCamera(slotIdx) {
+      const curr = ccSlotAssignments[slotIdx] || 'front';
+      const idx = CC_CAMERAS.findIndex(c => c.id === curr);
+      const next = CC_CAMERAS[(idx + 1) % CC_CAMERAS.length];
+      ccSlotAssignments[slotIdx] = next.id;
+      renderCamcutSlotList();
+      drawCamcutFrame();
+      showToast(`槽位 #${slotIdx + 1} 已切换为「${next.title}」`);
+    }
+
+    function renderCamcutSlotList() {
+      const box = document.getElementById('cc-slot-list');
+      if (!box) return;
+      const spec = CC_LAYOUTS[ccLayout];
+      box.innerHTML = spec.slots.map((slot, idx) => {
+        const camId = ccSlotAssignments[idx] || 'front';
+        const cam = CC_CAMERAS.find(c => c.id === camId) || CC_CAMERAS[0];
+        return `
+          <div onclick="cycleSlotCamera(${idx})" class="flex items-center justify-between px-3 py-2 rounded-xl cursor-pointer transition active:scale-[0.99]" style="background: var(--subtle);">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center text-white shrink-0" style="background: var(--accent);">${idx + 1}</span>
+              <div class="min-w-0">
+                <div class="text-xs font-semibold truncate">${slot.posLabel}</div>
+                <div class="text-[10px] truncate tabular" style="color: var(--text-2);">${cam.file}</div>
+              </div>
+            </div>
+            <span class="shrink-0 ml-2 px-2.5 py-1 rounded-lg text-[11px] font-semibold" style="background: var(--card); color: var(--accent);">${cam.title} ⇄</span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function setCamcutPos(pos) {
+      ccPos = pos;
+      const names = {
+        outsideBottom: '视频外独立底栏 · 0% 遮挡画面',
+        bottomCenter: '画面内底中胶囊',
+        topCenter: '画面内顶中胶囊',
+        bottomLeft: '左下角悬浮胶囊',
+        bottomRight: '右下角悬浮胶囊'
+      };
+      document.getElementById('cc-pos-badge').textContent = names[pos];
+      ['outsideBottom', 'bottomCenter', 'topCenter', 'bottomLeft', 'bottomRight'].forEach(p => {
+        const b = document.getElementById('ccpos-' + p);
+        if (!b) return;
+        b.style.background = (p === pos) ? 'var(--accent)' : 'var(--subtle)';
+        b.style.color = (p === pos) ? '#fff' : 'var(--text-1)';
+      });
+      drawCamcutFrame();
+    }
+
+    function setCamcutOpacity(val) {
+      ccBarOpacity = Math.max(0, Math.min(1, parseInt(val, 10) / 100));
+      document.getElementById('cc-opacity-label').textContent = `${Math.round(ccBarOpacity * 100)}%`;
+      drawCamcutFrame();
+    }
+
+    function toggleCamcutChart() {
+      ccShowChart = !ccShowChart;
+      const b = document.getElementById('cc-chart-btn');
+      b.textContent = ccShowChart ? '已开启' : '已关闭';
+      b.style.background = ccShowChart ? 'var(--accent)' : 'var(--subtle)';
+      b.style.color = ccShowChart ? '#fff' : 'var(--text-2)';
+      document.getElementById('cc-chart-metrics').style.opacity = ccShowChart ? '1' : '0.45';
+      drawCamcutFrame();
+    }
+
+    function setCamcutMetric(m) {
+      ccChartMetric = m;
+      ['speed', 'gForce', 'steering'].forEach(k => {
+        const b = document.getElementById('ccmet-' + k);
+        if (!b) return;
+        b.style.background = (k === m) ? 'var(--accent)' : 'var(--subtle)';
+        b.style.color = (k === m) ? '#fff' : 'var(--text-1)';
+      });
+      drawCamcutFrame();
+    }
+
+    function toggleCamcutTraj() {
+      ccShowTraj = !ccShowTraj;
+      const b = document.getElementById('cc-traj-btn');
+      b.textContent = ccShowTraj ? '已开启' : '已关闭';
+      b.style.background = ccShowTraj ? 'var(--accent)' : 'var(--subtle)';
+      b.style.color = ccShowTraj ? '#fff' : 'var(--text-2)';
+      drawCamcutFrame();
+    }
+
+    function toggleCamcutPlay() {
+      ccPlaying = !ccPlaying;
+      document.getElementById('cc-play-btn').textContent = ccPlaying ? '⏸ 暂停' : '▶ 播放';
+    }
+
+    function scrubCamcut(v) {
+      ccTime = parseFloat(v);
+      drawCamcutFrame();
+    }
+
+    function jumpCamcutTakeover(sec) {
+      ccTime = Math.max(0, sec - 1.2);
+      document.getElementById('cc-slider').value = ccTime;
+      showToast('已定位关键点并自动截取前后 15 秒片段');
+      drawCamcutFrame();
+    }
+
+    function drawCameraTile(ctx, rx, ry, rw, rh, cam, f, isPip) {
+      ctx.save();
+      ctx.beginPath();
+      if (isPip) {
+        ctx.roundRect(rx, ry, rw, rh, 14);
+      } else {
+        ctx.rect(rx, ry, rw, rh);
+      }
+      ctx.clip();
+
+      const sky = ctx.createLinearGradient(0, ry, 0, ry + rh);
+      sky.addColorStop(0, '#0B111D');
+      sky.addColorStop(0.52, cam.hue);
+      sky.addColorStop(0.54, '#12161F');
+      sky.addColorStop(1, '#1A202C');
+      ctx.fillStyle = sky;
+      ctx.fillRect(rx, ry, rw, rh);
+
+      // Perspective lane lines tailored to camera direction
+      const hY = ry + rh * 0.53;
+      const sway = f.steer * 0.45 * cam.dir;
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.setLineDash([12, 12]);
+      ctx.lineWidth = isPip ? 1.5 : 2;
+      ctx.beginPath();
+      ctx.moveTo(rx + rw * 0.43 - sway, hY); ctx.lineTo(rx + rw * 0.06, ry + rh);
+      ctx.moveTo(rx + rw * 0.57 - sway, hY); ctx.lineTo(rx + rw * 0.94, ry + rh);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 3D Projected Trajectory Carpet only on non-PiP front camera slot
+      if (ccShowTraj && !isPip && cam.id === 'front') {
+        const wheelRad = (f.steer / 11.2) * Math.PI / 180;
+        const kappa = Math.tan(wheelRad) / 2.89;
+        const lookahead = Math.min(38, Math.max(11, 10 + (f.speed / 3.6) * 1.25));
+        const steps = 16;
+        const leftPts = [], rightPts = [];
+        for (let i = 0; i < steps; i++) {
+          const z = 1.85 + (lookahead - 1.85) * (i / (steps - 1));
+          const cx = 0.5 * kappa * z * z;
+          const y = ry + Math.min(0.96, Math.max(0.54, 0.535 + 0.55 * (1.38 / z))) * rh;
+          const lx = rx + (0.5 + 0.44 * ((cx - 0.84) / z)) * rw;
+          const rxPt = rx + (0.5 + 0.44 * ((cx + 0.84) / z)) * rw;
+          leftPts.push([lx, y]);
+          rightPts.push([rxPt, y]);
+        }
+        ctx.beginPath();
+        ctx.moveTo(leftPts[0][0], leftPts[0][1]);
+        for (let i = 1; i < steps; i++) ctx.lineTo(leftPts[i][0], leftPts[i][1]);
+        for (let i = steps - 1; i >= 0; i--) ctx.lineTo(rightPts[i][0], rightPts[i][1]);
+        ctx.closePath();
+
+        const g = ctx.createLinearGradient(0, leftPts[0][1], 0, leftPts[steps - 1][1]);
+        if (f.isFSD) {
+          g.addColorStop(0, 'rgba(59,130,246,0.46)');
+          g.addColorStop(0.55, 'rgba(96,165,250,0.22)');
+          g.addColorStop(1, 'rgba(147,197,253,0)');
+        } else {
+          g.addColorStop(0, 'rgba(226,232,240,0.32)');
+          g.addColorStop(0.55, 'rgba(226,232,240,0.12)');
+          g.addColorStop(1, 'rgba(226,232,240,0)');
+        }
+        ctx.fillStyle = g;
+        ctx.fill();
+
+        if (f.brake) {
+          const bg = ctx.createLinearGradient(0, leftPts[0][1], 0, leftPts[6][1]);
+          bg.addColorStop(0, 'rgba(239,68,68,0.46)');
+          bg.addColorStop(1, 'rgba(239,68,68,0)');
+          ctx.fillStyle = bg;
+          ctx.fill();
+        }
+
+        ctx.strokeStyle = f.isFSD ? 'rgba(96,165,250,0.82)' : 'rgba(241,245,249,0.5)';
+        ctx.lineWidth = 2.2;
+        for (const edge of [leftPts, rightPts]) {
+          ctx.beginPath();
+          ctx.moveTo(edge[0][0], edge[0][1]);
+          for (let i = 1; i < Math.floor(steps * 0.85); i++) ctx.lineTo(edge[i][0], edge[i][1]);
+          ctx.stroke();
+        }
+      }
+
+      // Multi-cam angle badge when >1 slot
+      if (CC_LAYOUTS[ccLayout].slots.length > 1) {
+        const label = cam.title;
+        ctx.font = '600 12px -apple-system, sans-serif';
+        const tw = ctx.measureText(label).width + 16;
+        ctx.fillStyle = 'rgba(10,13,19,0.64)';
+        ctx.beginPath();
+        ctx.roundRect(rx + 10, ry + 10, tw, 22, 7);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, rx + 18, ry + 21);
+      }
+
+      ctx.restore();
+
+      // Border for PiP or grid seams
+      ctx.save();
+      if (isPip) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, rw, rh, 14);
+        ctx.stroke();
+      } else if (CC_LAYOUTS[ccLayout].slots.length > 1) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+      ctx.restore();
+    }
+
+    function drawCamcutTelemetryChart(ctx, W, videoH, f) {
+      if (!ccShowChart) return;
+      const cw = 214, ch = 88, m = 14;
+      let cx = W - cw - m;
+      let cy = m;
+      if (ccLayout === 'pipTopRight') cx = m;
+      if (ccPos === 'topCenter') cy = 78;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(10,14,22,0.72)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cw, ch, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      let title = '车速曲线', valStr = `${f.speed} km/h`, minV = 0, maxV = 90, hasZero = false;
+      if (ccChartMetric === 'gForce') {
+        title = '纵向 G 值';
+        valStr = `${f.gForce >= 0 ? '+' : ''}${f.gForce.toFixed(2)} G`;
+        minV = -0.5; maxV = 0.5; hasZero = true;
+      } else if (ccChartMetric === 'steering') {
+        title = '方向盘转角';
+        valStr = `${f.steer >= 0 ? '+' : ''}${Math.round(f.steer)}°`;
+        minV = -45; maxV = 45; hasZero = true;
+      }
+
+      ctx.font = '600 11px -apple-system, sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.fillText(title, cx + 10, cy + 8);
+
+      ctx.textAlign = 'right';
+      ctx.font = '700 12px -apple-system, sans-serif';
+      ctx.fillStyle = f.isFSD ? '#60A5FA' : '#FBBF24';
+      ctx.fillText(valStr, cx + cw - 10, cy + 7);
+
+      const px = cx + 10, py = cy + 27, pw = cw - 20, ph = ch - 36;
+      const mapY = (v) => py + ph - ((v - minV) / (maxV - minV)) * ph;
+
+      if (hasZero) {
+        const zy = mapY(0);
+        ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(px, zy); ctx.lineTo(px + pw, zy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const getVal = (pt) => ccChartMetric === 'speed' ? pt.speed : (ccChartMetric === 'gForce' ? pt.gForce : pt.steering);
+
+      ctx.lineWidth = 2;
+      for (let i = 1; i < CC_SERIES.length; i++) {
+        const p0 = CC_SERIES[i - 1], p1 = CC_SERIES[i];
+        const x0 = px + (p0.t / 36) * pw, y0 = mapY(getVal(p0));
+        const x1 = px + (p1.t / 36) * pw, y1 = mapY(getVal(p1));
+        ctx.strokeStyle = p1.isFSD ? '#3B82F6' : '#F59E0B';
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+      }
+
+      // Synced playhead cursor line + glowing dot
+      const curX = px + (ccTime / 36) * pw;
+      const curVal = ccChartMetric === 'speed' ? f.rawSpeed : (ccChartMetric === 'gForce' ? f.gForce : f.steer);
+      const curY = mapY(curVal);
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(curX, py); ctx.lineTo(curX, py + ph);
+      ctx.stroke();
+
+      ctx.fillStyle = f.isFSD ? '#60A5FA' : '#FBBF24';
+      ctx.shadowColor = f.isFSD ? '#3B82F6' : '#F59E0B';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(curX, curY, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawCamcutFrame() {
+      const c = document.getElementById('camcut-canvas');
+      if (!c) return;
+      const spec = CC_LAYOUTS[ccLayout];
+      const W = 640;
+      const videoH = spec.videoH;
+      const isOutside = (ccPos === 'outsideBottom');
+      const footerH = isOutside ? 68 : 0;
+      const totalH = videoH + footerH;
+      if (c.width !== W || c.height !== totalH) {
+        c.width = W;
+        c.height = totalH;
+      }
+
+      const ctx = c.getContext('2d');
+      const f = sampleCamcutFrame(ccTime);
+      ctx.clearRect(0, 0, W, totalH);
+
+      // 1. Render Multi-Camera Slots (non-PiP base tiles first, then PiP overlays)
+      const ordered = spec.slots.map((s, idx) => ({ s, idx })).sort((a, b) => Number(a.s.pip) - Number(b.s.pip));
+      for (const { s, idx } of ordered) {
+        const camId = ccSlotAssignments[idx] || 'front';
+        const cam = CC_CAMERAS.find(x => x.id === camId) || CC_CAMERAS[0];
+        drawCameraTile(ctx, s.x * W, s.y * videoH, s.w * W, s.h * videoH, cam, f, s.pip);
+      }
+
+      // 2. Render CamCut Real-Time Telemetry Line Chart Overlay
+      drawCamcutTelemetryChart(ctx, W, videoH, f);
+
+      // 3. Render CamCut Status Bar (Outside-Bottom Extended Footer OR Inside-Video Capsule with Configurable Opacity)
+      const isCorner = (ccPos === 'bottomLeft' || ccPos === 'bottomRight');
+      const bh = isOutside ? footerH : 56;
+      const bw = isOutside ? W : (isCorner ? 380 : 440);
+      const bm = 16;
+      let bx = (W - bw) / 2, by = videoH - bh - bm;
+      if (isOutside) { bx = 0; by = videoH; }
+      else if (ccPos === 'topCenter') { by = bm; }
+      else if (ccPos === 'bottomLeft') { bx = bm; }
+      else if (ccPos === 'bottomRight') { bx = W - bw - bm; }
+
+      ctx.save();
+      if (isOutside) {
+        // Solid dark outer canvas base + user-controlled bar opacity overlay
+        ctx.fillStyle = '#07090E';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = `rgba(17,22,33,${ccBarOpacity.toFixed(2)})`;
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = `rgba(255,255,255,${(0.08 + 0.16 * ccBarOpacity).toFixed(2)})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, by + 0.75); ctx.lineTo(W, by + 0.75);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = `rgba(13,15,20,${ccBarOpacity.toFixed(2)})`;
+        ctx.strokeStyle = `rgba(255,255,255,${(0.22 * ccBarOpacity).toFixed(2)})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, bh / 2);
+        ctx.fill();
+        if (ccBarOpacity > 0.04) ctx.stroke();
+      }
+
+      if (ccBarOpacity < 0.35) {
+        ctx.shadowColor = 'rgba(0,0,0,0.85)';
+        ctx.shadowBlur = 6;
+      }
+
+      const midY = by + bh / 2;
+      const cw = isCorner ? 344 : 412;
+      const cx = bx + bw / 2 - cw / 2;
+
+      // Gear 'D'
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      ctx.beginPath(); ctx.roundRect(cx, midY - 14, 28, 28, 8); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 16px -apple-system, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('D', cx + 14, midY + 1);
+
+      // Left blinker
+      ctx.fillStyle = f.blinkerL ? '#10B981' : 'rgba(255,255,255,0.22)';
+      ctx.fillText('◀', cx + 48, midY);
+
+      // Speed
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 26px -apple-system, sans-serif';
+      ctx.fillText(String(f.speed), cx + 66, midY + 1);
+      ctx.fillStyle = 'rgba(255,255,255,0.68)';
+      ctx.font = '600 13px -apple-system, sans-serif';
+      ctx.fillText('km/h', cx + 102, midY + 3);
+
+      // Pedal bar
+      const pbx = cx + 150, pbw = isCorner ? 44 : 64, pbh = 8;
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.beginPath(); ctx.roundRect(pbx, midY - 4, pbw, pbh, 4); ctx.fill();
+      if (f.brake) {
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath(); ctx.roundRect(pbx, midY - 4, pbw, pbh, 4); ctx.fill();
+      } else if (f.pedal > 0.01) {
+        ctx.fillStyle = '#10B981';
+        ctx.beginPath(); ctx.roundRect(pbx, midY - 4, Math.max(8, pbw * f.pedal), pbh, 4); ctx.fill();
+      }
+
+      // Rotating steering wheel
+      const wx = cx + cw - 104;
+      ctx.save();
+      ctx.translate(wx, midY);
+      ctx.rotate((f.steer * Math.PI) / 180);
+      ctx.strokeStyle = f.isFSD ? '#4F8CFF' : 'rgba(255,255,255,0.88)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(10, 0); ctx.moveTo(0, 0); ctx.lineTo(0, 10); ctx.stroke();
+      ctx.restore();
+
+      // FSD / Manual pill
+      const pillX = cx + cw - 82, pillW = 54, pillH = 28;
+      ctx.fillStyle = f.isFSD ? '#2563EB' : 'rgba(255,255,255,0.16)';
+      ctx.beginPath(); ctx.roundRect(pillX, midY - 14, pillW, pillH, 14); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 14px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(f.isFSD ? 'FSD' : '手动', pillX + pillW / 2, midY + 1);
+
+      // Right blinker
+      ctx.fillStyle = f.blinkerR ? '#10B981' : 'rgba(255,255,255,0.22)';
+      ctx.fillText('▶', cx + cw - 10, midY);
+      ctx.restore();
+
+      document.getElementById('cc-time-label').textContent =
+        `00:${ccTime.toFixed(1).padStart(4, '0')} / 00:36.0`;
+    }
+
+    function startCamcutLoop() {
+      if (ccRaf) return;
+      setCamcutLayout(ccLayout);
+      setCamcutPos(ccPos);
+      setCamcutMetric(ccChartMetric);
+      let last = performance.now();
+      function tick(now) {
+        const dt = (now - last) / 1000;
+        last = now;
+        if (ccPlaying && !document.getElementById('tab-camcut').classList.contains('hidden')) {
+          ccTime += dt;
+          if (ccTime >= 36) ccTime = 0;
+          document.getElementById('cc-slider').value = ccTime;
+          drawCamcutFrame();
+        }
+        ccRaf = requestAnimationFrame(tick);
+      }
+      ccRaf = requestAnimationFrame(tick);
+    }
+
+    setTheme('dark');
+  </script>
+</body>
+</html>

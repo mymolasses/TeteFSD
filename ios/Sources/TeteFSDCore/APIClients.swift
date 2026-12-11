@@ -1,0 +1,269 @@
+import Foundation
+
+public enum TeteFSDAPIError: Error, LocalizedError {
+    case invalidURL
+    case unauthorized
+    case httpError(Int, String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "服务器地址格式无效，请检查 URL 设置"
+        case .unauthorized: return "Token 校验失败（401），请检查 Grafana API Token"
+        case .httpError(let code, let detail): return "请求失败（HTTP \(code)）：\(detail)"
+        }
+    }
+}
+
+public actor GrafanaClient {
+    public init() {}
+
+    public func testConnection(config: AppConfiguration) async throws -> String {
+        let base = config.grafanaURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(base)/api/health") else { throw TeteFSDAPIError.invalidURL }
+        let (data, resp) = try await URLSession.shared.data(from: url)
+        try Self.validateHTTP(resp, data: data)
+        let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let ver = (obj["version"] as? String) ?? "OK"
+
+        guard let orgURL = URL(string: "\(base)/api/org") else { throw TeteFSDAPIError.invalidURL }
+        var orgReq = URLRequest(url: orgURL)
+        orgReq.setValue("Bearer \(config.grafanaToken)", forHTTPHeaderField: "Authorization")
+        let (orgData, orgResp) = try await URLSession.shared.data(for: orgReq)
+        try Self.validateHTTP(orgResp, data: orgData)
+        return "Grafana \(ver) 已连接"
+    }
+
+    public func fetchOverview(config: AppConfiguration) async throws -> VehicleOverview? {
+        let cid = config.carID
+        let queries: [[String: Any]] = [
+            makeQuery(refId: "car", uid: config.datasourceUID, sql: "SELECT id, name, model, marketing_name, vin, efficiency FROM cars WHERE id = \(cid) LIMIT 1;"),
+            makeQuery(refId: "state", uid: config.datasourceUID, sql: "SELECT state, start_date FROM states WHERE car_id = \(cid) ORDER BY start_date DESC LIMIT 1;"),
+            makeQuery(refId: "pos", uid: config.datasourceUID, sql: "SELECT date, latitude, longitude, battery_level, ideal_battery_range_km, rated_battery_range_km, odometer, inside_temp, outside_temp FROM positions WHERE car_id = \(cid) ORDER BY date DESC LIMIT 1;"),
+            makeQuery(refId: "tpms", uid: config.datasourceUID, sql: """
+                SELECT
+                  (SELECT tpms_pressure_fl FROM positions WHERE car_id = \(cid) AND tpms_pressure_fl > 0 ORDER BY date DESC LIMIT 1) AS fl,
+                  (SELECT tpms_pressure_fr FROM positions WHERE car_id = \(cid) AND tpms_pressure_fr > 0 ORDER BY date DESC LIMIT 1) AS fr,
+                  (SELECT tpms_pressure_rl FROM positions WHERE car_id = \(cid) AND tpms_pressure_rl > 0 ORDER BY date DESC LIMIT 1) AS rl,
+                  (SELECT tpms_pressure_rr FROM positions WHERE car_id = \(cid) AND tpms_pressure_rr > 0 ORDER BY date DESC LIMIT 1) AS rr;
+                """)
+        ]
+        let data = try await executeQueries(config: config, queries: queries)
+        return try GrafanaDecoder.decodeOverview(from: data)
+    }
+
+    public func fetchDrives(config: AppConfiguration, limit: Int = 60) async throws -> [DriveRecord] {
+        let cid = config.carID
+        let sqlWithFSD = """
+            SELECT d.id, d.start_date, d.end_date,
+                   COALESCE(sg.name, sa.name, sa.road, '起点') AS start_addr,
+                   COALESCE(eg.name, ea.name, ea.road, '终点') AS end_addr,
+                   d.distance, d.duration_min,
+                   sp.battery_level AS start_soc, ep.battery_level AS end_soc,
+                   d.speed_max,
+                   f.fsd_km, f.fsd_percentage, f.fsd_version
+            FROM drives d
+            LEFT JOIN addresses sa ON sa.id = d.start_address_id
+            LEFT JOIN addresses ea ON ea.id = d.end_address_id
+            LEFT JOIN geofences sg ON sg.id = d.start_geofence_id
+            LEFT JOIN geofences eg ON eg.id = d.end_geofence_id
+            LEFT JOIN positions sp ON sp.id = d.start_position_id
+            LEFT JOIN positions ep ON ep.id = d.end_position_id
+            LEFT JOIN drive_fsd_stats f ON f.drive_id = d.id
+            WHERE d.car_id = \(cid) AND d.end_date IS NOT NULL
+            ORDER BY d.start_date DESC
+            LIMIT \(limit);
+            """
+        do {
+            let data = try await executeQueries(
+                config: config,
+                queries: [makeQuery(refId: "drives", uid: config.datasourceUID, sql: sqlWithFSD)]
+            )
+            return try GrafanaDecoder.decodeDrives(from: data, refId: "drives")
+        } catch {
+            // Graceful fallback if drive_fsd_stats table has not been initialized yet
+            let fallbackSQL = """
+                SELECT d.id, d.start_date, d.end_date,
+                       COALESCE(sg.name, sa.name, sa.road, '起点') AS start_addr,
+                       COALESCE(eg.name, ea.name, ea.road, '终点') AS end_addr,
+                       d.distance, d.duration_min,
+                       sp.battery_level AS start_soc, ep.battery_level AS end_soc,
+                       d.speed_max
+                FROM drives d
+                LEFT JOIN addresses sa ON sa.id = d.start_address_id
+                LEFT JOIN addresses ea ON ea.id = d.end_address_id
+                LEFT JOIN geofences sg ON sg.id = d.start_geofence_id
+                LEFT JOIN geofences eg ON eg.id = d.end_geofence_id
+                LEFT JOIN positions sp ON sp.id = d.start_position_id
+                LEFT JOIN positions ep ON ep.id = d.end_position_id
+                WHERE d.car_id = \(cid) AND d.end_date IS NOT NULL
+                ORDER BY d.start_date DESC
+                LIMIT \(limit);
+                """
+            let data = try await executeQueries(
+                config: config,
+                queries: [makeQuery(refId: "drives", uid: config.datasourceUID, sql: fallbackSQL)]
+            )
+            return try GrafanaDecoder.decodeDrives(from: data, refId: "drives")
+        }
+    }
+
+    public func fetchDriveTrack(config: AppConfiguration, driveID: Int) async throws -> [DriveTrackPoint] {
+        let sql = """
+            SELECT id, date, latitude, longitude, COALESCE(speed, 0) AS speed,
+                   COALESCE(power, 0) AS power, COALESCE(battery_level, 0) AS battery_level
+            FROM positions
+            WHERE drive_id = \(driveID)
+            ORDER BY date ASC;
+            """
+        let data = try await executeQueries(
+            config: config,
+            queries: [makeQuery(refId: "track", uid: config.datasourceUID, sql: sql)]
+        )
+        return try GrafanaDecoder.decodeTrackPoints(from: data, refId: "track")
+    }
+
+    public func fetchCharges(config: AppConfiguration, limit: Int = 40) async throws -> [ChargeRecord] {
+        let cid = config.carID
+        let sql = """
+            SELECT cp.id, cp.start_date, cp.end_date,
+                   COALESCE(g.name, a.name, a.road, '充电地点') AS address,
+                   COALESCE(cp.charge_energy_added, 0) AS charge_energy_added,
+                   COALESCE(cp.start_battery_level, 0) AS start_battery_level,
+                   COALESCE(cp.end_battery_level, 0) AS end_battery_level,
+                   COALESCE(cp.duration_min, 0) AS duration_min
+            FROM charging_processes cp
+            LEFT JOIN addresses a ON a.id = cp.address_id
+            LEFT JOIN geofences g ON g.id = cp.geofence_id
+            WHERE cp.car_id = \(cid) AND cp.end_date IS NOT NULL
+            ORDER BY cp.start_date DESC
+            LIMIT \(limit);
+            """
+        let data = try await executeQueries(
+            config: config,
+            queries: [makeQuery(refId: "charges", uid: config.datasourceUID, sql: sql)]
+        )
+        return try GrafanaDecoder.decodeCharges(from: data, refId: "charges")
+    }
+
+    private func makeQuery(refId: String, uid: String, sql: String) -> [String: Any] {
+        [
+            "refId": refId,
+            "datasource": ["type": "grafana-postgresql-datasource", "uid": uid],
+            "rawSql": sql,
+            "format": "table"
+        ]
+    }
+
+    private func executeQueries(config: AppConfiguration, queries: [[String: Any]]) async throws -> Data {
+        let base = config.grafanaURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(base)/api/ds/query") else { throw TeteFSDAPIError.invalidURL }
+        var req = URLRequest(url: url, timeoutInterval: 25)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(config.grafanaToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["queries": queries, "from": "now-90d", "to": "now"]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try Self.validateHTTP(resp, data: data)
+        return data
+    }
+
+    static func validateHTTP(_ response: URLResponse, data: Data) throws {
+        guard let http = response as? HTTPURLResponse else { return }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw TeteFSDAPIError.unauthorized
+        }
+        if !(200...299).contains(http.statusCode) {
+            let text = String(data: data.prefix(300), encoding: .utf8) ?? ""
+            throw TeteFSDAPIError.httpError(http.statusCode, text)
+        }
+    }
+}
+
+public actor CompanionClient {
+    public init() {}
+
+    private func makeRequest(config: AppConfiguration, path: String, method: String = "GET", jsonBody: [String: Any]? = nil) throws -> URLRequest {
+        let base = config.companionURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(base)\(path)") else { throw TeteFSDAPIError.invalidURL }
+        var req = URLRequest(url: url, timeoutInterval: 25)
+        req.httpMethod = method
+        req.setValue("Bearer \(config.grafanaToken)", forHTTPHeaderField: "Authorization")
+        if let jsonBody {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: jsonBody)
+        }
+        return req
+    }
+
+    public func fetchFSDSummary(config: AppConfiguration) async throws -> FSDSummary {
+        let req = try makeRequest(config: config, path: "/api/fsd/summary")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+        return try JSONDecoder().decode(FSDSummary.self, from: data)
+    }
+
+    public func fetchNotifications(config: AppConfiguration, afterID: Int) async throws -> [DriveFSDNotification] {
+        let req = try makeRequest(config: config, path: "/api/notifications?after_id=\(afterID)")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+        struct Wrapper: Codable { let notifications: [DriveFSDNotification] }
+        return try JSONDecoder().decode(Wrapper.self, from: data).notifications
+    }
+
+    public func triggerTestNotification(config: AppConfiguration) async throws -> DriveFSDNotification {
+        let req = try makeRequest(config: config, path: "/api/notifications/test", method: "POST", jsonBody: [:])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+        struct Wrapper: Codable { let notification: DriveFSDNotification }
+        return try JSONDecoder().decode(Wrapper.self, from: data).notification
+    }
+
+    public func fetchFleetStatus(config: AppConfiguration) async throws -> FleetSetupStatus {
+        let req = try makeRequest(config: config, path: "/api/fleet/status")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+        return try JSONDecoder().decode(FleetSetupStatus.self, from: data)
+    }
+
+    public func saveFleetConfig(config: AppConfiguration, clientID: String, clientSecret: String, vin: String, barkURL: String) async throws -> FleetSetupStatus {
+        var payload: [String: Any] = ["client_id": clientID, "vin": vin, "bark_url": barkURL]
+        if !clientSecret.isEmpty {
+            payload["client_secret"] = clientSecret
+        }
+        let req = try makeRequest(config: config, path: "/api/fleet/config", method: "POST", jsonBody: payload)
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+        return try JSONDecoder().decode(FleetSetupStatus.self, from: data)
+    }
+
+    public func registerPartner(config: AppConfiguration) async throws {
+        let req = try makeRequest(config: config, path: "/api/fleet/register-partner", method: "POST", jsonBody: [:])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+    }
+
+    public func fetchOAuthAuthorizeURL(config: AppConfiguration) async throws -> URL {
+        let req = try makeRequest(config: config, path: "/api/fleet/oauth-url")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+        struct Resp: Codable { let authorize_url: String }
+        let str = try JSONDecoder().decode(Resp.self, from: data).authorize_url
+        guard let url = URL(string: str) else { throw TeteFSDAPIError.invalidURL }
+        return url
+    }
+
+    public func checkKeyPaired(config: AppConfiguration) async throws -> Bool {
+        let req = try makeRequest(config: config, path: "/api/fleet/check-key")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+        struct Resp: Codable { let key_paired: Bool }
+        return try JSONDecoder().decode(Resp.self, from: data).key_paired
+    }
+
+    public func enableVehicleTelemetry(config: AppConfiguration) async throws {
+        let req = try makeRequest(config: config, path: "/api/fleet/enable-telemetry", method: "POST", jsonBody: [:])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        try GrafanaClient.validateHTTP(resp, data: data)
+    }
+}

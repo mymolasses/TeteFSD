@@ -1,0 +1,246 @@
+import XCTest
+@testable import TeteFSDCore
+
+final class TeteFSDCoreTests: XCTestCase {
+    func testGrafanaColumnarFrameDecodesDrivesWithFSDStats() throws {
+        let json = """
+        {
+          "results": {
+            "drives": {
+              "status": 200,
+              "frames": [{
+                "schema": {
+                  "fields": [
+                    {"name": "id"},
+                    {"name": "start_date"},
+                    {"name": "end_date"},
+                    {"name": "start_addr"},
+                    {"name": "end_addr"},
+                    {"name": "distance"},
+                    {"name": "duration_min"},
+                    {"name": "start_soc"},
+                    {"name": "end_soc"},
+                    {"name": "speed_max"},
+                    {"name": "fsd_km"},
+                    {"name": "fsd_percentage"},
+                    {"name": "fsd_version"}
+                  ]
+                },
+                "data": {
+                  "values": [
+                    [277, 272],
+                    [1796800000000, 1796700000000],
+                    [1796801980000, 1796705160000],
+                    ["光谷软件园", "武汉站"],
+                    ["创意天地", "天河机场"],
+                    [8.91, 73.79],
+                    [33, 86],
+                    [65, 92],
+                    [62, 74],
+                    [78, 118],
+                    [null, 64.20],
+                    [null, 87.0],
+                    [null, "14.2.1"]
+                  ]
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let drives = try GrafanaDecoder.decodeDrives(from: json, refId: "drives")
+        XCTAssertEqual(drives.count, 2)
+        XCTAssertEqual(drives[0].id, 277)
+        XCTAssertNil(drives[0].fsdPercentage)
+        XCTAssertEqual(drives[1].id, 272)
+        XCTAssertEqual(drives[1].startAddress, "武汉站")
+        XCTAssertEqual(drives[1].endAddress, "天河机场")
+        XCTAssertEqual(drives[1].distanceKm, 73.79, accuracy: 0.01)
+        XCTAssertEqual(drives[1].fsdKm ?? 0, 64.20, accuracy: 0.01)
+        XCTAssertEqual(drives[1].fsdPercentage ?? 0, 87.0, accuracy: 0.1)
+        XCTAssertEqual(drives[1].fsdVersion, "14.2.1")
+    }
+
+    func testWGS84ToGCJ02ShiftsMainlandChinaCoordinatesAndPreservesOverseas() {
+        // Wuhan (30.579902, 114.269986) must shift to GCJ-02 (~+0.002-0.006 deg)
+        let wuhan = CoordinateTransform.wgs84ToGCJ02(latitude: 30.579902, longitude: 114.269986)
+        XCTAssertNotEqual(wuhan.latitude, 30.579902, accuracy: 0.0005)
+        XCTAssertNotEqual(wuhan.longitude, 114.269986, accuracy: 0.0005)
+        XCTAssertLessThan(abs(wuhan.latitude - 30.5774), 0.01)
+
+        // Los Angeles (34.0522, -118.2437) outside China must remain unchanged
+        let la = CoordinateTransform.wgs84ToGCJ02(latitude: 34.0522, longitude: -118.2437)
+        XCTAssertEqual(la.latitude, 34.0522, accuracy: 0.000001)
+        XCTAssertEqual(la.longitude, -118.2437, accuracy: 0.000001)
+    }
+
+    func testNotificationDeduplicatorDeliversOnlyUnseenNotificationsInOrder() {
+        var dedup = FSDNotificationDeduplicator(lastSeenID: 10)
+        let batch = [
+            DriveFSDNotification(
+                id: 12, driveId: 279, title: "行程已完成 · FSD 智驾 91.2%",
+                body: "总里程 18.2 km", totalKm: 18.2, fsdKm: 16.6, fsdPercentage: 91.2,
+                fsdVersion: "14.2.1", createdAt: "2026-12-11T06:00:00Z"
+            ),
+            DriveFSDNotification(
+                id: 10, driveId: 277, title: "旧通知",
+                body: "旧", totalKm: 8.9, fsdKm: 7.0, fsdPercentage: 78.6,
+                fsdVersion: "14.2.1", createdAt: "2026-12-10T06:00:00Z"
+            ),
+            DriveFSDNotification(
+                id: 11, driveId: 278, title: "行程已完成 · FSD 智驾 80.0%",
+                body: "总里程 10.0 km", totalKm: 10.0, fsdKm: 8.0, fsdPercentage: 80.0,
+                fsdVersion: "14.2.1", createdAt: "2026-12-11T05:00:00Z"
+            ),
+        ]
+
+        let toDeliver = dedup.filterNew(batch)
+        XCTAssertEqual(toDeliver.map(\.id), [11, 12])
+        XCTAssertEqual(dedup.lastSeenID, 12)
+        // Second pass with same batch delivers nothing
+        XCTAssertTrue(dedup.filterNew(batch).isEmpty)
+    }
+
+    func testFSDAnalyticsAggregatesDailyMonthlyYearlyAndAllTimeBuckets() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+
+        func makeDate(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 10) -> Date {
+            cal.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: 0))!
+        }
+
+        let drives: [DriveRecord] = [
+            // 2026-12-11: two FSD-tracked drives (20 km @ 18 km FSD, 10 km @ 6 km FSD => 30 km total, 24 km FSD = 80%)
+            DriveRecord(
+                id: 281, startDate: makeDate(2026, 12, 11, 18), endDate: makeDate(2026, 12, 11, 19),
+                startAddress: "公司", endAddress: "家", distanceKm: 20.0, durationMin: 35,
+                startSoc: 80, endSoc: 74, speedMaxKmh: 95, fsdKm: 18.0, fsdPercentage: 90.0, fsdVersion: "14.2.1"
+            ),
+            DriveRecord(
+                id: 280, startDate: makeDate(2026, 12, 11, 9), endDate: makeDate(2026, 12, 11, 10),
+                startAddress: "家", endAddress: "公司", distanceKm: 10.0, durationMin: 22,
+                startSoc: 84, endSoc: 80, speedMaxKmh: 82, fsdKm: 6.0, fsdPercentage: 60.0, fsdVersion: "14.2.1"
+            ),
+            // 2026-12-10: one untracked historical drive (15 km) + one FSD drive (25 km @ 20 km FSD)
+            DriveRecord(
+                id: 279, startDate: makeDate(2026, 12, 10, 15), endDate: makeDate(2026, 12, 10, 16),
+                startAddress: "光谷", endAddress: "汉口", distanceKm: 25.0, durationMin: 40,
+                startSoc: 75, endSoc: 68, speedMaxKmh: 100, fsdKm: 20.0, fsdPercentage: 80.0, fsdVersion: "14.2.1"
+            ),
+            DriveRecord(
+                id: 278, startDate: makeDate(2026, 12, 10, 8), endDate: makeDate(2026, 12, 10, 9),
+                startAddress: "家", endAddress: "光谷", distanceKm: 15.0, durationMin: 28,
+                startSoc: 80, endSoc: 75, speedMaxKmh: 76, fsdKm: nil, fsdPercentage: nil, fsdVersion: nil
+            ),
+            // 2026-11-20: pre-telemetry drive only (50 km)
+            DriveRecord(
+                id: 250, startDate: makeDate(2026, 11, 20, 14), endDate: makeDate(2026, 11, 20, 15),
+                startAddress: "武汉", endAddress: "鄂州", distanceKm: 50.0, durationMin: 55,
+                startSoc: 90, endSoc: 76, speedMaxKmh: 112, fsdKm: nil, fsdPercentage: nil, fsdVersion: nil
+            ),
+            // 2025-12-05: previous year FSD drive (40 km @ 30 km FSD = 75%)
+            DriveRecord(
+                id: 120, startDate: makeDate(2025, 12, 5, 11), endDate: makeDate(2025, 12, 5, 12),
+                startAddress: "武昌", endAddress: "机场", distanceKm: 40.0, durationMin: 48,
+                startSoc: 88, endSoc: 75, speedMaxKmh: 115, fsdKm: 30.0, fsdPercentage: 75.0, fsdVersion: "13.2"
+            )
+        ]
+
+        // 1. Daily buckets (newest first: 2026-12-11, 2026-12-10, 2026-11-20, 2025-12-05)
+        let daily = FSDAnalyticsAggregator.buckets(for: drives, period: .daily, calendar: cal)
+        XCTAssertEqual(daily.map(\.id), ["2026-12-11", "2026-12-10", "2026-11-20", "2025-12-05"])
+        XCTAssertEqual(daily[0].totalDrives, 2)
+        XCTAssertEqual(daily[0].trackedDrives, 2)
+        XCTAssertEqual(daily[0].totalDistanceKm, 30.0, accuracy: 0.01)
+        XCTAssertEqual(daily[0].fsdKm, 24.0, accuracy: 0.01)
+        XCTAssertEqual(daily[0].manualKm, 6.0, accuracy: 0.01)
+        XCTAssertEqual(daily[0].fsdPercentage ?? 0, 80.0, accuracy: 0.01)
+
+        // Mixed day (2026-12-10): 40 km total, 25 km tracked, 20 km FSD => tracked FSD% = 80%, untracked = 15 km
+        XCTAssertEqual(daily[1].totalDistanceKm, 40.0, accuracy: 0.01)
+        XCTAssertEqual(daily[1].trackedDistanceKm, 25.0, accuracy: 0.01)
+        XCTAssertEqual(daily[1].untrackedKm, 15.0, accuracy: 0.01)
+        XCTAssertEqual(daily[1].fsdPercentage ?? 0, 80.0, accuracy: 0.01)
+        XCTAssertEqual(daily[1].overallFsdSharePercentage, 50.0, accuracy: 0.01)
+
+        // Pre-telemetry day (2026-11-20): trackedDrives == 0 => fsdPercentage is nil
+        XCTAssertEqual(daily[2].trackedDrives, 0)
+        XCTAssertNil(daily[2].fsdPercentage)
+        XCTAssertEqual(daily[2].totalDistanceKm, 50.0, accuracy: 0.01)
+
+        // 2. Monthly buckets (newest first: 2026-12, 2026-11, 2025-12)
+        let monthly = FSDAnalyticsAggregator.buckets(for: drives, period: .monthly, calendar: cal)
+        XCTAssertEqual(monthly.map(\.id), ["2026-12", "2026-11", "2025-12"])
+        XCTAssertEqual(monthly[0].totalDistanceKm, 70.0, accuracy: 0.01)
+        XCTAssertEqual(monthly[0].trackedDistanceKm, 55.0, accuracy: 0.01)
+        XCTAssertEqual(monthly[0].fsdKm, 44.0, accuracy: 0.01)
+        XCTAssertEqual(monthly[0].fsdPercentage ?? 0, 80.0, accuracy: 0.01)
+
+        // 3. Yearly buckets (newest first: 2026, 2025)
+        let yearly = FSDAnalyticsAggregator.buckets(for: drives, period: .yearly, calendar: cal)
+        XCTAssertEqual(yearly.map(\.id), ["2026", "2025"])
+        XCTAssertEqual(yearly[0].totalDistanceKm, 120.0, accuracy: 0.01)
+        XCTAssertEqual(yearly[0].trackedDistanceKm, 55.0, accuracy: 0.01)
+        XCTAssertEqual(yearly[0].fsdKm, 44.0, accuracy: 0.01)
+        XCTAssertEqual(yearly[1].totalDistanceKm, 40.0, accuracy: 0.01)
+        XCTAssertEqual(yearly[1].fsdKm, 30.0, accuracy: 0.01)
+
+        // 4. All-time bucket
+        let allTime = FSDAnalyticsAggregator.allTimeBucket(for: drives, fallbackSummary: nil)
+        XCTAssertEqual(allTime.totalDrives, 6)
+        XCTAssertEqual(allTime.trackedDrives, 4)
+        XCTAssertEqual(allTime.totalDistanceKm, 160.0, accuracy: 0.01)
+        XCTAssertEqual(allTime.trackedDistanceKm, 95.0, accuracy: 0.01)
+        XCTAssertEqual(allTime.fsdKm, 74.0, accuracy: 0.01)
+        XCTAssertEqual(allTime.durationMin, 228)
+        XCTAssertEqual(allTime.fsdPercentage ?? 0, 74.0 / 95.0 * 100.0, accuracy: 0.01)
+    }
+
+    func testChartItemsFormatCompactLabelsAndYearBoundariesChronologically() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+
+        func makeDate(_ year: Int, _ month: Int, _ day: Int) -> Date {
+            cal.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+        }
+
+        let drives: [DriveRecord] = [
+            DriveRecord(
+                id: 3, startDate: makeDate(2026, 12, 11), endDate: makeDate(2026, 12, 11),
+                startAddress: "A", endAddress: "B", distanceKm: 30, durationMin: 40,
+                startSoc: 80, endSoc: 72, speedMaxKmh: 90, fsdKm: 24, fsdPercentage: 80, fsdVersion: "14.2.1"
+            ),
+            DriveRecord(
+                id: 2, startDate: makeDate(2026, 11, 20), endDate: makeDate(2026, 11, 20),
+                startAddress: "A", endAddress: "B", distanceKm: 50, durationMin: 55,
+                startSoc: 90, endSoc: 75, speedMaxKmh: 105, fsdKm: nil, fsdPercentage: nil, fsdVersion: nil
+            ),
+            DriveRecord(
+                id: 1, startDate: makeDate(2025, 12, 5), endDate: makeDate(2025, 12, 5),
+                startAddress: "A", endAddress: "B", distanceKm: 40, durationMin: 48,
+                startSoc: 88, endSoc: 74, speedMaxKmh: 110, fsdKm: 30, fsdPercentage: 75, fsdVersion: "13.2"
+            )
+        ]
+
+        // Monthly chart items: chronological (oldest left -> newest right), "12月" primary + year boundary secondary
+        let monthlyBuckets = FSDAnalyticsAggregator.buckets(for: drives, period: .monthly, calendar: cal)
+        let monthlyItems = FSDAnalyticsAggregator.chartItems(from: monthlyBuckets, period: .monthly, maxCount: 12, calendar: cal)
+        XCTAssertEqual(monthlyItems.map(\.id), ["2025-12", "2026-11", "2026-12"])
+        XCTAssertEqual(monthlyItems.map(\.primaryLabel), ["12月", "11月", "12月"])
+        XCTAssertEqual(monthlyItems.map(\.secondaryLabel), ["2025", "2026", nil])
+
+        // Daily chart items within same year: no redundant year secondary label
+        let sameYearDrives = Array(drives.prefix(2))
+        let dailySameYear = FSDAnalyticsAggregator.buckets(for: sameYearDrives, period: .daily, calendar: cal)
+        let dailySameYearItems = FSDAnalyticsAggregator.chartItems(from: dailySameYear, period: .daily, maxCount: 30, calendar: cal)
+        XCTAssertEqual(dailySameYearItems.map(\.primaryLabel), ["11/20", "12/11"])
+        XCTAssertEqual(dailySameYearItems.map(\.secondaryLabel), [nil, nil])
+
+        // Daily chart items crossing years: emits year secondary label on boundary
+        let dailyCrossYear = FSDAnalyticsAggregator.buckets(for: drives, period: .daily, calendar: cal)
+        let dailyCrossYearItems = FSDAnalyticsAggregator.chartItems(from: dailyCrossYear, period: .daily, maxCount: 30, calendar: cal)
+        XCTAssertEqual(dailyCrossYearItems.map(\.primaryLabel), ["12/05", "11/20", "12/11"])
+        XCTAssertEqual(dailyCrossYearItems.map(\.secondaryLabel), ["2025", "2026", nil])
+    }
+}

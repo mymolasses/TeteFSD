@@ -1,0 +1,246 @@
+import SwiftUI
+import MapKit
+import Charts
+#if canImport(TeteFSDCore)
+import TeteFSDCore
+#endif
+
+struct DriveDetailView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
+    let drive: DriveRecord
+    @State private var track: [DriveTrackPoint] = []
+    @State private var isLoadingTrack = true
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                routeMapSection
+                fsdBreakdownCard
+                driveMetricsCard
+                if !track.isEmpty {
+                    speedChartCard
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .background(TetePalette.canvas.ignoresSafeArea())
+        .navigationTitle("行程详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            isLoadingTrack = true
+            track = (try? await store.grafana.fetchDriveTrack(config: store.config, driveID: drive.id)) ?? []
+            isLoadingTrack = false
+        }
+    }
+
+    private var routeMapSection: some View {
+        let coords: [CLLocationCoordinate2D] = track.map { pt in
+            let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
+            return CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude)
+        }
+
+        return ZStack {
+            if coords.count >= 2 {
+                RoutePolylineMapView(coordinates: coords, isDark: colorScheme == .dark)
+            } else if isLoadingTrack {
+                ProgressView("加载路线中...")
+                    .font(.system(size: 13))
+            } else {
+                Text("暂无轨迹点")
+                    .font(.system(size: 13))
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+        }
+        .frame(height: 240)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(TetePalette.hairline, lineWidth: 1)
+        )
+    }
+
+    private var fsdBreakdownCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("FSD 智驾统计")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                Spacer()
+                if let ver = drive.fsdVersion {
+                    Text("v\(ver)")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                        .foregroundStyle(TetePalette.accent)
+                }
+            }
+
+            if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
+                HStack(alignment: .bottom) {
+                    Text(String(format: "%.1f%%", pct))
+                        .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(TetePalette.accent)
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(String(format: "FSD 实际里程 %.2f km", fsdKm))
+                            .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text(String(format: "人工驾驶 %.2f km", drive.manualKm ?? 0))
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(TetePalette.subtle)
+                        Capsule()
+                            .fill(TetePalette.accent)
+                            .frame(width: geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0)
+                    }
+                }
+                .frame(height: 8)
+            } else {
+                Text("该行程产生于开启 Fleet Telemetry 之前。开启车端遥测后，后续行程将自动记录 FSD 里程与占比。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(3)
+            }
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private var driveMetricsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("\(drive.startAddress) → \(drive.endAddress)")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(TetePalette.textPrimary)
+            Divider().overlay(TetePalette.hairline)
+            HStack {
+                metricColumn(label: "总里程", value: String(format: "%.2f km", drive.distanceKm))
+                Spacer()
+                metricColumn(label: "时长", value: "\(drive.durationMin) 分钟")
+                Spacer()
+                metricColumn(label: "最高车速", value: drive.speedMaxKmh.map { "\($0) km/h" } ?? "--")
+                Spacer()
+                metricColumn(
+                    label: "电量",
+                    value: (drive.startSoc != nil && drive.endSoc != nil) ? "\(drive.startSoc!)%→\(drive.endSoc!)%" : "--"
+                )
+            }
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private var speedChartCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("车速变化 (km/h)")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(TetePalette.textPrimary)
+            Chart(track) { pt in
+                LineMark(
+                    x: .value("时间", pt.date),
+                    y: .value("车速", pt.speedKmh)
+                )
+                .foregroundStyle(TetePalette.accent)
+                AreaMark(
+                    x: .value("时间", pt.date),
+                    y: .value("车速", pt.speedKmh)
+                )
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [TetePalette.accent.opacity(0.22), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+            .frame(height: 156)
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private func metricColumn(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(TetePalette.textSecondary)
+            Text(value)
+                .font(.system(size: 14, weight: .bold).monospacedDigit())
+                .foregroundStyle(TetePalette.textPrimary)
+        }
+    }
+}
+
+#if os(iOS)
+struct SinglePinMapView: UIViewRepresentable {
+    let coordinate: CLLocationCoordinate2D
+    let title: String
+    let isDark: Bool
+
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView()
+        map.isRotateEnabled = false
+        return map
+    }
+
+    func updateUIView(_ map: MKMapView, context: Context) {
+        map.overrideUserInterfaceStyle = isDark ? .dark : .light
+        map.removeAnnotations(map.annotations)
+        let ann = MKPointAnnotation()
+        ann.coordinate = coordinate
+        ann.title = title
+        map.addAnnotation(ann)
+        let region = MKCoordinateRegion(center: coordinate, span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012))
+        map.setRegion(region, animated: false)
+    }
+}
+
+struct RoutePolylineMapView: UIViewRepresentable {
+    let coordinates: [CLLocationCoordinate2D]
+    let isDark: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView()
+        map.delegate = context.coordinator
+        return map
+    }
+
+    func updateUIView(_ map: MKMapView, context: Context) {
+        map.overrideUserInterfaceStyle = isDark ? .dark : .light
+        map.removeOverlays(map.overlays)
+        map.removeAnnotations(map.annotations)
+        guard coordinates.count >= 2 else { return }
+
+        let poly = MKPolyline(coordinates: coordinates, count: coordinates.count)
+        map.addOverlay(poly)
+
+        let startAnn = MKPointAnnotation()
+        startAnn.coordinate = coordinates.first!
+        startAnn.title = "起点"
+        let endAnn = MKPointAnnotation()
+        endAnn.coordinate = coordinates.last!
+        endAnn.title = "终点"
+        map.addAnnotations([startAnn, endAnn])
+
+        map.setVisibleMapRect(poly.boundingMapRect, edgePadding: UIEdgeInsets(top: 36, left: 36, bottom: 36, right: 36), animated: false)
+    }
+
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let poly = overlay as? MKPolyline {
+                let r = MKPolylineRenderer(polyline: poly)
+                r.strokeColor = UIColor(red: 62/255, green: 106/255, blue: 225/255, alpha: 1.0)
+                r.lineWidth = 4
+                return r
+            }
+            return MKOverlayRenderer(overlay: overlay)
+        }
+    }
+}
+#endif

@@ -1,0 +1,184 @@
+import Foundation
+import SwiftUI
+#if canImport(TeteFSDCore)
+import TeteFSDCore
+#endif
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var config: AppConfiguration {
+        didSet { saveConfig() }
+    }
+    @Published var overview: VehicleOverview?
+    @Published var drives: [DriveRecord] = []
+    @Published var charges: [ChargeRecord] = []
+    @Published var fsdSummary: FSDSummary?
+    @Published var fleetStatus: FleetSetupStatus?
+    @Published var notifications: [DriveFSDNotification] = []
+
+    @Published var isLoading = false
+    @Published var toastMessage: String?
+    @Published var toastIsError = false
+    @Published var notificationsAuthorized = false
+
+    let grafana = GrafanaClient()
+    let companion = CompanionClient()
+
+    private let configKey = "tetefsd.appConfig.v1"
+    private var sseTask: Task<Void, Never>?
+    private var toastDismissTask: Task<Void, Never>?
+
+    static func bundledLocalDefault(_ key: String) -> String {
+        guard let url = Bundle.main.url(forResource: "LocalDefaults", withExtension: "plist"),
+              let dict = NSDictionary(contentsOf: url) as? [String: Any],
+              let val = dict[key] as? String else {
+            return ""
+        }
+        return val
+    }
+
+    init() {
+        if let raw = UserDefaults.standard.data(forKey: "tetefsd.appConfig.v1"),
+           let decoded = try? JSONDecoder().decode(AppConfiguration.self, from: raw) {
+            self.config = decoded
+        } else {
+            self.config = AppConfiguration(
+                grafanaURL: Self.bundledLocalDefault("DefaultGrafanaURL"),
+                grafanaToken: Self.bundledLocalDefault("DefaultGrafanaToken"),
+                companionURL: Self.bundledLocalDefault("DefaultCompanionURL"),
+                datasourceUID: Self.bundledLocalDefault("DefaultDatasourceUID"),
+                carID: 1
+            )
+        }
+    }
+
+    private func saveConfig() {
+        if let encoded = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(encoded, forKey: configKey)
+        }
+    }
+
+    func bootstrap() async {
+        NotificationManager.shared.configure()
+        notificationsAuthorized = await NotificationManager.shared.requestAuthorization()
+        await refreshAll()
+        startSSEListener()
+    }
+
+    func refreshAll() async {
+        guard config.isConfigured else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        async let ovTask = try? grafana.fetchOverview(config: config)
+        async let drvTask = try? grafana.fetchDrives(config: config, limit: 5000)
+        async let chgTask = try? grafana.fetchCharges(config: config, limit: 200)
+        async let sumTask = try? companion.fetchFSDSummary(config: config)
+        async let fltTask = try? companion.fetchFleetStatus(config: config)
+        async let ntfTask = try? companion.fetchNotifications(
+            config: config,
+            afterID: 0
+        )
+
+        let (ov, drv, chg, sum, flt, ntf) = await (ovTask, drvTask, chgTask, sumTask, fltTask, ntfTask)
+        if let ov { self.overview = ov }
+        if let drv { self.drives = drv }
+        if let chg { self.charges = chg }
+        if let sum { self.fsdSummary = sum }
+        if let flt { self.fleetStatus = flt }
+        if let ntf {
+            self.notifications = ntf
+            await NotificationManager.shared.deliverNewNotifications(ntf)
+        }
+
+        if ov == nil && drv == nil {
+            showToast("无法连接 Grafana，请检查网络或 Token", isError: true)
+        }
+    }
+
+    func showToast(_ message: String, isError: Bool = false) {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            self.toastIsError = isError
+            self.toastMessage = message
+        }
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    self?.toastMessage = nil
+                }
+            }
+        }
+    }
+
+    func pollPendingNotificationsInBackground() async {
+        guard config.isConfigured else { return }
+        let lastID = NotificationManager.shared.lastSeenNotificationID()
+        if let fresh = try? await companion.fetchNotifications(config: config, afterID: lastID),
+           !fresh.isEmpty {
+            await NotificationManager.shared.deliverNewNotifications(fresh)
+        }
+    }
+
+    func startSSEListener() {
+        sseTask?.cancel()
+        guard config.isConfigured else { return }
+        let currentConfig = config
+        sseTask = Task.detached { [weak self] in
+            let base = currentConfig.companionURL
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard let url = URL(string: "\(base)/api/events") else { return }
+            while !Task.isCancelled {
+                do {
+                    var req = URLRequest(url: url, timeoutInterval: 3600)
+                    req.setValue("Bearer \(currentConfig.grafanaToken)", forHTTPHeaderField: "Authorization")
+                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+                    guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                        try await Task.sleep(nanoseconds: 10_000_000_000)
+                        continue
+                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if line.hasPrefix("data: ") {
+                            let jsonStr = String(line.dropFirst(6))
+                            if let data = jsonStr.data(using: .utf8),
+                               let notif = try? JSONDecoder().decode(DriveFSDNotification.self, from: data) {
+                                await NotificationManager.shared.deliverNewNotifications([notif])
+                                await self?.refreshAll()
+                            }
+                        }
+                    }
+                } catch {
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                }
+            }
+        }
+    }
+
+    func sendTestNotification() async {
+        do {
+            let item = try await companion.triggerTestNotification(config: config)
+            await NotificationManager.shared.deliverNewNotifications([item])
+            showToast("测试通知已推送：\(item.title)")
+            await refreshAll()
+        } catch {
+            // Fallback local preview if server companion isn't reachable
+            let fallback = DriveFSDNotification(
+                id: Int(Date().timeIntervalSince1970),
+                driveId: nil,
+                title: "行程已完成 · FSD 智驾 87.5%",
+                body: "总里程 25.6 km，其中 FSD 辅助驾驶 22.4 km（本地预览 · 34 分钟）",
+                totalKm: 25.6,
+                fsdKm: 22.4,
+                fsdPercentage: 87.5,
+                fsdVersion: "14.2",
+                createdAt: ISO8601DateFormatter().string(from: Date())
+            )
+            await NotificationManager.shared.postLocalNotification(fallback)
+            showToast("已发送本地测试通知")
+        }
+    }
+}

@@ -1,0 +1,69 @@
+services:
+  fsd-companion:
+    build: .
+    container_name: tetefsd-companion
+    restart: unless-stopped
+    environment:
+      - PUBLIC_DOMAIN=${PUBLIC_DOMAIN:-telemetry.example.com}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://telemetry.example.com/tesla-fsd}
+      - TELEMETRY_PORT=${TELEMETRY_PORT:-18443}
+      - DEFAULT_VIN=${DEFAULT_VIN:-}
+      - DATABASE_HOST=${DATABASE_HOST:-database}
+      - DATABASE_PORT=${DATABASE_PORT:-5432}
+      - DATABASE_USER=${DATABASE_USER:-teslamate}
+      - DATABASE_PASS=${DATABASE_PASS}
+      - DATABASE_NAME=${DATABASE_NAME:-teslamate}
+      - MQTT_HOST=${MQTT_HOST:-mosquitto}
+      - MQTT_PORT=${MQTT_PORT:-1883}
+      - GRAFANA_INTERNAL_URL=${GRAFANA_INTERNAL_URL:-http://grafana:3000}
+      - TESLA_PROXY_URL=${TESLA_PROXY_URL:-https://tesla-http-proxy:4443}
+      - SERVER_CA_PATH=${SERVER_CA_PATH:-/certs/fullchain.pem}
+      - KEYS_DIR=/data/keys
+    ports:
+      - "127.0.0.1:18090:18090"
+    volumes:
+      - ./data:/data
+      - ${TLS_CERTS_DIR:-./certs}:/certs:ro
+    networks:
+      - teslamate_net
+
+  fleet-telemetry:
+    image: tesla/fleet-telemetry:latest
+    container_name: tetefsd-fleet-telemetry
+    user: "0:0"
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:18443:18443"
+    volumes:
+      - ./fleet-telemetry-config.json:/etc/fleet-telemetry/config.json:ro
+      - ${TLS_CERTS_DIR:-./certs}:/etc/certs/server:ro
+    networks:
+      - teslamate_net
+
+  tesla-http-proxy:
+    image: tesla/vehicle-command:latest
+    container_name: tetefsd-http-proxy
+    user: "0:0"
+    restart: unless-stopped
+    depends_on:
+      - fsd-companion
+    command:
+      - "-tls-key"
+      - "/keys/proxy-tls.key"
+      - "-cert"
+      - "/keys/proxy-tls.crt"
+      - "-key-file"
+      - "/keys/private-key.pem"
+      - "-host"
+      - "0.0.0.0"
+      - "-port"
+      - "4443"
+    volumes:
+      - ./data/keys:/keys:ro
+    networks:
+      - teslamate_net
+
+networks:
+  teslamate_net:
+    external: true
+    name: teslamate_default
