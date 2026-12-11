@@ -108,18 +108,25 @@ jobs:
           if-no-files-found: error
 
       - name: Publish IPA to GitHub Releases
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
-            TAG="v${{ steps.package.outputs.version }}-b${{ steps.package.outputs.build }}"
+            TAG="v${{ steps.package.outputs.version }}"
           fi
-          TITLE="TeteFSD ${TAG}"
+          TITLE="TeteFSD ${TAG} (Build ${{ steps.package.outputs.build }})"
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            echo "Skipping release publish on pull_request."
+            exit 0
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${{ steps.package.outputs.ipa_path }}" --clobber
+            if [[ "${GITHUB_REF}" == refs/tags/v* || "${{ inputs.create_release }}" == "true" ]]; then
+              gh release upload "$TAG" "${{ steps.package.outputs.ipa_path }}" --clobber
+            else
+              echo "Release $TAG already exists; keeping existing release notes and assets."
+            fi
           else
             gh release create "$TAG" "${{ steps.package.outputs.ipa_path }}" \
               --title "$TITLE" \

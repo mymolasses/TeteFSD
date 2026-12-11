@@ -1,47 +1,96 @@
-# TeteFSD — 特斯拉 FSD 智驾统计 + CamCut 行车影像工作台 + TeslaMate 原生 iOS 客户端
+# TeteFSD — 特斯拉 FSD 智驾统计 · CamCut 行车影像工作台 · TeslaMate 原生 iOS 客户端
 
-专为国服 HW4 特斯拉车辆打造的原生 **iOS 16.0+ SwiftUI 客户端 + Fleet Telemetry 服务端套件**：
-- **直连自建 Grafana / TeslaMate 数据源**：实时车况、电量、四轮胎压、历史行程列表、GCJ-02 纠偏高德轨迹地图、车速曲线、充电记录及 **每日/每月/每年/全量 FSD 智驾统计图表**。
-- **内置仿 CamCut 极简行车影像工作台（100% 手机端离线处理）**：
-  - 直读特斯拉 U 盘多路机位目录（6 路 HW4 机位）或单文件 `.mp4`，纯 Swift 解析车机内嵌 H.264/HEVC `BBBi` SEI Protobuf 遥测流；
-  - 自动标记 **⚡ FSD 接管点** 与 **⚠ 急刹博弈点**，支持一键截取前后 15 秒；
-  - 支持 **7 种多路机位合并布局预设**（`单主画面 / 右上画中画 / 左上画中画 / 主视+双盲区 / 上下双分屏 / 上主下双三拼 / 2×2 四宫格`）及各槽位机位独立切换；
-  - 支持 **「最底下(视频外)」独立外延底栏（0% 画面遮挡）** + 4 种画面内悬浮位置、**`0% ~ 100%` 状态栏透明度调节**、**FSD/手动双色实时遥测折线图（车速 / 纵向 G 值 / 方向盘转角）** 与 **3D 车辆行驶预计轨迹光毯**，逐帧硬件合成导出高清 `.mp4`。
-- **接入特斯拉官方 Fleet Telemetry 实时遥测流**：采集 `SelfDrivingMilesSinceReset`、`MilesSinceReset`、`SelfDrivingSoftwareVersion`，新行程结束自动计算 FSD 里程与占比并触发 **iOS 本地通知 + Bark 锁屏推送**。
+<p>
+  <a href="https://github.com/mymolasses/TeteFSD/releases"><img src="https://img.shields.io/github/v/release/mymolasses/TeteFSD?label=Latest%20Release&color=2563eb" alt="Latest Release" /></a>
+  <a href="https://github.com/mymolasses/TeteFSD/actions/workflows/build-ipa.yml"><img src="https://img.shields.io/github/actions/workflow/status/mymolasses/TeteFSD/build-ipa.yml?branch=main&label=Build%20iOS%20IPA" alt="Build iOS IPA" /></a>
+  <img src="https://img.shields.io/badge/iOS-16.0%2B-000000?logo=apple" alt="iOS 16.0+" />
+  <img src="https://img.shields.io/badge/Tesla-China%20Fleet%20Telemetry-e82127" alt="Tesla China Fleet Telemetry" />
+</p>
 
----
+**TeteFSD** 是一套专为国服 HW4 特斯拉车辆打造的原生态 **iOS 16.0+ SwiftUI 客户端 + Fleet Telemetry 服务端全栈套件**（仓库内已同时包含完整的 iOS 客户端源码 `ios/` 与服务端源码 `server/`）：
 
-## 目录结构
-
-- `ios/` — **iOS 16.0+ 原生 SwiftUI 工程**
-  - `TeteFSD.xcodeproj` — Xcode 工程文件
-  - `Sources/TeteFSDCore/` — 核心数据模型、Grafana 列式解析器、GCJ-02 纠偏、MP4 SEI Protobuf 解析、3D 预计轨迹投影与多机位布局引擎（支持 `swift test`）
-  - `App/` — 5 大核心标签页（`总览`、`行程`、`充电`、`影像`、`设置`）与 `AVVideoCompositing` 多轨硬件视频导出器
-  - `scripts/release_ipa.sh` — 一键打包 `TeteFSD-v<版本号>-b<构建号>.ipa`（支持本地归档与 GitHub Actions CI）
-- `.github/workflows/build-ipa.yml` — **GitHub Actions 云端自动测试与 IPA 编译流水线**
-- `server/` — **服务端组件（Docker Compose 部署）**
-  - `tetefsd-companion` (`app.py`, `fsd_calc.py`, `fleet_provision.py`) — 托管 EC `prime256v1` 公钥、国服 OAuth2 与 Partner 注册、MQTT 遥测落库、行程闭合 FSD 汇总与通知推送
-  - `tetefsd-fleet-telemetry` (`tesla/fleet-telemetry:latest`) — 监听 `18443` 端口接收车机双向 TLS Protobuf 遥测流并转发至 `mosquitto:1883`
-  - `tetefsd-http-proxy` (`tesla/vehicle-command:latest`) — 使用虚拟钥匙私钥对 `fleet_telemetry_config` 指令做 ECDH 加密签名
+- **直连自建 Grafana / TeslaMate 数据源**：秒级查看实时电量、续航、休眠/行驶状态、四轮胎压、车内外温度、充电记录、GCJ-02 纠偏高德轨迹地图与车速变化曲线。
+- **三阶段 FSD 统计口径与车机总表显锚点校准（`v1.5.0`）**：
+  - 接入特斯拉官方 `SelfDrivingMilesSinceReset` 实时遥测流，每次停车自动计算**单次行程 FSD 实际里程（km）与占比（%）**，触发 **iOS 本地通知 + Bark 锁屏推送**；
+  - 针对官方 `MilesSinceReset` 混入开通 FSD 前纯人工里程的痛点，独创 **「车机硬件总表显（Odometer）锚点校准 + 三阶段清晰标注」**，100% 剔除未开通 FSD 之前的历史里程，一眼呈现 **「FSD 启用以来」真实总占比**。
+- **内置仿 CamCut 极简行车影像工作台（`v1.4.0`，100% 手机端离线合成）**：
+  - 直读特斯拉 U 盘事件目录（最多 6 路 HW4 机位）或单文件 `.mp4`，纯 Swift 零依赖解析车机内嵌 H.264/HEVC `BBBi` SEI Protobuf 16 项遥测元数据；
+  - 自动标记 **⚡ FSD 接管点** 与 **⚠ 急刹博弈点**，支持一键截取前后 15 秒精华片段；
+  - 支持 **7 种多路机位合并布局预设**（直观列出每个合成槽位的画面位置与对应机位 `.mp4` 文件，支持任意槽位独立换机位）、**「最底下(视频外)」独立外延底栏（0% 遮挡原视频）** + 4 档画面内悬浮位置、**`0% ~ 100%` 状态栏透明度调节**、**FSD/手动双色实时遥测折线图（车速 / 纵向 G 值 / 方向盘转角）** 以及 **3D 阿克曼车辆行驶预计轨迹光毯**，通过 `AVVideoCompositing` 硬件逐帧合成导出高清 `.mp4`。
+- **日夜双主题极简设计系统**：支持「跟随系统 / 纯净白昼 / 曜石暗夜」一键切换、按钮级独立内联 Loading 与底部拇指区悬浮轻提示。
 
 ---
 
-## 一、GitHub 云端自动编译产出 IPA（GitHub Actions）
+## 一、下载 IPA 安装包（GitHub Releases）
 
-本仓库已内置 [`.github/workflows/build-ipa.yml`](.github/workflows/build-ipa.yml) 流水线：
-1. 每次推送到 `main` 分支，或在 GitHub 网页端进入 **Actions → Build iOS IPA → Run workflow** 手动触发，云端 `macos-latest` 节点会自动运行单元测试并编译生成 `TeteFSD-v<版本>-b<构建号>.ipa`。
-2. 编译完成后，直接在当次 Action 运行页面的 **Artifacts** 区域即可一键下载 `.ipa` 安装包（支持 TrollStore / Asspp / AltStore / SideStore / Sideloadly / Feather 等侧载安装）。
-3. 推送 `v*` 标签（如 `v1.4.0`）或手动触发时勾选 **「同时发布 IPA 到 GitHub Releases」**，流水线会自动将 `.ipa` 发布至仓库的 **Releases** 页面。
-4. **隐私隔离设计**：代码库中不包含任何私人域名、Token、VIN 或密钥。如需在本地打包时自动预填个人服务器地址与 Token，可在本地创建已被 `.gitignore` 忽略的 `ios/App/Resources/LocalDefaults.plist`（或按需在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 中配置可选的 `DEFAULT_GRAFANA_URL`、`DEFAULT_GRAFANA_TOKEN`、`DEFAULT_COMPANION_URL`、`DEFAULT_DATASOURCE_UID`、`DEFAULT_VIN`）。
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.5.0-b7.ipa`、`TeteFSD-v1.4.0-b6.ipa`）：
+
+- **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
+- **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
+- **GitHub Actions 云端自动编译**：每次推送 `main` 分支或新版本号时，[`.github/workflows/build-ipa.yml`](.github/workflows/build-ipa.yml) 会自动运行双端单元测试、编译 `.ipa` 并自动发布/更新对应版本的 GitHub Release。
 
 ---
 
-## 二、服务端部署与国服 `developer.tesla.cn` 配置步骤
+## 二、仓库目录结构（客户端 + 服务端全栈源码）
 
-1. 在服务器上复制 `server/.env.example` 为 `server/.env`（`.gitignore` 已忽略，切勿提交），填入你自己的域名 `PUBLIC_DOMAIN`、车辆 `DEFAULT_VIN`、数据库密码与 TLS 证书目录，然后执行 `docker compose up -d`。
-2. 登录 **https://developer.tesla.cn** 创建应用：
-   - **Allowed Origin**：`https://<你的域名>`
-   - **Allowed Redirect URI**：`https://<你的域名>/tesla-fsd/oauth/callback`
-   - **公钥验证地址**：`https://<你的域名>/.well-known/appspecific/com.tesla.3p.public-key.pem`
-   - 勾选车辆数据、位置与车辆控制相关权限范围，获取 `Client ID` 与 `Client Secret`。
-3. 打开 TeteFSD iOS App **「设置」** 页，填入你的 Grafana 地址、API Token、遥测服务地址及开发者凭据，按向导依次完成 **Partner 注册 → 车主账号 OAuth 授权 → 车内虚拟钥匙配对 → 一键开启车辆 FSD 实时遥测**。
+```text
+TeteFSD/
+├── ios/                                # iOS 16.0+ 原生 SwiftUI 客户端工程
+│   ├── TeteFSD.xcodeproj               # Xcode 工程配置
+│   ├── Sources/TeteFSDCore/            # 核心库：Grafana 列式解析、GCJ-02 纠偏、三阶段 FSD 聚合、MP4 SEI 解析与多机位布局引擎
+│   ├── App/                            # 5 大标签页（总览 / 行程 / 充电 / 影像 / 设置）与多轨 AVVideoCompositing 硬件视频导出器
+│   ├── Tests/TeteFSDCoreTests/         # 纯 Swift 核心与 SEI 遥测单元测试（swift test）
+│   └── scripts/release_ipa.sh          # 本地与 CI 通用版本化 IPA 打包脚本
+├── server/                             # 服务端完整源码（部署在你的服务器上，与现有 TeslaMate 共享网络）
+│   ├── app.py                          # Python aiohttp 伴侣网关：公钥托管、国服 OAuth2、Partner 注册、MQTT 落库、三阶段表显校准与通知推送
+│   ├── fsd_calc.py                     # FSD 里程差值计算、表显锚点三阶段融合算法与 Fleet Telemetry v1.3 订阅配置生成
+│   ├── fleet_provision.py              # EC prime256v1 密钥对自动生成、国服虚拟钥匙链接与配对结果校验
+│   ├── docker-compose.yml              # 一键编排 fsd-companion + 官方 tesla/fleet-telemetry + 官方 tesla/vehicle-command
+│   ├── fleet-telemetry-config.json     # 18443 端口双向 TLS 遥测接收与 Mosquitto MQTT 转发配置
+│   ├── Dockerfile & requirements.txt   # 伴侣服务容器构建文件
+│   ├── .env.example                    # 服务端环境变量模板（真实 .env 与私钥仅保存在你自己的服务器本地）
+│   └── tests/                          # 服务端 FSD 算法与国服 OAuth/钥匙校验单元测试
+├── .github/workflows/build-ipa.yml     # GitHub Actions 云端测试、编译 IPA 与自动发布 Release 流水线
+└── docs/                               # 架构设计规格书与实施计划
+```
+
+---
+
+## 三、三阶段 FSD 统计口径说明（`v1.5.0`）
+
+针对特斯拉官方接口仅推送累计计数器、不回溯历史单程明细的限制，TeteFSD 将全量行程与里程严格划分为三个清晰阶段：
+
+| 阶段 | 时间范围 | 列表标签 | 统计与分母处理规则 |
+| :--- | :--- | :--- | :--- |
+| **① 未开通 FSD 期** | `< FSD 正式启用日` | `未开通 FSD` | **100% 从 FSD 占比分母与统计图表中剔除**，绝不让开通前的纯人工里程稀释智驾占比 |
+| **② 已开通 · 未开遥测期** | `启用日 ~ 首次开启遥测前` | `未开遥测 · 计入总表` | 官方无历史单程明细；通过 **`当前车机总表显 − 启用起点总表显`** 精确还原该阶段总行驶里程并计入「FSD 启用以来」总占比 |
+| **③ 已开启实时遥测期** | `≥ 开启实时遥测时刻` | `FSD XX.X% · X.X km` | 每次停车通过首尾总表差值精确计算**单次行程 FSD 里程与占比**，自动推送通知并生成每日/每月趋势图 |
+
+---
+
+## 四、服务端部署与国服 Fleet API 接入指南
+
+1. **启动服务端容器（`server/`）**：
+   - 将 `server/` 目录放到运行 TeslaMate 的服务器上，复制 `server/.env.example` 为 `server/.env`（`.gitignore` 已忽略，切勿提交私钥或密码），填入你的域名 `PUBLIC_DOMAIN`、数据库密码与 TLS 证书目录；
+   - 将 Nginx 的 `/.well-known/appspecific/com.tesla.3p.public-key.pem` 与 `/tesla-fsd/` 反向代理至 `127.0.0.1:18090`，并放行服务器 `18443/tcp` 端口（供车机 mTLS 直连 `fleet-telemetry`）；
+   - 执行 `docker compose up -d --build` 启动三个容器。
+2. **申请特斯拉中国开发者凭据（`developer.tesla.cn`）**：
+   - 登录 **https://developer.tesla.cn** 创建应用，填写你的域名与回调地址 `https://<你的域名>/tesla-fsd/oauth/callback`，勾选车辆数据、位置与车辆指令相关权限，获取 `Client ID` 与 `Client Secret`。
+3. **在 TeteFSD iOS App「设置」页一键完成绑定**：
+   - 填入 Grafana 地址、API Token、遥测服务地址及可选的 **FSD 正式启用日期**（留空起点表显即可自动从 TeslaMate 历史表显反查）；
+   - 按向导依次点击 **保存凭据并注册 Partner → 授权国服车主账号 → 车内蓝牙配对虚拟钥匙（配对时请确保车机直连蜂窝网络以向特斯拉云端同步钥匙表） → 一键开启车辆 FSD 实时遥测**。
+
+---
+
+## 五、版本更新记录 (Changelog)
+
+- **`v1.5.0` (Build 7)**：
+  - 新增 **车机硬件总表显（Odometer）锚点校准** 与 **三阶段 FSD 统计口径**（`未开通 FSD` / `未开遥测 · 计入总表` / `已开启实时遥测`），彻底剔除开通 FSD 之前的历史里程；
+  - 总览卡片新增三阶段构成拆解条，行程列表新增 `全部 / 开通FSD后 / 含单程遥测` 筛选与三阶段胶囊标签，行程详情与统计页新增完整口径说明，设置页支持自由校准 FSD 启用日期与起点表显。
+- **`v1.4.0` (Build 6)**：
+  - CamCut 影像工作台新增 **7 种 U 盘多路机位合并布局预设**（`单主画面 / 右上画中画 / 左上画中画 / 主视+双盲区 / 上下双分屏 / 上主下双三拼 / 2×2 四宫格`）及槽位位置 ↔ 机位视频文件映射切换；
+  - 新增 **「最底下(视频外)」独立外延画布底栏（0% 遮挡原视频画面）**、**`0% ~ 100%` 状态栏背景不透明度滑块**，以及 **FSD 电光蓝 / 接管琥珀橙双色实时遥测折线图**（车速 / 纵向 G 值 / 方向盘转角 + 同步发光游标）；
+  - 新增 GitHub Actions 云端自动测试与 IPA 编译流水线。
+- **`v1.3.0` (Build 5)**：首发仿 CamCut 行车影像工作台（纯 Swift H.264/HEVC `BBBi` SEI Protobuf 解析、接管点/急刹点自动标记与一键 15s 裁剪、5 档位置状态栏、3D 预计轨迹光毯、`AVVideoCompositing` 硬件导出）。
+- **`v1.2.0 ~ v1.2.1` (Build 3–4)**：新增 `FSD 智驾表现` 二级下钻页（`每日 / 每月 / 每年 / 全量` 四维聚合分析与横向可滚动防截断交互式柱状图）。
+- **`v1.1.0` (Build 2)**：全新白昼/暗夜双主题极简设计系统、按钮独立内联 Loading 与底部拇指区悬浮轻提示。
