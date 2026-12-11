@@ -104,18 +104,10 @@ struct DriveDetailView: View {
             }
 
             if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
-                let rawPct = drive.rawFsdPercentage ?? pct
-                let rawKm = drive.rawFsdKm ?? fsdKm
-
                 HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: "%.1f%%", pct))
-                            .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(TetePalette.accent)
-                        Text("主口径 · 成对增量比校准")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
+                    Text(String(format: "%.1f%%", pct))
+                        .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(TetePalette.accent)
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(String(format: "FSD 实际里程 %.2f km", fsdKm))
@@ -137,54 +129,12 @@ struct DriveDetailView: View {
                 }
                 .frame(height: 8)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        HStack(spacing: 5) {
-                            Circle().fill(TetePalette.accent).frame(width: 6, height: 6)
-                            Text("成对增量比校准（主采用）")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(TetePalette.textPrimary)
-                        }
-                        Spacer()
-                        Text(String(format: "%.1f%% · %.2f km", pct, fsdKm))
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(TetePalette.accent)
-                    }
-
-                    HStack {
-                        HStack(spacing: 5) {
-                            Circle().fill(TetePalette.emerald).frame(width: 6, height: 6)
-                            Text("车机原始增量直算（对照）")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(TetePalette.textSecondary)
-                        }
-                        Spacer()
-                        Text(String(format: "%.1f%% · %.2f km", rawPct, rawKm))
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(TetePalette.textPrimary)
-                    }
-
-                    if let sampledKm = drive.sampledTotalKm, sampledKm > 0 {
-                        HStack {
-                            Text("本段车机表显采样覆盖")
-                                .font(.system(size: 11))
-                                .foregroundStyle(TetePalette.textTertiary)
-                            Spacer()
-                            Text(String(format: "%.2f / %.2f km", min(drive.distanceKm, sampledKm), drive.distanceKm))
-                                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                        }
-                    }
-
-                    Divider().overlay(TetePalette.hairline)
-
-                    Text("口径说明：两种方法均通过车机硬件累计表「结束值 − 出发值」相减求增量。① 主口径用同一遥测包成对上报的 ΔFSD累计表 ÷ Δ车机行驶总表 对齐分子分母，避免地库无信号未刷出末尾 <1.61 km 尾数时被假性拉低；② 对照口径直接用已落盘 ΔFSD累计表 ÷ GPS 全程（地面正常驻车自动刷出完整尾数后，两种结果完全一致）。")
+                if let sampledKm = drive.sampledTotalKm, sampledKm > 0, drive.distanceKm - sampledKm > 0.15 {
+                    Text(String(format: "注：驻车时处于弱网/地库环境，末尾 %.2f km 尾数暂存车机缓存，已按已采样 %.2f km 区间自动校准。", drive.distanceKm - sampledKm, sampledKm))
                         .font(.system(size: 11))
                         .foregroundStyle(TetePalette.textSecondary)
-                        .lineSpacing(2.8)
+                        .lineSpacing(2.5)
                 }
-                .padding(12)
-                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             } else if era == .preFSD {
                 Text("该行程发生于你设定的 FSD 启用日期（\(actDate)）之前，系统已自动将其从 FSD 智驾总里程与占比分母中剔除，不会拉低你的 FSD 表现统计。")
                     .font(.system(size: 13))

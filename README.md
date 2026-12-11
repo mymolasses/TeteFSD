@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.5.1-b8.ipa`、`TeteFSD-v1.5.0-b7.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.5.2-b9.ipa`、`TeteFSD-v1.5.1-b8.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,9 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.5.2` (Build 9)**：
+  - **极简行程详情 FSD 卡片**：移除地面驻车刷齐尾数后冗余重复的双口径对照框，恢复单一核心 FSD 占比与实际里程极简展示（仅在地库弱网暂未刷出尾数时自动显示单行校准提示）；
+  - **明确「每日 / 每月 / 每年」与「全量」遥测起算口径说明**：在 `FSD 智驾表现` 页按当前选中维度动态展示口径说明——明确「每日 / 每月 / 每年」的 FSD 占比严格从开启实时遥测时刻后的已遥测行程起算（同月/同年未开遥测期里程单独列示不稀释分母），并在卡片与汇总列表中同步标注 `已遥测 X.X km（全期 X.X km）`，而「全量」页融合车机硬件总表展示启用以来的完整占比。
 - **`v1.5.1` (Build 8)**：
   - **驻车自动刷出子英里硬件尾数 & 双口径 FSD 算法对照**：结束行程时自动触发车端遥测重同步以拉取不足 1 英里缓存尾数，并同时计算 **① 主口径「成对增量比校准（`ΔFSD累计表 ÷ Δ车机行驶总表`）」** 与 **② 对照口径「车机原始增量直算（`ΔFSD累计表 ÷ GPS全程`）」**，在行程详情页直观展示双口径对比、表显采样覆盖率与详细口径说明，同时过滤车机休眠唤醒瞬态 `0` 跳变噪点；
   - **三级 FSD 版本号自动解析**：支持优先读取实时 `SelfDrivingSoftwareVersion`、其次提取 Fleet API `release_notes` 版本说明、再按国服/全球固件分支映射表自动匹配 FSD 版本（如 `2026.26.200.11 → FSD v14.3.8`）；

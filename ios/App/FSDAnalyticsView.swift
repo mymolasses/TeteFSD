@@ -176,9 +176,13 @@ struct FSDAnalyticsView: View {
                                 .font(.system(size: 20, weight: .semibold, design: .rounded))
                         }
                         .foregroundStyle(TetePalette.accent)
-                        Text("FSD 遥测智驾占比")
-                            .font(.system(size: 12))
-                            .foregroundStyle(TetePalette.textSecondary)
+                        Text(
+                            bucket.untrackedKm > 0.05
+                                ? String(format: "已开遥测行程 FSD 占比（%d 段 · %.1f km）", bucket.trackedDrives, bucket.trackedDistanceKm)
+                                : "本期遥测 FSD 智驾占比（共 \(bucket.trackedDrives) 段）"
+                        )
+                        .font(.system(size: 12))
+                        .foregroundStyle(TetePalette.textSecondary)
                     } else {
                         Text("--")
                             .font(.system(size: 38, weight: .bold, design: .rounded))
@@ -193,9 +197,13 @@ struct FSDAnalyticsView: View {
                     Text(String(format: "FSD %.1f km", bucket.fsdKm))
                         .font(.system(size: 17, weight: .bold).monospacedDigit())
                         .foregroundStyle(bucket.trackedDrives > 0 ? TetePalette.accent : TetePalette.textSecondary)
-                    Text(String(format: "总里程 %.1f km", bucket.totalDistanceKm))
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(
+                        (bucket.trackedDrives > 0 && bucket.untrackedKm > 0.05)
+                            ? String(format: "已遥测 %.1f km（全期 %.1f km）", bucket.trackedDistanceKm, bucket.totalDistanceKm)
+                            : String(format: "总里程 %.1f km", bucket.totalDistanceKm)
+                    )
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
                 }
             }
 
@@ -211,7 +219,7 @@ struct FSDAnalyticsView: View {
                 )
                 Spacer()
                 miniStatItem(
-                    label: "未含遥测",
+                    label: "未开遥测期",
                     value: String(format: "%.1f km", bucket.untrackedKm),
                     tint: TetePalette.textSecondary
                 )
@@ -227,33 +235,50 @@ struct FSDAnalyticsView: View {
         let telTime = store.telemetryEnabledDisplayText
         let excludedCnt = activationFilterResult.excludedCount
         let preExcludedKm = store.fsdSummary?.preFsdExcludedKm ?? activationFilterResult.excludedKm
+        let telLabel = telTime ?? "开启实时遥测时刻"
+        let actLabel = actDate ?? "FSD 启用日"
+        let isAllTime = (selectedPeriod == .allTime)
 
-        return Group {
-            if let actDate {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.shield.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(TetePalette.accent)
-                        Text("三阶段统计校准已生效（启用日：\(actDate)）")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(TetePalette.textPrimary)
-                    }
-                    Text(
-                        "① \(actDate) 前未开通 FSD 里程（" +
-                        (excludedCnt > 0 ? "历史 \(excludedCnt) 段" : "") +
-                        (preExcludedKm > 0.5 ? String(format: " · 车机总表剔除 %.0f km", preExcludedKm) : "") +
-                        "）已完全排除；② \(actDate) 至 \(telTime ?? "开启遥测") 前按车机硬件表显差计入全量总占比；③ \(telTime ?? "开启遥测") 起每段新行程独立统计 FSD%。"
-                    )
-                    .font(.system(size: 11))
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineSpacing(2.5)
+        let bannerTitle: String = isAllTime
+            ? "全量总表融合口径（自 \(actLabel) 启用起）"
+            : "\(selectedPeriod.title)占比口径说明（自 \(telLabel) 遥测起算）"
+
+        let bannerBody: String = {
+            if isAllTime {
+                var text = "全量页通过车机硬件总表显锚点，将「\(actLabel) ~ \(telLabel) 前」车机累计的 FSD 里程与开启遥测后的每段新行程完整合并"
+                if actDate != nil {
+                    var parts: [String] = []
+                    if excludedCnt > 0 { parts.append("\(excludedCnt) 段") }
+                    if preExcludedKm > 0.5 { parts.append(String(format: "%.0f km", preExcludedKm)) }
+                    let detail = parts.isEmpty ? "" : "（\(parts.joined(separator: " · "))）"
+                    text += "，并已 100% 剔除 \(actLabel) 前未开通 FSD 里程\(detail)。"
+                } else {
+                    text += "。"
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                return text
+            } else {
+                return "由于特斯拉官方不提供开启遥测前的分日/分月历史明细，「每日 / 每月 / 每年」的 FSD 占比（%）严格从 \(telLabel) 开启实时遥测后的新行程起算（已遥测 FSD 里程 ÷ 已遥测总里程）；同周期内开启遥测前的行程单独列为「未开遥测期」不混入分母，查看启用以来含历史总表的完整占比请切至「全量」。"
             }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: isAllTime ? "checkmark.shield.fill" : "info.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(TetePalette.accent)
+                Text(bannerTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+            }
+
+            Text(bannerBody)
+                .font(.system(size: 11))
+                .foregroundStyle(TetePalette.textSecondary)
+                .lineSpacing(2.5)
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
     private var allTimeHeroCard: some View {
@@ -273,7 +298,8 @@ struct FSDAnalyticsView: View {
                 }
                 Spacer()
                 if let ver = store.fsdSummary?.fsdVersion, !ver.isEmpty {
-                    Text("v\(ver)")
+                    let label = ver.hasPrefix("202") ? "固件 \(ver)" : (ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)")
+                    Text(label)
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
@@ -670,9 +696,13 @@ struct FSDAnalyticsView: View {
                             .background(TetePalette.emerald.opacity(0.13), in: Capsule())
                             .foregroundStyle(TetePalette.emerald)
                     }
-                    Text(String(format: "总里程 %.1f km", bucket.totalDistanceKm))
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(
+                        (bucket.trackedDrives > 0 && bucket.untrackedKm > 0.05)
+                            ? String(format: "已遥测 %.1f km · 全期 %.1f km", bucket.trackedDistanceKm, bucket.totalDistanceKm)
+                            : String(format: "总里程 %.1f km", bucket.totalDistanceKm)
+                    )
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
                 }
             }
 
