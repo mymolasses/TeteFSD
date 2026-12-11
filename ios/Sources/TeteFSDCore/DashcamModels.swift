@@ -6,6 +6,8 @@ public enum DashcamGear: Int, Codable, Equatable, Sendable {
     case reverse = 2
     case neutral = 3
 
+    public static let displayStripOrder: [DashcamGear] = [.park, .reverse, .neutral, .drive]
+
     public var label: String {
         switch self {
         case .park: return "P"
@@ -119,52 +121,145 @@ public enum DashcamStatusBarPosition: String, CaseIterable, Identifiable, Sendab
     }
 }
 
-public struct DashcamCanvasLayout: Equatable, Sendable {
-    public let videoWidth: Int
-    public let videoHeight: Int
-    public let footerHeight: Int
-
-    public var canvasWidth: Int { videoWidth }
-    public var canvasHeight: Int { videoHeight + footerHeight }
-
-    public static func compute(
-        videoWidth rawW: Int,
-        videoHeight rawH: Int,
-        position: DashcamStatusBarPosition
-    ) -> DashcamCanvasLayout {
-        let evenW = max(320, rawW & ~1)
-        let evenH = max(240, rawH & ~1)
-        guard position.isOutsideVideo else {
-            return DashcamCanvasLayout(videoWidth: evenW, videoHeight: evenH, footerHeight: 0)
-        }
-        let scale = max(0.55, Double(evenW) / 460.0)
-        let rawFooter = Int((42.0 * scale).rounded())
-        let evenFooter = max(36, (rawFooter + 1) & ~1)
-        return DashcamCanvasLayout(videoWidth: evenW, videoHeight: evenH, footerHeight: evenFooter)
-    }
-}
-
-public enum DashcamChartMetric: String, CaseIterable, Identifiable, Sendable {
-    case speed = "speed"
-    case gForce = "gForce"
-    case steering = "steering"
+public enum DashcamTrajectoryStyle: String, CaseIterable, Identifiable, Sendable {
+    case classicBlue = "classicBlue"
+    case rainbowRoad = "rainbowRoad"
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
+        case .classicBlue: return "经典电光蓝"
+        case .rainbowRoad: return "FSD 彩虹之路"
+        }
+    }
+}
+
+public enum DashcamChartPlacement: String, CaseIterable, Identifiable, Sendable {
+    case bottomDocked = "bottomDocked"
+    case floatingOverlay = "floatingOverlay"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .bottomDocked: return "最下方独立走势图"
+        case .floatingOverlay: return "画面内左上悬浮"
+        }
+    }
+}
+
+public enum DashcamBottomChartMode: String, CaseIterable, Identifiable, Sendable {
+    case stackedLanes = "stackedLanes"
+    case overlaidSingle = "overlaidSingle"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .stackedLanes: return "上下分栏(仿CamCut)"
+        case .overlaidSingle: return "单图多线叠加"
+        }
+    }
+}
+
+public struct DashcamCanvasLayout: Equatable, Sendable {
+    public let videoWidth: Int
+    public let videoHeight: Int
+    public let statusBarHeight: Int
+    public let bottomChartHeight: Int
+
+    public var footerHeight: Int { statusBarHeight + bottomChartHeight }
+    public var canvasWidth: Int { videoWidth }
+    public var canvasHeight: Int { videoHeight + statusBarHeight + bottomChartHeight }
+
+    public static func compute(
+        videoWidth rawW: Int,
+        videoHeight rawH: Int,
+        position: DashcamStatusBarPosition,
+        bottomChartLaneCount: Int = 0,
+        bottomChartMode: DashcamBottomChartMode = .stackedLanes
+    ) -> DashcamCanvasLayout {
+        let evenW = max(320, rawW & ~1)
+        let evenH = max(240, rawH & ~1)
+        let scale = max(0.55, Double(evenW) / 460.0)
+
+        let evenBarH: Int
+        if position.isOutsideVideo {
+            let rawBar = Int((42.0 * scale).rounded())
+            evenBarH = max(36, (rawBar + 1) & ~1)
+        } else {
+            evenBarH = 0
+        }
+
+        let evenChartH: Int
+        if bottomChartLaneCount <= 0 {
+            evenChartH = 0
+        } else if bottomChartMode == .overlaidSingle || bottomChartLaneCount == 1 {
+            let rawChart = Int((96.0 * scale).rounded())
+            evenChartH = max(72, (rawChart + 1) & ~1)
+        } else {
+            let perLane: Double = bottomChartLaneCount == 2 ? 80.0 : (bottomChartLaneCount == 3 ? 68.0 : 60.0)
+            let rawChart = Int((perLane * Double(bottomChartLaneCount) * scale).rounded())
+            evenChartH = max(110, (rawChart + 1) & ~1)
+        }
+
+        return DashcamCanvasLayout(
+            videoWidth: evenW,
+            videoHeight: evenH,
+            statusBarHeight: evenBarH,
+            bottomChartHeight: evenChartH
+        )
+    }
+}
+
+public enum DashcamChartMetric: String, CaseIterable, Identifiable, Sendable {
+    case gForce = "gForce"
+    case speed = "speed"
+    case steering = "steering"
+    case throttle = "throttle"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .gForce: return "纵向 G值"
         case .speed: return "车速 km/h"
-        case .gForce: return "加减速 G值"
         case .steering: return "方向盘转角"
+        case .throttle: return "电门/刹车"
         }
     }
 
     public var shortHeader: String {
         switch self {
-        case .speed: return "车速曲线"
         case .gForce: return "纵向 G 值"
+        case .speed: return "车速曲线"
         case .steering: return "转向角"
+        case .throttle: return "电门/刹车"
         }
+    }
+
+    public var camCutWatermark: String {
+        switch self {
+        case .gForce: return "LONGITUDINAL G-FORCE"
+        case .speed: return "SPEED"
+        case .steering: return "STEERING ANGLE"
+        case .throttle: return "THROTTLE / BRAKE"
+        }
+    }
+
+    public static func parseCSV(_ csv: String) -> [DashcamChartMetric] {
+        let tokens = Set(
+            csv.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        )
+        let matched = allCases.filter { tokens.contains($0.rawValue) }
+        return matched.isEmpty ? [.gForce, .speed] : matched
+    }
+
+    public static func encodeCSV(_ metrics: [DashcamChartMetric]) -> String {
+        let ordered = allCases.filter { metrics.contains($0) }
+        let safe = ordered.isEmpty ? [DashcamChartMetric.speed] : ordered
+        return safe.map(\.rawValue).joined(separator: ",")
     }
 }
 
@@ -172,11 +267,13 @@ public struct DashcamTimeSeriesPoint: Equatable, Sendable {
     public let xNorm: Double
     public let yNorm: Double
     public let isAutonomous: Bool
+    public let isBraking: Bool
 
-    public init(xNorm: Double, yNorm: Double, isAutonomous: Bool) {
+    public init(xNorm: Double, yNorm: Double, isAutonomous: Bool, isBraking: Bool = false) {
         self.xNorm = xNorm
         self.yNorm = yNorm
         self.isAutonomous = isAutonomous
+        self.isBraking = isBraking
     }
 }
 
@@ -187,7 +284,10 @@ public struct DashcamTimeSeriesSlice: Equatable, Sendable {
     public let playheadXNorm: Double
     public let playheadYNorm: Double
     public let playheadIsAutonomous: Bool
+    public let playheadIsBraking: Bool
     public let currentValueText: String
+    public let upperScaleText: String
+    public let lowerScaleText: String
 }
 
 public enum DashcamTimeSeriesSampler {
@@ -197,22 +297,26 @@ public enum DashcamTimeSeriesSampler {
         trimEnd: Double,
         currentTime: Double,
         metric: DashcamChartMetric,
-        maxPoints: Int = 80
+        maxPoints: Int = 96
     ) -> DashcamTimeSeriesSlice {
         let span = max(0.1, trimEnd - trimStart)
         let clampedNow = min(trimEnd, max(trimStart, currentTime))
         let playX = min(1.0, max(0.0, (clampedNow - trimStart) / span))
+        let isSignedMetric = (metric == .gForce || metric == .steering)
 
         let windowFrames = frames.filter { $0.timestampSec >= trimStart - 0.05 && $0.timestampSec <= trimEnd + 0.05 }
         guard !windowFrames.isEmpty else {
             return DashcamTimeSeriesSlice(
                 metric: metric,
                 points: [],
-                zeroLineYNorm: metric == .speed ? nil : 0.5,
+                zeroLineYNorm: isSignedMetric ? 0.5 : nil,
                 playheadXNorm: playX,
                 playheadYNorm: 0.5,
                 playheadIsAutonomous: false,
-                currentValueText: "--"
+                playheadIsBraking: false,
+                currentValueText: "--",
+                upperScaleText: "",
+                lowerScaleText: ""
             )
         }
 
@@ -224,17 +328,22 @@ public enum DashcamTimeSeriesSampler {
                 return f.accelXMps2 / 9.80665
             case .steering:
                 return f.steeringAngleDeg
+            case .throttle:
+                return min(100.0, max(0.0, f.acceleratorPedal * 100.0))
             }
         }
 
-        func formatValue(_ v: Double) -> String {
+        func formatValue(_ v: Double, braking: Bool) -> String {
             switch metric {
             case .speed:
-                return String(format: "%.0f km/h", max(0, v))
+                return String(format: "%.1f km/h", max(0, v))
             case .gForce:
-                return String(format: "%+.2f G", v)
+                return String(format: "%+.2fG", v)
             case .steering:
                 return String(format: "%+.0f°", v)
+            case .throttle:
+                if braking && v < 1.0 { return "制动中" }
+                return String(format: "%.0f%%", max(0, v))
             }
         }
 
@@ -255,19 +364,32 @@ public enum DashcamTimeSeriesSampler {
         let values = sampled.map(rawValue)
         let minVal: Double
         let maxVal: Double
+        let upperScale: String
+        let lowerScale: String
 
         switch metric {
         case .speed:
             minVal = 0.0
-            maxVal = max(20.0, (values.max() ?? 60.0) * 1.12)
+            maxVal = max(30.0, ceil(((values.max() ?? 60.0) * 1.15) / 10.0) * 10.0)
+            upperScale = String(format: "%.0f", maxVal * 0.66)
+            lowerScale = String(format: "%.0f", maxVal * 0.33)
         case .gForce:
-            let peak = max(0.35, values.map { abs($0) }.max() ?? 0.5) * 1.15
+            let peak = max(0.40, (values.map { abs($0) }.max() ?? 0.5) * 1.18)
             minVal = -peak
             maxVal = peak
+            upperScale = String(format: "+%.1f", peak * 0.5)
+            lowerScale = String(format: "-%.1f", peak * 0.5)
         case .steering:
-            let peak = max(15.0, values.map { abs($0) }.max() ?? 30.0) * 1.15
+            let peak = max(20.0, ceil(((values.map { abs($0) }.max() ?? 30.0) * 1.15) / 10.0) * 10.0)
             minVal = -peak
             maxVal = peak
+            upperScale = String(format: "+%.0f°", peak * 0.5)
+            lowerScale = String(format: "-%.0f°", peak * 0.5)
+        case .throttle:
+            minVal = 0.0
+            maxVal = 100.0
+            upperScale = "66%"
+            lowerScale = "33%"
         }
 
         let range = max(0.001, maxVal - minVal)
@@ -281,7 +403,8 @@ public enum DashcamTimeSeriesSampler {
             return DashcamTimeSeriesPoint(
                 xNorm: x,
                 yNorm: normY(rawValue(f)),
-                isAutonomous: f.autopilotState.isAutonomous
+                isAutonomous: f.autopilotState.isAutonomous,
+                isBraking: f.brakeApplied
             )
         }
 
@@ -291,12 +414,35 @@ public enum DashcamTimeSeriesSampler {
         return DashcamTimeSeriesSlice(
             metric: metric,
             points: pts,
-            zeroLineYNorm: metric == .speed ? nil : normY(0.0),
+            zeroLineYNorm: isSignedMetric ? normY(0.0) : nil,
             playheadXNorm: playX,
             playheadYNorm: normY(currVal),
             playheadIsAutonomous: currentFrame.autopilotState.isAutonomous,
-            currentValueText: formatValue(currVal)
+            playheadIsBraking: currentFrame.brakeApplied,
+            currentValueText: formatValue(currVal, braking: currentFrame.brakeApplied),
+            upperScaleText: upperScale,
+            lowerScaleText: lowerScale
         )
+    }
+
+    public static func sampleMultiple(
+        frames: [DashcamSEIFrame],
+        trimStart: Double,
+        trimEnd: Double,
+        currentTime: Double,
+        metrics: [DashcamChartMetric],
+        maxPoints: Int = 96
+    ) -> [DashcamTimeSeriesSlice] {
+        metrics.map {
+            sample(
+                frames: frames,
+                trimStart: trimStart,
+                trimEnd: trimEnd,
+                currentTime: currentTime,
+                metric: $0,
+                maxPoints: maxPoints
+            )
+        }
     }
 }
 

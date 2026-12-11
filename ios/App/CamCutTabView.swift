@@ -34,6 +34,7 @@ final class CamCutStudioViewModel: ObservableObject {
     // Up to 4 hardware-decoded synchronized AVPlayers (one per active layout slot)
     let slotPlayers: [AVPlayer] = [AVPlayer(), AVPlayer(), AVPlayer(), AVPlayer()]
 
+    private var slotStatusObservers: [NSKeyValueObservation?] = [nil, nil, nil, nil]
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
     private var demoTimer: Timer?
@@ -94,7 +95,7 @@ final class CamCutStudioViewModel: ObservableObject {
         durationSec = 36.0
         trimStartSec = 0.0
         trimEndSec = 36.0
-        currentTimeSec = 19.6
+        currentTimeSec = 14.5
         lastExportedURL = nil
     }
 
@@ -311,8 +312,11 @@ final class CamCutStudioViewModel: ObservableObject {
         statusBarPosition: DashcamStatusBarPosition,
         statusBarOpacity: Double,
         showTrajectory: Bool,
+        trajectoryStyle: DashcamTrajectoryStyle,
         showTimeSeriesChart: Bool,
-        chartMetric: DashcamChartMetric,
+        chartMetrics: [DashcamChartMetric],
+        chartPlacement: DashcamChartPlacement,
+        bottomChartMode: DashcamBottomChartMode,
         onToast: @escaping (String, Bool) -> Void
     ) async {
         guard !isDemoMode else {
@@ -346,8 +350,11 @@ final class CamCutStudioViewModel: ObservableObject {
                 statusBarPosition: statusBarPosition,
                 statusBarOpacity: statusBarOpacity,
                 showTrajectory: showTrajectory,
+                trajectoryStyle: trajectoryStyle,
                 showTimeSeriesChart: showTimeSeriesChart,
-                chartMetric: chartMetric
+                chartMetrics: chartMetrics,
+                chartPlacement: chartPlacement,
+                bottomChartMode: bottomChartMode
             ) { [weak self] prog in
                 Task { @MainActor [weak self] in
                     self?.exportProgress = prog
@@ -385,14 +392,31 @@ final class CamCutStudioViewModel: ObservableObject {
         let activeSlots = multiCamLayout.slots
         for idx in 0..<slotPlayers.count {
             if idx < activeSlots.count, let url = videoURL(forSlot: idx) {
-                let item = AVPlayerItem(url: url)
-                slotPlayers[idx].replaceCurrentItem(with: item)
-                slotPlayers[idx].isMuted = true
+                let existingURL = (slotPlayers[idx].currentItem?.asset as? AVURLAsset)?.url
+                let activeItem: AVPlayerItem
+                if existingURL == url, let current = slotPlayers[idx].currentItem {
+                    activeItem = current
+                } else {
+                    slotStatusObservers[idx] = nil
+                    let item = AVPlayerItem(url: url)
+                    slotPlayers[idx].replaceCurrentItem(with: item)
+                    slotPlayers[idx].isMuted = true
+                    let targetSlot = idx
+                    slotStatusObservers[idx] = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+                        guard observed.status == .readyToPlay else { return }
+                        Task { @MainActor [weak self] in
+                            guard let self, !self.isDemoMode, !self.isPlaying, targetSlot < self.slotPlayers.count else { return }
+                            let cm = CMTime(seconds: self.currentTimeSec, preferredTimescale: 600)
+                            self.slotPlayers[targetSlot].seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                        }
+                    }
+                    activeItem = item
+                }
 
                 if idx == 0 {
                     endObserver = NotificationCenter.default.addObserver(
                         forName: .AVPlayerItemDidPlayToEndTime,
-                        object: item,
+                        object: activeItem,
                         queue: .main
                     ) { [weak self] _ in
                         Task { @MainActor [weak self] in
@@ -427,6 +451,7 @@ final class CamCutStudioViewModel: ObservableObject {
                     }
                 }
             } else {
+                slotStatusObservers[idx] = nil
                 slotPlayers[idx].replaceCurrentItem(with: nil)
             }
         }
@@ -473,8 +498,11 @@ struct CamCutTabView: View {
     @AppStorage("tetefsd.camcut.statusPos.v2") private var statusPosRaw: String = DashcamStatusBarPosition.outsideBottom.rawValue
     @AppStorage("tetefsd.camcut.barOpacity") private var statusBarOpacity: Double = 0.78
     @AppStorage("tetefsd.camcut.showTrajectory") private var showTrajectory: Bool = true
+    @AppStorage("tetefsd.camcut.trajectoryStyle") private var trajectoryStyleRaw: String = DashcamTrajectoryStyle.classicBlue.rawValue
     @AppStorage("tetefsd.camcut.showChart") private var showTimeSeriesChart: Bool = true
-    @AppStorage("tetefsd.camcut.chartMetric") private var chartMetricRaw: String = DashcamChartMetric.speed.rawValue
+    @AppStorage("tetefsd.camcut.chartMetricsCSV") private var chartMetricsCSV: String = "gForce,speed"
+    @AppStorage("tetefsd.camcut.chartPlacement") private var chartPlacementRaw: String = DashcamChartPlacement.bottomDocked.rawValue
+    @AppStorage("tetefsd.camcut.bottomChartMode") private var bottomChartModeRaw: String = DashcamBottomChartMode.stackedLanes.rawValue
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -489,15 +517,34 @@ struct CamCutTabView: View {
         DashcamStatusBarPosition(rawValue: statusPosRaw) ?? .outsideBottom
     }
 
-    private var chartMetric: DashcamChartMetric {
-        DashcamChartMetric(rawValue: chartMetricRaw) ?? .speed
+    private var trajectoryStyle: DashcamTrajectoryStyle {
+        DashcamTrajectoryStyle(rawValue: trajectoryStyleRaw) ?? .classicBlue
+    }
+
+    private var selectedChartMetrics: [DashcamChartMetric] {
+        DashcamChartMetric.parseCSV(chartMetricsCSV)
+    }
+
+    private var chartPlacement: DashcamChartPlacement {
+        DashcamChartPlacement(rawValue: chartPlacementRaw) ?? .bottomDocked
+    }
+
+    private var bottomChartMode: DashcamBottomChartMode {
+        DashcamBottomChartMode(rawValue: bottomChartModeRaw) ?? .stackedLanes
     }
 
     private var currentCanvasGeometry: DashcamCanvasLayout {
         let stageAspect = vm.multiCamLayout.stageAspectRatio(singleCameraAspect: Double(vm.singleCameraAspectRatio))
         let baseW = 1000
         let baseH = max(300, Int((Double(baseW) / max(0.4, stageAspect)).rounded()))
-        return DashcamCanvasLayout.compute(videoWidth: baseW, videoHeight: baseH, position: statusBarPosition)
+        let bottomLanes = (showTimeSeriesChart && chartPlacement == .bottomDocked) ? selectedChartMetrics.count : 0
+        return DashcamCanvasLayout.compute(
+            videoWidth: baseW,
+            videoHeight: baseH,
+            position: statusBarPosition,
+            bottomChartLaneCount: bottomLanes,
+            bottomChartMode: bottomChartMode
+        )
     }
 
     private var totalPreviewAspectRatio: CGFloat {
@@ -657,9 +704,21 @@ struct CamCutTabView: View {
 
     private var previewCanvasCard: some View {
         let canvasGeo = currentCanvasGeometry
-        let videoHeightFraction = CGFloat(canvasGeo.videoHeight) / CGFloat(max(1, canvasGeo.canvasHeight))
+        let totalH = CGFloat(max(1, canvasGeo.canvasHeight))
+        let videoHeightFraction = CGFloat(canvasGeo.videoHeight) / totalH
+        let statusBarHeightFraction = CGFloat(canvasGeo.statusBarHeight) / totalH
+        let bottomChartHeightFraction = CGFloat(canvasGeo.bottomChartHeight) / totalH
         let activeSlots = vm.multiCamLayout.slots
         let baseSlotCount = activeSlots.filter { !$0.isOverlayPiP }.count
+        let liveSlices: [DashcamTimeSeriesSlice] = showTimeSeriesChart
+            ? DashcamTimeSeriesSampler.sampleMultiple(
+                frames: vm.seiFrames,
+                trimStart: vm.trimStartSec,
+                trimEnd: vm.trimEndSec,
+                currentTime: vm.currentTimeSec,
+                metrics: selectedChartMetrics
+            )
+            : []
 
         return GeometryReader { geo in
             let videoStageRect = CGRect(x: 0, y: 0, width: geo.size.width, height: geo.size.height * videoHeightFraction)
@@ -686,7 +745,7 @@ struct CamCutTabView: View {
                             )
                         }
                     }
-                    .frame(width: rect.width, height: rect.height)
+                    .frame(width: max(1, rect.width), height: max(1, rect.height))
                     .clipped()
                     .clipShape(
                         RoundedRectangle(
@@ -706,24 +765,21 @@ struct CamCutTabView: View {
                     .position(x: rect.midX, y: rect.midY)
                 }
 
-                // Shared CoreGraphics CamCut Overlays (3D Trajectory + Time-Series Chart + Status Bar)
+                // Shared CoreGraphics CamCut Overlays (3D Blue/Rainbow Trajectory + Bottom/Floating Charts + PRND/Pedal Status Bar)
                 CamCutLiveOverlayRepresentable(
-                    videoStageRect: videoStageRect,
+                    videoHeightFraction: videoHeightFraction,
+                    statusBarHeightFraction: statusBarHeightFraction,
+                    bottomChartHeightFraction: bottomChartHeightFraction,
                     slots: activeSlots,
                     slotAngles: vm.slotAngles,
                     frame: vm.currentSEIFrame,
                     position: statusBarPosition,
                     barOpacity: statusBarOpacity,
                     showTrajectory: showTrajectory,
-                    timeSeriesSlice: showTimeSeriesChart
-                        ? DashcamTimeSeriesSampler.sample(
-                            frames: vm.seiFrames,
-                            trimStart: vm.trimStartSec,
-                            trimEnd: vm.trimEndSec,
-                            currentTime: vm.currentTimeSec,
-                            metric: chartMetric
-                        )
-                        : nil,
+                    trajectoryStyle: trajectoryStyle,
+                    timeSeriesSlices: liveSlices,
+                    chartPlacement: chartPlacement,
+                    bottomChartMode: bottomChartMode,
                     layout: vm.multiCamLayout
                 )
 
@@ -941,9 +997,7 @@ struct CamCutTabView: View {
                         let selected = (vm.multiCamLayout == preset)
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                vm.selectLayout(preset)
-                            }
+                            vm.selectLayout(preset)
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: layoutIconName(preset))
@@ -1108,14 +1162,14 @@ struct CamCutTabView: View {
 
             Divider().overlay(TetePalette.hairline)
 
-            // CamCut Time-Series Line Chart Toggle & Metric Picker
+            // CamCut Time-Series Line Chart Toggle, Placement & Multi-Select Stackable Metrics
             VStack(alignment: .leading, spacing: 10) {
                 Toggle(isOn: $showTimeSeriesChart) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("CamCut 实时遥测折线图")
+                        Text("CamCut 实时遥测走势图")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(TetePalette.textPrimary)
-                        Text("展示片段全程动态曲线 · 发光圆点随画面逐帧同步滑动")
+                        Text("支持最下方独立全宽展示与多指标同时勾选叠加")
                             .font(.system(size: 11))
                             .foregroundStyle(TetePalette.textSecondary)
                     }
@@ -1123,14 +1177,15 @@ struct CamCutTabView: View {
                 .tint(TetePalette.accent)
 
                 if showTimeSeriesChart {
+                    // Placement selector: Bottom-Docked (CamCut style) vs Inside-Video Floating
                     HStack(spacing: 6) {
-                        ForEach(DashcamChartMetric.allCases) { metric in
-                            let selected = (chartMetric == metric)
+                        ForEach(DashcamChartPlacement.allCases) { place in
+                            let selected = (chartPlacement == place)
                             Button {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                chartMetricRaw = metric.rawValue
+                                chartPlacementRaw = place.rawValue
                             } label: {
-                                Text(metric.title)
+                                Text(place.title)
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
                                     .frame(maxWidth: .infinity)
@@ -1143,22 +1198,120 @@ struct CamCutTabView: View {
                             .buttonStyle(.plain)
                         }
                     }
+
+                    // Multi-select metric chips (tap to toggle 1..4 metrics simultaneously)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("走势图指标（可多选叠加展示）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                            ForEach(DashcamChartMetric.allCases) { metric in
+                                let isSelected = selectedChartMetrics.contains(metric)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    toggleChartMetric(metric)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 12, weight: .semibold))
+                                        Text(metric.title)
+                                            .font(.system(size: 12, weight: .semibold))
+                                    }
+                                    .foregroundStyle(isSelected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        isSelected ? TetePalette.accent : TetePalette.subtle,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    // When >= 2 metrics are selected in Bottom-Docked mode, allow choosing Stacked CamCut lanes vs Overlaid single chart
+                    if chartPlacement == .bottomDocked && selectedChartMetrics.count >= 2 {
+                        HStack(spacing: 6) {
+                            ForEach(DashcamBottomChartMode.allCases) { mode in
+                                let selected = (bottomChartMode == mode)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    bottomChartModeRaw = mode.rawValue
+                                } label: {
+                                    Text(mode.title)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(selected ? TetePalette.accent : TetePalette.textSecondary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            selected ? TetePalette.accentSoft : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
             }
 
             Divider().overlay(TetePalette.hairline)
 
-            Toggle(isOn: $showTrajectory) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("3D 车辆行驶预计轨迹光毯")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text("自动绑定前视机位槽位 · FSD 电光蓝 / 接管银白 / 刹车泛红")
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textSecondary)
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $showTrajectory) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("3D 车辆行驶预计轨迹光毯")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text("严格锁定前视机位画面 · 支持经典电光蓝与 FSD 彩虹之路")
+                            .font(.system(size: 11))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                }
+                .tint(TetePalette.accent)
+
+                if showTrajectory {
+                    HStack(spacing: 6) {
+                        ForEach(DashcamTrajectoryStyle.allCases) { style in
+                            let selected = (trajectoryStyle == style)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                trajectoryStyleRaw = style.rawValue
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if style == .rainbowRoad {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 11, weight: .bold))
+                                    }
+                                    Text(style.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background {
+                                    if selected && style == .rainbowRoad {
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [.red, .orange, .green, .cyan, .blue, .purple],
+                                                    startPoint: .leading,
+                                                    endPoint: .trailing
+                                                )
+                                            )
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(selected ? TetePalette.accent : TetePalette.subtle)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
             }
-            .tint(TetePalette.accent)
         }
         .surfaceCard(padding: 18)
     }
@@ -1177,8 +1330,11 @@ struct CamCutTabView: View {
                         statusBarPosition: statusBarPosition,
                         statusBarOpacity: statusBarOpacity,
                         showTrajectory: showTrajectory,
+                        trajectoryStyle: trajectoryStyle,
                         showTimeSeriesChart: showTimeSeriesChart,
-                        chartMetric: chartMetric
+                        chartMetrics: selectedChartMetrics,
+                        chartPlacement: chartPlacement,
+                        bottomChartMode: bottomChartMode
                     ) { msg, isErr in
                         store.showToast(msg, isError: isErr)
                     }
@@ -1247,6 +1403,17 @@ struct CamCutTabView: View {
         let rem = s - Double(mins * 60)
         return String(format: "%02d:%04.1f", mins, rem)
     }
+
+    private func toggleChartMetric(_ metric: DashcamChartMetric) {
+        var current = selectedChartMetrics
+        if current.contains(metric) {
+            guard current.count > 1 else { return }
+            current.removeAll { $0 == metric }
+        } else {
+            current.append(metric)
+        }
+        chartMetricsCSV = DashcamChartMetric.encodeCSV(current)
+    }
 }
 
 // MARK: - UIKit Bridges
@@ -1267,23 +1434,34 @@ private struct PlayerLayerRepresentable: UIViewRepresentable {
             uiView.playerLayer.player = player
         }
         uiView.playerLayer.videoGravity = gravity
+        uiView.setNeedsLayout()
     }
 
     final class PlayerContainerUIView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            playerLayer.frame = bounds
+        }
     }
 }
 
 private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
-    let videoStageRect: CGRect
+    let videoHeightFraction: CGFloat
+    let statusBarHeightFraction: CGFloat
+    let bottomChartHeightFraction: CGFloat
     let slots: [DashcamLayoutSlot]
     let slotAngles: [DashcamCameraAngle]
     let frame: DashcamSEIFrame?
     let position: DashcamStatusBarPosition
     let barOpacity: Double
     let showTrajectory: Bool
-    let timeSeriesSlice: DashcamTimeSeriesSlice?
+    let trajectoryStyle: DashcamTrajectoryStyle
+    let timeSeriesSlices: [DashcamTimeSeriesSlice]
+    let chartPlacement: DashcamChartPlacement
+    let bottomChartMode: DashcamBottomChartMode
     let layout: DashcamMultiCamLayout
 
     func makeUIView(context: Context) -> OverlayCanvasUIView {
@@ -1291,36 +1469,58 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         v.isOpaque = false
         v.backgroundColor = .clear
         v.isUserInteractionEnabled = false
+        v.contentMode = .redraw
         return v
     }
 
     func updateUIView(_ uiView: OverlayCanvasUIView, context: Context) {
-        uiView.videoStageRect = videoStageRect
+        uiView.videoHeightFraction = videoHeightFraction
+        uiView.statusBarHeightFraction = statusBarHeightFraction
+        uiView.bottomChartHeightFraction = bottomChartHeightFraction
         uiView.slots = slots
         uiView.slotAngles = slotAngles
         uiView.frameData = frame
         uiView.position = position
         uiView.barOpacity = barOpacity
         uiView.showTrajectory = showTrajectory
-        uiView.timeSeriesSlice = timeSeriesSlice
+        uiView.trajectoryStyle = trajectoryStyle
+        uiView.timeSeriesSlices = timeSeriesSlices
+        uiView.chartPlacement = chartPlacement
+        uiView.bottomChartMode = bottomChartMode
         uiView.multiCamLayout = layout
         uiView.setNeedsDisplay()
     }
 
     final class OverlayCanvasUIView: UIView {
-        var videoStageRect: CGRect = .zero
+        var videoHeightFraction: CGFloat = 1.0
+        var statusBarHeightFraction: CGFloat = 0.0
+        var bottomChartHeightFraction: CGFloat = 0.0
         var slots: [DashcamLayoutSlot] = []
         var slotAngles: [DashcamCameraAngle] = []
         var frameData: DashcamSEIFrame?
         var position: DashcamStatusBarPosition = .outsideBottom
         var barOpacity: Double = 0.78
         var showTrajectory: Bool = true
-        var timeSeriesSlice: DashcamTimeSeriesSlice?
+        var trajectoryStyle: DashcamTrajectoryStyle = .classicBlue
+        var timeSeriesSlices: [DashcamTimeSeriesSlice] = []
+        var chartPlacement: DashcamChartPlacement = .bottomDocked
+        var bottomChartMode: DashcamBottomChartMode = .stackedLanes
         var multiCamLayout: DashcamMultiCamLayout = .single
 
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            setNeedsDisplay()
+        }
+
         override func draw(_ rect: CGRect) {
-            guard let ctx = UIGraphicsGetCurrentContext() else { return }
-            let stage = videoStageRect.width > 10 ? videoStageRect : bounds
+            guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 10, bounds.height > 10 else { return }
+            let videoH = bounds.height * videoHeightFraction
+            let barH = bounds.height * statusBarHeightFraction
+            let chartH = bounds.height * bottomChartHeightFraction
+
+            let stage = CGRect(x: 0, y: 0, width: bounds.width, height: videoH)
+            let barFooterRect = CGRect(x: 0, y: videoH, width: bounds.width, height: barH)
+            let bottomChartRect = CGRect(x: 0, y: videoH + barH, width: bounds.width, height: chartH)
 
             var trajRect: CGRect?
             var badges: [CamCutSlotBadgeInfo] = []
@@ -1337,13 +1537,18 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
                 in: ctx,
                 totalCanvasSize: bounds.size,
                 videoStageRect: stage,
+                statusBarFooterRect: barFooterRect,
+                bottomChartRect: bottomChartRect,
                 trajectoryTargetRect: trajRect,
                 slotBadges: badges,
                 frame: frameData,
                 position: position,
                 barOpacity: barOpacity,
                 showTrajectory: showTrajectory,
-                timeSeriesSlice: timeSeriesSlice,
+                trajectoryStyle: trajectoryStyle,
+                timeSeriesSlices: timeSeriesSlices,
+                chartPlacement: chartPlacement,
+                bottomChartMode: bottomChartMode,
                 layout: multiCamLayout
             )
         }

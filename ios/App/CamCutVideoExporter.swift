@@ -52,41 +52,56 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
     let bindings: [CamCutTrackBinding]
     let layout: DashcamMultiCamLayout
     let videoStageHeight: CGFloat
+    let statusBarFooterHeight: CGFloat
+    let bottomChartHeight: CGFloat
     let trimStartOffsetSec: Double
     let trimEndSec: Double
     let seiFrames: [DashcamSEIFrame]
     let statusBarPosition: DashcamStatusBarPosition
     let statusBarOpacity: Double
     let showTrajectory: Bool
+    let trajectoryStyle: DashcamTrajectoryStyle
     let showTimeSeriesChart: Bool
-    let chartMetric: DashcamChartMetric
+    let chartMetrics: [DashcamChartMetric]
+    let chartPlacement: DashcamChartPlacement
+    let bottomChartMode: DashcamBottomChartMode
 
     init(
         timeRange: CMTimeRange,
         bindings: [CamCutTrackBinding],
         layout: DashcamMultiCamLayout,
         videoStageHeight: CGFloat,
+        statusBarFooterHeight: CGFloat,
+        bottomChartHeight: CGFloat,
         trimStartOffsetSec: Double,
         trimEndSec: Double,
         seiFrames: [DashcamSEIFrame],
         statusBarPosition: DashcamStatusBarPosition,
         statusBarOpacity: Double,
         showTrajectory: Bool,
+        trajectoryStyle: DashcamTrajectoryStyle,
         showTimeSeriesChart: Bool,
-        chartMetric: DashcamChartMetric
+        chartMetrics: [DashcamChartMetric],
+        chartPlacement: DashcamChartPlacement,
+        bottomChartMode: DashcamBottomChartMode
     ) {
         self.timeRange = timeRange
         self.bindings = bindings
         self.layout = layout
         self.videoStageHeight = videoStageHeight
+        self.statusBarFooterHeight = statusBarFooterHeight
+        self.bottomChartHeight = bottomChartHeight
         self.trimStartOffsetSec = trimStartOffsetSec
         self.trimEndSec = trimEndSec
         self.seiFrames = seiFrames
         self.statusBarPosition = statusBarPosition
         self.statusBarOpacity = statusBarOpacity
         self.showTrajectory = showTrajectory
+        self.trajectoryStyle = trajectoryStyle
         self.showTimeSeriesChart = showTimeSeriesChart
-        self.chartMetric = chartMetric
+        self.chartMetrics = chartMetrics
+        self.chartPlacement = chartPlacement
+        self.bottomChartMode = bottomChartMode
         self.requiredSourceTrackIDs = bindings.map { NSNumber(value: $0.trackID) }
         super.init()
     }
@@ -250,27 +265,45 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
 
                     let originalTimeSec = instruction.trimStartOffsetSec + CMTimeGetSeconds(request.compositionTime)
                     let seiFrame = DashcamSEIParser.nearestFrame(in: instruction.seiFrames, at: originalTimeSec)
-                    let chartSlice: DashcamTimeSeriesSlice? = instruction.showTimeSeriesChart
-                        ? DashcamTimeSeriesSampler.sample(
+                    let chartSlices: [DashcamTimeSeriesSlice] = instruction.showTimeSeriesChart
+                        ? DashcamTimeSeriesSampler.sampleMultiple(
                             frames: instruction.seiFrames,
                             trimStart: instruction.trimStartOffsetSec,
                             trimEnd: instruction.trimEndSec,
                             currentTime: originalTimeSec,
-                            metric: instruction.chartMetric
+                            metrics: instruction.chartMetrics
                         )
-                        : nil
+                        : []
+
+                    let barFooterRect = CGRect(
+                        x: 0,
+                        y: instruction.videoStageHeight,
+                        width: totalSize.width,
+                        height: instruction.statusBarFooterHeight
+                    )
+                    let bottomChartRect = CGRect(
+                        x: 0,
+                        y: instruction.videoStageHeight + instruction.statusBarFooterHeight,
+                        width: totalSize.width,
+                        height: instruction.bottomChartHeight
+                    )
 
                     CamCutHUDRenderer.drawOverlays(
                         in: cgCtx,
                         totalCanvasSize: totalSize,
                         videoStageRect: videoStageRect,
+                        statusBarFooterRect: barFooterRect,
+                        bottomChartRect: bottomChartRect,
                         trajectoryTargetRect: trajRect,
                         slotBadges: badges,
                         frame: seiFrame,
                         position: instruction.statusBarPosition,
                         barOpacity: instruction.statusBarOpacity,
                         showTrajectory: instruction.showTrajectory,
-                        timeSeriesSlice: chartSlice,
+                        trajectoryStyle: instruction.trajectoryStyle,
+                        timeSeriesSlices: chartSlices,
+                        chartPlacement: instruction.chartPlacement,
+                        bottomChartMode: instruction.bottomChartMode,
                         layout: instruction.layout
                     )
                     UIGraphicsPopContext()
@@ -345,8 +378,11 @@ enum CamCutVideoExporter {
         statusBarPosition: DashcamStatusBarPosition,
         statusBarOpacity: Double,
         showTrajectory: Bool,
+        trajectoryStyle: DashcamTrajectoryStyle,
         showTimeSeriesChart: Bool,
-        chartMetric: DashcamChartMetric,
+        chartMetrics: [DashcamChartMetric],
+        chartPlacement: DashcamChartPlacement,
+        bottomChartMode: DashcamBottomChartMode,
         onProgress: @Sendable @escaping (Double) -> Void
     ) async throws -> URL {
         guard let primaryInput = slotInputs.first else {
@@ -436,11 +472,26 @@ enum CamCutVideoExporter {
             rawStageW = rawStageH * stageAspect
         }
 
-        let canvasGeo = DashcamCanvasLayout.compute(
+        let bottomLaneCount = (showTimeSeriesChart && chartPlacement == .bottomDocked) ? chartMetrics.count : 0
+        var canvasGeo = DashcamCanvasLayout.compute(
             videoWidth: Int(rawStageW.rounded()),
             videoHeight: Int(rawStageH.rounded()),
-            position: statusBarPosition
+            position: statusBarPosition,
+            bottomChartLaneCount: bottomLaneCount,
+            bottomChartMode: bottomChartMode
         )
+        // Ensure total extended canvas stays within hardware H.264/HEVC encoder limits (<= 1920px max edge)
+        let longestCanvasEdge = Double(max(canvasGeo.canvasWidth, canvasGeo.canvasHeight))
+        if longestCanvasEdge > 1920.0 {
+            let fit = 1920.0 / longestCanvasEdge
+            canvasGeo = DashcamCanvasLayout.compute(
+                videoWidth: Int((rawStageW * fit).rounded()),
+                videoHeight: Int((rawStageH * fit).rounded()),
+                position: statusBarPosition,
+                bottomChartLaneCount: bottomLaneCount,
+                bottomChartMode: bottomChartMode
+            )
+        }
 
         let fps = (nominalFPS >= 10 && nominalFPS <= 60) ? Int32(nominalFPS.rounded()) : 36
         let instruction = CamCutCompositionInstruction(
@@ -448,14 +499,19 @@ enum CamCutVideoExporter {
             bindings: bindings,
             layout: layout,
             videoStageHeight: CGFloat(canvasGeo.videoHeight),
+            statusBarFooterHeight: CGFloat(canvasGeo.statusBarHeight),
+            bottomChartHeight: CGFloat(canvasGeo.bottomChartHeight),
             trimStartOffsetSec: safeStart,
             trimEndSec: safeEnd,
             seiFrames: seiFrames,
             statusBarPosition: statusBarPosition,
             statusBarOpacity: statusBarOpacity,
             showTrajectory: showTrajectory,
+            trajectoryStyle: trajectoryStyle,
             showTimeSeriesChart: showTimeSeriesChart,
-            chartMetric: chartMetric
+            chartMetrics: chartMetrics,
+            chartPlacement: chartPlacement,
+            bottomChartMode: bottomChartMode
         )
 
         let videoComp = AVMutableVideoComposition()

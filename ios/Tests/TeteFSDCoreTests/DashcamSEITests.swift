@@ -429,4 +429,48 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertEqual(quadAssign, [.front, .back, .leftRepeater, .rightRepeater])
         XCTAssertEqual(DashcamMultiCamLayout.quadGrid.stageAspectRatio(singleCameraAspect: 1.54), 1.54, accuracy: 0.001)
     }
+
+    func testBottomDockedMultiMetricCanvasLayoutAndCSVSelection() {
+        let parsed = DashcamChartMetric.parseCSV("speed,gForce,throttle")
+        XCTAssertEqual(parsed, [.gForce, .speed, .throttle])
+        XCTAssertEqual(DashcamChartMetric.encodeCSV(parsed), "gForce,speed,throttle")
+        XCTAssertEqual(DashcamGear.displayStripOrder, [.park, .reverse, .neutral, .drive])
+
+        let stackedGeo = DashcamCanvasLayout.compute(
+            videoWidth: 1448,
+            videoHeight: 938,
+            position: .outsideBottom,
+            bottomChartLaneCount: 2,
+            bottomChartMode: .stackedLanes
+        )
+        XCTAssertGreaterThan(stackedGeo.statusBarHeight, 80)
+        XCTAssertGreaterThan(stackedGeo.bottomChartHeight, 240)
+        XCTAssertEqual(stackedGeo.statusBarHeight % 2, 0)
+        XCTAssertEqual(stackedGeo.bottomChartHeight % 2, 0)
+        XCTAssertEqual(stackedGeo.canvasHeight, 938 + stackedGeo.statusBarHeight + stackedGeo.bottomChartHeight)
+
+        let overlaidGeo = DashcamCanvasLayout.compute(
+            videoWidth: 1448,
+            videoHeight: 938,
+            position: .outsideBottom,
+            bottomChartLaneCount: 3,
+            bottomChartMode: .overlaidSingle
+        )
+        XCTAssertLessThan(overlaidGeo.bottomChartHeight, stackedGeo.bottomChartHeight)
+        XCTAssertEqual(overlaidGeo.bottomChartHeight % 2, 0)
+
+        let demo = DashcamSEIParser.demoFrames(durationSec: 36.0)
+        let slices = DashcamTimeSeriesSampler.sampleMultiple(
+            frames: demo,
+            trimStart: 10.0,
+            trimEnd: 28.0,
+            currentTime: 16.0,
+            metrics: [.gForce, .speed, .throttle]
+        )
+        XCTAssertEqual(slices.count, 3)
+        XCTAssertEqual(slices[0].metric, .gForce)
+        XCTAssertEqual(slices[1].metric, .speed)
+        XCTAssertEqual(slices[2].metric, .throttle)
+        XCTAssertFalse(slices[2].points.isEmpty)
+    }
 }
