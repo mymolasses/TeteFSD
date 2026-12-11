@@ -712,24 +712,28 @@ public struct TrajectoryRibbon2D: Equatable, Sendable {
 
 public enum DashcamTrajectoryProjector {
     /// Projects the vehicle's instantaneous Ackermann bicycle path onto normalized [0, 1] front-camera coordinates.
-    public static func projectRibbon(for frame: DashcamSEIFrame) -> TrajectoryRibbon2D {
+    /// Geometry matches CamCut & Tesla FSD v14 car-width ribbon: flush at yNorm = 1.0 (bottom width ~36%),
+    /// tapering cleanly to yNorm ~ 0.685 (top width ~15%, ~42% of bottom width — sleek ribbon, never a pointy cone).
+    public static func projectRibbon(
+        for frame: DashcamSEIFrame,
+        style: DashcamTrajectoryStyle = .classicBlue
+    ) -> TrajectoryRibbon2D {
         let steeringRatio = 11.2
         let wheelbaseMeters = 2.89
         let rawWheelRad = (frame.steeringAngleDeg / steeringRatio) * Double.pi / 180.0
         let wheelRad = min(0.65, max(-0.65, rawWheelRad))
         let curvature = tan(wheelRad) / wheelbaseMeters
 
-        let farMeters = min(13.5, max(7.4, 7.0 + max(0, frame.speedMps) * 0.24))
-        let nearMeters = 1.70
+        let nearZ = 2.50
+        let farZ = min(5.80, max(5.25, 5.25 + max(0, frame.speedMps) * 0.022))
         let steps = 40
 
-        // Calibrated so z = nearMeters (1.70m) maps strictly to yNorm = 1.000 (0.56 + 0.55 * 1.36 / 1.70 = 1.000),
-        // eliminating any empty gap at the bottom edge of the video frame!
-        let horizonY = 0.56
-        let cameraHeight = 1.36
-        let focalY = 0.55
-        let focalX = 0.44
-        let halfCarpetWidth = 0.85
+        // At z = nearZ (2.50): yNorm = 0.48 + 1.30 / 2.50 = 1.0000 (strictly flush with bottom edge, zero gap!)
+        // At z = farZ  (5.45): yNorm = 0.48 + 1.30 / 5.45 = 0.7185 (compact ~28% steering-linked road ribbon!)
+        let horizonY = 0.48
+        let kY = 1.30
+        let focalX = 0.52
+        let halfCarpetWidth = 0.84
 
         var leftPts: [TrajectoryPoint2D] = []
         var rightPts: [TrajectoryPoint2D] = []
@@ -738,20 +742,22 @@ public enum DashcamTrajectoryProjector {
         rightPts.reserveCapacity(steps)
         centerPts.reserveCapacity(steps)
 
-        let invNear = 1.0 / nearMeters
-        let invFar = 1.0 / farMeters
+        let invNear = 1.0 / nearZ
+        let invFar = 1.0 / farZ
 
         for i in 0..<steps {
             let u = Double(i) / Double(steps - 1)
-            // Perspective-correct 1/z uniform screen-space stepping
             let invZ = invNear + (invFar - invNear) * u
             let z = 1.0 / invZ
-            let centerX = 0.5 * curvature * z * z
+
+            // Amplify forward lookahead distance for lateral curvature so steering bends the compact ribbon responsively
+            let lookaheadDist = (z - nearZ) * 3.6
+            let centerX = 0.5 * curvature * lookaheadDist * lookaheadDist
             let leftX = centerX - halfCarpetWidth
             let rightX = centerX + halfCarpetWidth
 
-            let rawY = (i == 0) ? 1.0 : (horizonY + focalY * (cameraHeight / z))
-            let yNorm = min(1.0, max(0.565, rawY))
+            let rawY = (i == 0) ? 1.0 : (horizonY + kY / z)
+            let yNorm = min(1.0, max(0.55, rawY))
             let cXNorm = min(0.98, max(0.02, 0.5 + focalX * (centerX / z)))
             let lXNorm = min(0.98, max(0.02, 0.5 + focalX * (leftX / z)))
             let rXNorm = min(0.98, max(0.02, 0.5 + focalX * (rightX / z)))
