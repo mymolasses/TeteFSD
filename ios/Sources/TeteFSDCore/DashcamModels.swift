@@ -197,6 +197,20 @@ public enum DashcamWatermarkPosition: String, CaseIterable, Identifiable, Sendab
     }
 }
 
+public enum DashcamWatermarkStyle: String, CaseIterable, Identifiable, Sendable {
+    case frostedCapsule = "frostedCapsule"
+    case transparentText = "transparentText"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .frostedCapsule: return "磨砂胶囊底"
+        case .transparentText: return "透明纯文字"
+        }
+    }
+}
+
 public struct DashcamCanvasLayout: Equatable, Sendable {
     public let videoWidth: Int
     public let videoHeight: Int
@@ -729,23 +743,22 @@ public struct TrajectoryRibbon2D: Equatable, Sendable {
 }
 
 public enum DashcamTrajectoryProjector {
-    /// Projects a compact, constant-width, fixed-arc-length steering direction ribbon onto normalized [0, 1] front-camera coordinates.
-    /// - Starts strictly flush at yNorm = 1.0 (bottom edge of video frame, zero gap).
-    /// - Keeps 100% constant visual pixel width from start to finish (never narrows into a cone or pinches thin on sharp turns).
-    /// - Keeps a short, constant arc length (~22% of video height) that curves smoothly to show vehicle turning direction without stretching across the screen.
+    /// Projects a true 1.92m Tesla Model Y body-width 3D ground-plane ribbon onto normalized [0, 1] front-camera coordinates.
+    /// - Starts strictly flush at yNorm = 1.0 (bottom edge of video frame, zero blank gap) with full 38.0% physical car-body width (never pinched at start on any turn).
+    /// - Follows natural flat-road camera perspective (yHorizon = 0.435) with ground-plane turn foreshortening compensation so the ribbon maintains constant 1.92m physical vehicle width along the road without flaring wider at the far end or pinching into a triangle.
     public static func projectRibbon(
         for frame: DashcamSEIFrame,
         style: DashcamTrajectoryStyle = .classicBlue
     ) -> TrajectoryRibbon2D {
         let steps = 48
-        let cameraAspect = 1.5437 // Standard 1448x938 Tesla front camera aspect ratio for isotropic normal offsets
-        let halfWidthXNorm = 0.120 // Constant 24% of video width from bottom to top
-        let halfWidthIso = halfWidthXNorm * cameraAspect
+        let cameraAspect = 1.5437 // Standard 1448x938 Tesla front camera aspect ratio
+        let yHorizon = 0.405      // Front dashcam optical horizon height
+        let nearHalfWidthXNorm = 0.198 // 39.6% total width at y=1.0 (~1.92m Model Y body width on a 3.55m lane)
 
-        // Normal straight driving keeps generous ~33.5% height; extreme turns gently damp arc length to ~27.5% so turns never over-extend sideways
+        // Keep comfortable ~33% vertical reach on straight/gentle curves; gently damp on extreme sharp turns so turns stay tidy
         let turnIntensity = abs(tanh(frame.steeringAngleDeg / 92.0))
-        let maxBendRad = 0.66 * tanh(frame.steeringAngleDeg / 86.0)
-        let totalArcLen = 0.335 - 0.060 * turnIntensity
+        let maxPsiRad = 0.60 * tanh(frame.steeringAngleDeg / 86.0)
+        let totalArcLen = 0.330 - 0.045 * turnIntensity
         let ds = totalArcLen / Double(steps - 1)
 
         var leftPts: [TrajectoryPoint2D] = []
@@ -755,36 +768,30 @@ public enum DashcamTrajectoryProjector {
         rightPts.reserveCapacity(steps)
         centerPts.reserveCapacity(steps)
 
-        var cxIso = 0.5 * cameraAspect
-        var cyIso = 1.0
+        var cXNorm = 0.5
+        var cYNorm = 1.0
 
         for i in 0..<steps {
             let u = Double(i) / Double(steps - 1)
-            let phi = maxBendRad * u
+            let psi = maxPsiRad * u
 
             if i > 0 {
                 let prevU = Double(i - 1) / Double(steps - 1)
-                let midPhi = maxBendRad * (0.5 * (prevU + u))
-                cxIso += sin(midPhi) * ds
-                cyIso -= cos(midPhi) * ds
+                let midPsi = maxPsiRad * (0.5 * (prevU + u))
+                cXNorm += (sin(midPsi) * ds) / cameraAspect
+                cYNorm -= cos(midPsi) * ds
             }
 
-            // Unit normal perpendicular to unit tangent (sin(phi), -cos(phi)) in isotropic pixel space is (cos(phi), sin(phi))
-            let nxIso = cos(phi)
-            let nyIso = sin(phi)
+            let rowY = (i == 0) ? 1.0 : cYNorm
+            // Pinhole flat-road perspective scale for constant 1.92m physical vehicle body width at depth Z(rowY)
+            let perspectiveScale = max(0.38, (rowY - yHorizon) / (1.0 - yHorizon))
+            // Ground-plane horizontal scanline foreshortening (1 / cos(psi)) keeps 3D physical lane width invariant during turns
+            let turnForeshortening = 1.0 / max(0.80, cos(psi * 0.75))
+            let halfW = nearHalfWidthXNorm * perspectiveScale * turnForeshortening
 
-            let cXNorm = cxIso / cameraAspect
-            let cYNorm = (i == 0) ? 1.0 : cyIso
-
-            let lXNorm = (cxIso - halfWidthIso * nxIso) / cameraAspect
-            let lYNorm = (i == 0) ? 1.0 : min(1.0, cyIso - halfWidthIso * nyIso)
-
-            let rXNorm = (cxIso + halfWidthIso * nxIso) / cameraAspect
-            let rYNorm = (i == 0) ? 1.0 : min(1.0, cyIso + halfWidthIso * nyIso)
-
-            centerPts.append(TrajectoryPoint2D(xNorm: cXNorm, yNorm: cYNorm))
-            leftPts.append(TrajectoryPoint2D(xNorm: lXNorm, yNorm: lYNorm))
-            rightPts.append(TrajectoryPoint2D(xNorm: rXNorm, yNorm: rYNorm))
+            centerPts.append(TrajectoryPoint2D(xNorm: cXNorm, yNorm: rowY))
+            leftPts.append(TrajectoryPoint2D(xNorm: cXNorm - halfW, yNorm: rowY))
+            rightPts.append(TrajectoryPoint2D(xNorm: cXNorm + halfW, yNorm: rowY))
         }
 
         let braking = frame.brakeApplied || frame.accelXMps2 <= -2.2

@@ -74,9 +74,11 @@ struct ChargesTabView: View {
                     .foregroundStyle(TetePalette.textPrimary)
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    Text("\(chg.startDate.formatted(.dateTime.year().month().day().hour().minute())) · \(chg.durationMin) 分钟")
+                    Text(formatChargeTimeRange(chg))
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(TetePalette.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     if let addedKm = chg.addedRangeKm, addedKm >= 1 {
                         Text(String(format: "+%.0f km", addedKm))
                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
@@ -102,5 +104,27 @@ struct ChargesTabView: View {
         }
         .contentShape(Rectangle())
         .surfaceCard(padding: 16)
+    }
+
+    private func formatChargeTimeRange(_ chg: ChargeRecord) -> String {
+        let cal = Calendar.current
+        let startFmt = DateFormatter()
+        startFmt.locale = Locale(identifier: "zh_CN")
+        startFmt.dateFormat = "yyyy/MM/dd HH:mm"
+        let startStr = startFmt.string(from: chg.startDate)
+
+        let resolvedEnd: Date? = chg.endDate ?? (chg.durationMin > 0 ? chg.startDate.addingTimeInterval(Double(chg.durationMin) * 60.0) : nil)
+        guard let end = resolvedEnd else {
+            return "\(startStr) ~ 充电中"
+        }
+
+        let endFmt = DateFormatter()
+        endFmt.locale = Locale(identifier: "zh_CN")
+        if cal.isDate(chg.startDate, inSameDayAs: end) {
+            endFmt.dateFormat = "HH:mm"
+        } else {
+            endFmt.dateFormat = "MM/dd HH:mm"
+        }
+        return "\(startStr) - \(endFmt.string(from: end))"
     }
 }

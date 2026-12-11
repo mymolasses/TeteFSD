@@ -9,6 +9,7 @@ struct OverviewTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("tetefsd.themeMode") private var themeModeRaw: String = AppThemeMode.system.rawValue
     @State private var showFSDBreakdownNote = false
+    @State private var mapRecenterTrigger: Int = 0
 
     var body: some View {
         NavigationStack {
@@ -40,7 +41,7 @@ struct OverviewTabView: View {
         return HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text(ov?.carName ?? "Model Y")
+                    Text(store.displayCarName)
                         .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(TetePalette.textPrimary)
                     if let sw = ov?.softwareVersion, !sw.isEmpty {
@@ -256,6 +257,14 @@ struct OverviewTabView: View {
                         }
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(TetePalette.textSecondary)
+
+                        HStack {
+                            Text(String(format: "开启遥测后总里程 %.1f km", trackedTotal > 0 ? trackedTotal : computedLocalTrackedTotalKm))
+                            Spacer()
+                            Text(String(format: "启用后实际总里程 %.1f km", totalKm))
+                        }
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(TetePalette.textTertiary)
                     }
                 }
                 .contentShape(Rectangle())
@@ -501,13 +510,38 @@ struct OverviewTabView: View {
                         .foregroundStyle(TetePalette.textTertiary)
                 }
             }
-            SinglePinMapView(
-                coordinate: coord,
-                title: store.overview?.carName ?? "Model Y",
-                isDark: colorScheme == .dark
-            )
-            .frame(height: 176)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            ZStack(alignment: .bottomTrailing) {
+                SinglePinMapView(
+                    coordinate: coord,
+                    title: store.displayCarName,
+                    isDark: colorScheme == .dark,
+                    recenterTrigger: mapRecenterTrigger
+                )
+                .frame(height: 186)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                Button {
+                    #if os(iOS)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    mapRecenterTrigger &+= 1
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "location.fill")
+                            .font(.system(size: 11.5, weight: .bold))
+                        Text("定位车辆")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(TetePalette.card.opacity(0.94), in: Capsule())
+                    .overlay(Capsule().stroke(TetePalette.hairline, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.14), radius: 6, x: 0, y: 2)
+                }
+                .buttonStyle(PressableScaleStyle())
+                .padding(10)
+            }
         }
         .surfaceCard(padding: 16)
     }

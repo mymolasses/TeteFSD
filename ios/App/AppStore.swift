@@ -12,6 +12,9 @@ final class AppStore: ObservableObject {
     @Published var config: AppConfiguration {
         didSet { saveConfig() }
     }
+    @Published var customCarName: String {
+        didSet { UserDefaults.standard.set(customCarName, forKey: customCarNameKey) }
+    }
     @Published var selectedTab: Int = 0
     @Published var overview: VehicleOverview?
     @Published var drives: [DriveRecord] = []
@@ -30,7 +33,14 @@ final class AppStore: ObservableObject {
     let companion = CompanionClient()
 
     private let configKey = "tetefsd.appConfig.v1"
+    private let customCarNameKey = "tetefsd.customCarName.v1"
     private let cacheFileName = "tetefsd_dashboard_cache_v1.json"
+
+    var displayCarName: String {
+        let trimmed = customCarName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return overview?.carName ?? "Model Y"
+    }
     private var sseTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     #if os(iOS)
@@ -76,6 +86,7 @@ final class AppStore: ObservableObject {
     }
 
     init() {
+        self.customCarName = UserDefaults.standard.string(forKey: "tetefsd.customCarName.v1") ?? ""
         if let raw = UserDefaults.standard.data(forKey: "tetefsd.appConfig.v1"),
            let decoded = try? JSONDecoder().decode(AppConfiguration.self, from: raw) {
             self.config = decoded

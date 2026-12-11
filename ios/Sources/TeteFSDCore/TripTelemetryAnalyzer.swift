@@ -88,7 +88,7 @@ public enum TeslaFirmwareFSDMapper {
         return "FSD v\(trimmed)"
     }
 
-    /// Resolves the exact vehicle firmware & FSD version active at `clipDate` for video watermark rendering.
+    /// Resolves the exact vehicle firmware & FSD version active at `clipDate` for video watermark rendering, supporting custom field combinations.
     public static func resolveVideoWatermark(
         clipDate: Date?,
         mp4SoftwareTag: String? = nil,
@@ -97,7 +97,10 @@ public enum TeslaFirmwareFSDMapper {
         fallbackFirmware: String?,
         fallbackFSD: String?,
         fsdActivatedAt: Date?,
-        carName: String? = nil
+        carName: String? = nil,
+        includeCarName: Bool = true,
+        includeFirmware: Bool = true,
+        includeFSD: Bool = true
     ) -> String {
         let sortedUpdates = updates.sorted { $0.startDate > $1.startDate }
 
@@ -146,17 +149,23 @@ public enum TeslaFirmwareFSDMapper {
         }
 
         var parts: [String] = []
-        if let name = carName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+        if includeCarName, let name = carName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             parts.append(name)
         }
-        if let fw = resolvedFirmware {
+        if includeFirmware, let fw = resolvedFirmware {
             parts.append("车机 \(fw)")
         }
-        if let fsd = resolvedFSDBadge {
+        if includeFSD, let fsd = resolvedFSDBadge {
             parts.append(fsd)
         }
 
         if parts.isEmpty {
+            if let name = carName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, includeCarName {
+                return name
+            }
+            if let fw = resolvedFirmware {
+                return "车机 \(fw)"
+            }
             if let fb = formatFSDBadge(fallbackFSD) {
                 return fb
             }

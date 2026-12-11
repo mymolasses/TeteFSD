@@ -433,6 +433,20 @@ final class TeteFSDCoreTests: XCTestCase {
         )
         XCTAssertEqual(postFSDWatermark, "Model Y  ·  车机 2026.26.200.11  ·  FSD v14.3.8")
 
+        let customComboWatermark = TeslaFirmwareFSDMapper.resolveVideoWatermark(
+            clipDate: clipDate,
+            updates: updates,
+            drives: [],
+            fallbackFirmware: nil,
+            fallbackFSD: nil,
+            fsdActivatedAt: actAt,
+            carName: "大白 Model Y",
+            includeCarName: true,
+            includeFirmware: false,
+            includeFSD: true
+        )
+        XCTAssertEqual(customComboWatermark, "大白 Model Y  ·  FSD v14.3.8")
+
         let preFSDClipDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp("2026-10-05_09-10-00-front.mp4", timeZone: cal.timeZone)
         let preFSDWatermark = TeslaFirmwareFSDMapper.resolveVideoWatermark(
             clipDate: preFSDClipDate,

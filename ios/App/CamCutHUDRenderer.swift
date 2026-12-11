@@ -50,7 +50,8 @@ enum CamCutHUDRenderer {
         bottomChartMode: DashcamBottomChartMode,
         layout: DashcamMultiCamLayout,
         watermarkText: String? = nil,
-        watermarkPosition: DashcamWatermarkPosition = .topRight
+        watermarkPosition: DashcamWatermarkPosition = .topRight,
+        watermarkStyle: DashcamWatermarkStyle = .frostedCapsule
     ) {
         guard totalCanvasSize.width > 20, totalCanvasSize.height > 20 else { return }
 
@@ -123,6 +124,7 @@ enum CamCutHUDRenderer {
                 videoStageRect: videoStageRect,
                 text: wm,
                 watermarkPos: watermarkPosition,
+                watermarkStyle: watermarkStyle,
                 statusBarPos: position,
                 hasFloatingTopLeftChart: (!validSlices.isEmpty && chartPlacement == .floatingOverlay),
                 layout: layout,
@@ -191,26 +193,39 @@ enum CamCutHUDRenderer {
         videoStageRect: CGRect,
         text: String,
         watermarkPos: DashcamWatermarkPosition,
+        watermarkStyle: DashcamWatermarkStyle,
         statusBarPos: DashcamStatusBarPosition,
         hasFloatingTopLeftChart: Bool,
         layout: DashcamMultiCamLayout,
         isAutonomous: Bool,
         scale s: CGFloat
     ) {
-        let font = UIFont.monospacedDigitSystemFont(ofSize: 9.8 * s, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [
+        let isPlainText = (watermarkStyle == .transparentText)
+        let font = UIFont.monospacedDigitSystemFont(
+            ofSize: (isPlainText ? 10.6 : 9.8) * s,
+            weight: isPlainText ? .bold : .semibold
+        )
+        var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: UIColor(white: 0.96, alpha: 0.94)
+            .foregroundColor: UIColor(white: isPlainText ? 0.99 : 0.96, alpha: isPlainText ? 0.96 : 0.94)
         ]
+        if isPlainText {
+            let textShadow = NSShadow()
+            textShadow.shadowColor = UIColor.black.withAlphaComponent(0.82)
+            textShadow.shadowOffset = CGSize(width: 0, height: 1.1 * s)
+            textShadow.shadowBlurRadius = 3.6 * s
+            attrs[.shadow] = textShadow
+        }
         let nsText = text as NSString
         let textSz = nsText.size(withAttributes: attrs)
 
         let dotD = 5.4 * s
-        let padX = 8.5 * s
-        let padY = 4.5 * s
+        let padX = isPlainText ? (2.0 * s) : (8.5 * s)
+        let padY = isPlainText ? (2.0 * s) : (4.5 * s)
         let gap = 5.5 * s
-        let pillW = min(videoStageRect.width - 20 * s, padX * 2 + dotD + gap + textSz.width)
-        let pillH = max(18.0 * s, textSz.height + padY * 2)
+        let contentW = isPlainText ? (padX * 2 + textSz.width) : (padX * 2 + dotD + gap + textSz.width)
+        let pillW = min(videoStageRect.width - 20 * s, contentW)
+        let pillH = max((isPlainText ? 15.0 : 18.0) * s, textSz.height + padY * 2)
         let margin = 10.5 * s
 
         var x: CGFloat
@@ -250,9 +265,21 @@ enum CamCutHUDRenderer {
         }
 
         let pillRect = CGRect(x: x, y: y, width: pillW, height: pillH)
-        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2.0)
-
         ctx.saveGState()
+
+        if isPlainText {
+            let textRect = CGRect(
+                x: pillRect.minX + padX,
+                y: pillRect.midY - textSz.height / 2.0,
+                width: max(10, pillRect.width - padX * 2),
+                height: textSz.height
+            )
+            nsText.draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+            ctx.restoreGState()
+            return
+        }
+
+        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2.0)
         ctx.setShadow(offset: CGSize(width: 0, height: 2 * s), blur: 6 * s, color: UIColor.black.withAlphaComponent(0.28).cgColor)
         ctx.setFillColor(UIColor(red: 10/255, green: 13/255, blue: 19/255, alpha: 0.58).cgColor)
         ctx.addPath(pillPath.cgPath)

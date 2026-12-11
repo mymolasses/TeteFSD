@@ -34,20 +34,29 @@ struct DriveDetailView: View {
         let stats = deepStats
         let traffic = trafficReport
 
-        return ScrollView {
-            VStack(spacing: 16) {
-                routeMapSection(stats: stats)
-                fsdBreakdownCard
-                if !track.isEmpty {
-                    trafficEfficiencyEntryCard(report: traffic)
-                }
-                driveStatsBentoCard(stats: stats)
-                if !track.isEmpty {
-                    multiTelemetryChartCard(stats: stats)
+        return GeometryReader { viewportGeo in
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        routeMapSection(
+                            stats: stats,
+                            viewportHeight: viewportGeo.size.height,
+                            scrollProxy: scrollProxy
+                        )
+                        .id("driveDetailMapTop")
+                        fsdBreakdownCard
+                        if !track.isEmpty {
+                            trafficEfficiencyEntryCard(report: traffic)
+                        }
+                        driveStatsBentoCard(stats: stats)
+                        if !track.isEmpty {
+                            multiTelemetryChartCard(stats: stats)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
         }
         .background(TetePalette.canvas.ignoresSafeArea())
         .navigationTitle("行程详情")
@@ -64,8 +73,14 @@ struct DriveDetailView: View {
 
     // MARK: - 1. Speed-Colored Gradient Route Map with 起 / 终 / 极速 Pins
 
-    private func routeMapSection(stats: DriveDeepStats) -> some View {
-        let mapH: CGFloat = isMapExpanded ? 410 : 265
+    private func routeMapSection(
+        stats: DriveDeepStats,
+        viewportHeight: CGFloat,
+        scrollProxy: ScrollViewProxy
+    ) -> some View {
+        // Expanded mode fills the upper viewport so ONLY the FSD 智驾统计 card (~152pt + spacing) sits visible below the map!
+        let expandedMapH = max(475, viewportHeight - 178)
+        let mapH: CGFloat = isMapExpanded ? expandedMapH : 265
         return ZStack(alignment: .bottomLeading) {
             if track.count >= 2 {
                 #if os(iOS)
@@ -109,8 +124,14 @@ struct DriveDetailView: View {
         .overlay(alignment: .topTrailing) {
             if track.count >= 2 {
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    #if os(iOS)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
                         isMapExpanded.toggle()
+                        if isMapExpanded {
+                            scrollProxy.scrollTo("driveDetailMapTop", anchor: .top)
+                        }
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -654,22 +675,52 @@ struct SinglePinMapView: UIViewRepresentable {
     let coordinate: CLLocationCoordinate2D
     let title: String
     let isDark: Bool
+    var recenterTrigger: Int = 0
+
+    final class Coordinator {
+        var lastLat: Double?
+        var lastLon: Double?
+        var lastTrigger: Int = 0
+        let annotation = MKPointAnnotation()
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.isRotateEnabled = false
+        map.addAnnotation(context.coordinator.annotation)
         return map
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
         map.overrideUserInterfaceStyle = isDark ? .dark : .light
-        map.removeAnnotations(map.annotations)
-        let ann = MKPointAnnotation()
-        ann.coordinate = coordinate
-        ann.title = title
-        map.addAnnotation(ann)
-        let region = MKCoordinateRegion(center: coordinate, span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012))
-        map.setRegion(region, animated: false)
+        let coord = context.coordinator
+        coord.annotation.coordinate = coordinate
+        coord.annotation.title = title
+
+        let coordChanged: Bool = {
+            guard let lat = coord.lastLat, let lon = coord.lastLon else { return true }
+            return abs(lat - coordinate.latitude) > 0.00005 || abs(lon - coordinate.longitude) > 0.00005
+        }()
+        let triggerFired = (recenterTrigger != coord.lastTrigger)
+
+        if coordChanged || triggerFired {
+            let isFirstLoad = (coord.lastLat == nil)
+            coord.lastLat = coordinate.latitude
+            coord.lastLon = coordinate.longitude
+            coord.lastTrigger = recenterTrigger
+            let region = MKCoordinateRegion(
+                center: coordinate,
+                span: MKCoordinateSpan(latitudeDelta: 0.010, longitudeDelta: 0.010)
+            )
+            map.setRegion(region, animated: !isFirstLoad)
+            if triggerFired {
+                map.selectAnnotation(coord.annotation, animated: true)
+            }
+        }
     }
 }
 

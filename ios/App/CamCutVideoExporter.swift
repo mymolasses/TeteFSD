@@ -68,6 +68,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
     let bottomChartMode: DashcamBottomChartMode
     let watermarkText: String?
     let watermarkPosition: DashcamWatermarkPosition
+    let watermarkStyle: DashcamWatermarkStyle
 
     init(
         timeRange: CMTimeRange,
@@ -89,7 +90,8 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
         watermarkText: String?,
-        watermarkPosition: DashcamWatermarkPosition
+        watermarkPosition: DashcamWatermarkPosition,
+        watermarkStyle: DashcamWatermarkStyle = .frostedCapsule
     ) {
         self.timeRange = timeRange
         self.bindings = bindings
@@ -111,6 +113,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         self.bottomChartMode = bottomChartMode
         self.watermarkText = watermarkText
         self.watermarkPosition = watermarkPosition
+        self.watermarkStyle = watermarkStyle
         self.requiredSourceTrackIDs = bindings.map { NSNumber(value: $0.trackID) }
         super.init()
     }
@@ -318,7 +321,8 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                         bottomChartMode: instruction.bottomChartMode,
                         layout: instruction.layout,
                         watermarkText: instruction.watermarkText,
-                        watermarkPosition: instruction.watermarkPosition
+                        watermarkPosition: instruction.watermarkPosition,
+                        watermarkStyle: instruction.watermarkStyle
                     )
                     UIGraphicsPopContext()
                 }
@@ -400,6 +404,7 @@ enum CamCutVideoExporter {
         bottomChartMode: DashcamBottomChartMode,
         watermarkText: String? = nil,
         watermarkPosition: DashcamWatermarkPosition = .topRight,
+        watermarkStyle: DashcamWatermarkStyle = .frostedCapsule,
         onProgress: @Sendable @escaping (Double) -> Void
     ) async throws -> URL {
         guard let primaryInput = slotInputs.first else {
@@ -528,7 +533,8 @@ enum CamCutVideoExporter {
             chartPlacement: chartPlacement,
             bottomChartMode: bottomChartMode,
             watermarkText: watermarkText,
-            watermarkPosition: watermarkPosition
+            watermarkPosition: watermarkPosition,
+            watermarkStyle: watermarkStyle
         )
 
         let videoComp = AVMutableVideoComposition()

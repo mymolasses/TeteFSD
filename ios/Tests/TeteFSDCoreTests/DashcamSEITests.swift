@@ -241,13 +241,18 @@ final class DashcamSEITests: XCTestCase {
         var sharpLeft = straightFSD
         sharpLeft.steeringAngleDeg = -160.0
         let sharpRibbon = DashcamTrajectoryProjector.projectRibbon(for: sharpLeft)
-        // Verify constant visual pixel width on sharp -160 deg turn (top perpendicular width == bottom width!)
-        let aspect = 1.5437
-        let botW = hypot((sharpRibbon.rightEdge.first!.xNorm - sharpRibbon.leftEdge.first!.xNorm) * aspect,
-                         sharpRibbon.rightEdge.first!.yNorm - sharpRibbon.leftEdge.first!.yNorm)
-        let topW = hypot((sharpRibbon.rightEdge.last!.xNorm - sharpRibbon.leftEdge.last!.xNorm) * aspect,
-                         sharpRibbon.rightEdge.last!.yNorm - sharpRibbon.leftEdge.last!.yNorm)
-        XCTAssertEqual(botW, topW, accuracy: 0.002)
+        // Verify start width matches 38.0% physical 1.92m vehicle body width invariant on sharp turns (never narrows at start!)
+        // and follows true 3D road perspective (start width > far width, far width >= 16% so it never pinches into a sharp cone)
+        let straightStartW = straightRibbon.rightEdge.first!.xNorm - straightRibbon.leftEdge.first!.xNorm
+        let straightEndW = straightRibbon.rightEdge.last!.xNorm - straightRibbon.leftEdge.last!.xNorm
+        let sharpStartW = sharpRibbon.rightEdge.first!.xNorm - sharpRibbon.leftEdge.first!.xNorm
+        let sharpEndW = sharpRibbon.rightEdge.last!.xNorm - sharpRibbon.leftEdge.last!.xNorm
+        XCTAssertEqual(straightStartW, 0.396, accuracy: 0.002)
+        XCTAssertEqual(sharpStartW, straightStartW, accuracy: 0.001)
+        XCTAssertGreaterThan(straightStartW, straightEndW)
+        XCTAssertGreaterThan(sharpStartW, sharpEndW)
+        XCTAssertGreaterThan(straightEndW, 0.16)
+        XCTAssertGreaterThan(sharpEndW, 0.18)
     }
 
     func testGroupsTeslaCamUSBDirectoryClipsByTimestampPrefix() {

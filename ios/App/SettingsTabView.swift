@@ -46,8 +46,8 @@ struct SettingsTabView: View {
     }
 
     private var themeCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("外观模式")
+        VStack(alignment: .leading, spacing: 14) {
+            Text("外观与车辆名称")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(TetePalette.textPrimary)
 
@@ -78,6 +78,29 @@ struct SettingsTabView: View {
             }
             .padding(4)
             .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("自定义车辆显示名称（首页与视频水印同步生效）")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Spacer()
+                    if !store.customCarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("恢复原名") {
+                            store.customCarName = ""
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                        .buttonStyle(.plain)
+                    }
+                }
+                TextField(store.overview?.carName ?? "Model Y", text: $store.customCarName)
+                    .font(.system(size: 14))
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
         }
         .surfaceCard(padding: 18)
     }
@@ -398,8 +421,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.0"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "16"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.1"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "17"
         return "v\(ver) (Build \(build))"
     }
 

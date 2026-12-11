@@ -137,6 +137,7 @@ struct FSDAnalyticsView: View {
     private func spotlightCard(_ bucket: FSDPeriodBucket) -> some View {
         let canGoOlder = activeIndex + 1 < periodBuckets.count
         let canGoNewer = activeIndex > 0
+        let actual = rawActualMileageAndCount(for: bucket)
 
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -144,7 +145,7 @@ struct FSDAnalyticsView: View {
                     Text(bucket.title)
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text("共 \(bucket.totalDrives) 段行程 · \(formatDuration(bucket.durationMin))")
+                    Text("开启遥测 \(bucket.trackedDrives) 段 · 实际共 \(actual.count) 段 · \(formatDuration(bucket.durationMin))")
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(TetePalette.textSecondary)
                 }
@@ -177,13 +178,9 @@ struct FSDAnalyticsView: View {
                                 .font(.system(size: 20, weight: .semibold, design: .rounded))
                         }
                         .foregroundStyle(TetePalette.accent)
-                        Text(
-                            bucket.untrackedKm > 0.05
-                                ? String(format: "已开遥测行程 FSD 占比（%d 段 · %.1f km）", bucket.trackedDrives, bucket.trackedDistanceKm)
-                                : "本期遥测 FSD 智驾占比（共 \(bucket.trackedDrives) 段）"
-                        )
-                        .font(.system(size: 12))
-                        .foregroundStyle(TetePalette.textSecondary)
+                        Text(String(format: "开启遥测后 FSD 占比（%d 段已遥测）", bucket.trackedDrives))
+                            .font(.system(size: 12))
+                            .foregroundStyle(TetePalette.textSecondary)
                     } else {
                         Text("--")
                             .font(.system(size: 38, weight: .bold, design: .rounded))
@@ -198,17 +195,36 @@ struct FSDAnalyticsView: View {
                     Text(String(format: "FSD %.1f km", bucket.fsdKm))
                         .font(.system(size: 17, weight: .bold).monospacedDigit())
                         .foregroundStyle(bucket.trackedDrives > 0 ? TetePalette.accent : TetePalette.textSecondary)
-                    Text(
-                        (bucket.trackedDrives > 0 && bucket.untrackedKm > 0.05)
-                            ? String(format: "已遥测 %.1f km（全期 %.1f km）", bucket.trackedDistanceKm, bucket.totalDistanceKm)
-                            : String(format: "总里程 %.1f km", bucket.totalDistanceKm)
-                    )
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
+                    Text(String(format: "遥测后 %.1f km · 实际 %.1f km", bucket.trackedDistanceKm, actual.km))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
                 }
             }
 
             segmentedCompositionBar(bucket: bucket)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("开启遥测后总里程")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(String(format: "%.1f km（%d 段）", bucket.trackedDistanceKm, bucket.trackedDrives))
+                        .font(.system(size: 13, weight: .bold).monospacedDigit())
+                        .foregroundStyle(TetePalette.accent)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text("本期实际总里程")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(String(format: "%.1f km（共 %d 段）", actual.km, actual.count))
+                        .font(.system(size: 13, weight: .bold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             HStack {
                 miniStatItem(label: "FSD 智驾", value: String(format: "%.1f km", bucket.fsdKm), tint: TetePalette.accent)
@@ -304,8 +320,13 @@ struct FSDAnalyticsView: View {
 
     private var allTimeHeroCard: some View {
         let b = allTimeBucket
+        let sum = store.fsdSummary
         let pct = b.fsdPercentage ?? 0
         let actDate = store.fsdActivatedDateString
+        let trackedTotalKm = sum?.trackedTotalKm ?? store.drives.filter { $0.fsdKm != nil }.map(\.distanceKm).reduce(0, +)
+        let trackedFsdKm = sum?.trackedFsdKm ?? store.drives.compactMap(\.fsdKm).reduce(0, +)
+        let trackedCnt = sum?.trackedDrives ?? store.drives.filter { $0.fsdKm != nil }.count
+        let actualVehicleOdo = sum?.currentOdometerKm ?? store.overview?.odometerKm ?? store.drives.map(\.distanceKm).reduce(0, +)
 
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -344,7 +365,7 @@ struct FSDAnalyticsView: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text(String(format: "%.1f km", b.fsdKm))
+                    Text(String(format: "FSD %.1f km", b.fsdKm))
                         .font(.system(size: 18, weight: .bold).monospacedDigit())
                         .foregroundStyle(TetePalette.textPrimary)
                     Text(String(format: "启用后总行驶 %.1f km", b.totalDistanceKm))
@@ -354,43 +375,107 @@ struct FSDAnalyticsView: View {
             }
 
             segmentedCompositionBar(bucket: b)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("开启遥测后总里程")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(String(format: "%.1f km（%d段 · FSD %.1f km）", trackedTotalKm, trackedCnt, trackedFsdKm))
+                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(TetePalette.accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text("整车实际总里程")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Text(String(format: "%.1f km", actualVehicleOdo))
+                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .surfaceCard(padding: 20)
+    }
+
+    private struct AllTimeTileData: Identifiable {
+        let id: Int
+        let title: String
+        let value: String
+        let sub: String
     }
 
     private var allTimeBentoGrid: some View {
         let b = allTimeBucket
         let sum = store.fsdSummary
-        let trackedCnt = sum?.trackedDrives ?? b.trackedDrives
-        let untrackedFsd = sum?.untrackedFsdKm ?? 0
+        let localTrackedDrives = store.drives.filter { $0.fsdKm != nil }
+        let trackedCnt = sum?.trackedDrives ?? localTrackedDrives.count
+        let trackedTotalKm = sum?.trackedTotalKm ?? localTrackedDrives.map(\.distanceKm).reduce(0, +)
+        let trackedFsdKm = sum?.trackedFsdKm ?? localTrackedDrives.compactMap(\.fsdKm).reduce(0, +)
+        let untrackedFsd = sum?.untrackedFsdKm ?? max(0, b.fsdKm - trackedFsdKm)
         let startOdo = sum?.fsdActivatedOdometerKm
         let currOdo = sum?.currentOdometerKm
+        let actualVehicleOdo = currOdo ?? store.overview?.odometerKm ?? store.drives.map(\.distanceKm).reduce(0, +)
+        let preExcl = sum?.preFsdExcludedKm ?? activationFilterResult.excludedKm
 
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            bentoTile(
-                title: store.fsdActivatedAt != nil ? "启用以来总行驶里程" : "全量历史总里程",
+        let tiles: [AllTimeTileData] = [
+            AllTimeTileData(
+                id: 0,
+                title: "开启遥测后总里程",
+                value: String(format: "%.1f km", trackedTotalKm),
+                sub: String(format: "已遥测 %d 段 · FSD %.1f km", trackedCnt, trackedFsdKm)
+            ),
+            AllTimeTileData(
+                id: 1,
+                title: store.fsdActivatedAt != nil ? "FSD 启用后总里程" : "纳入统计总里程",
                 value: String(format: "%.1f km", b.totalDistanceKm),
                 sub: (startOdo != nil && currOdo != nil)
                     ? String(format: "表显 %.0f → %.0f km", startOdo!, currOdo!)
-                    : "共 \(b.totalDrives) 段行程"
-            )
-            bentoTile(
+                    : "共 \(b.totalDrives) 段开通后行程"
+            ),
+            AllTimeTileData(
+                id: 2,
+                title: "车辆实际总里程",
+                value: String(format: "%.1f km", actualVehicleOdo),
+                sub: preExcl > 0.5
+                    ? String(format: "含开通前已剔除 %.0f km", preExcl)
+                    : "历史记录共 \(store.drives.count) 段"
+            ),
+            AllTimeTileData(
+                id: 3,
                 title: "启用以来 FSD 里程",
                 value: String(format: "%.1f km", b.fsdKm),
                 sub: untrackedFsd > 0
-                    ? String(format: "含未开遥测期 %.1f km + 单程 %d 段", untrackedFsd, trackedCnt)
+                    ? String(format: "未开遥测 %.1f + 遥测后 %.1f km", untrackedFsd, trackedFsdKm)
                     : "单程遥测已覆盖 \(trackedCnt) 段"
-            )
-            bentoTile(
-                title: "启用以来人工驾驶",
-                value: b.trackedDistanceKm > 0 ? String(format: "%.1f km", b.manualKm) : "--",
-                sub: b.trackedDistanceKm > 0 ? String(format: "人工占比 %.1f%%", max(0, 100.0 - (b.fsdPercentage ?? 0))) : "等待首段遥测行程"
-            )
-            bentoTile(
+            ),
+            AllTimeTileData(
+                id: 4,
+                title: "开启遥测后人工驾驶",
+                value: trackedTotalKm > 0 ? String(format: "%.1f km", max(0, trackedTotalKm - trackedFsdKm)) : "--",
+                sub: trackedTotalKm > 0
+                    ? String(format: "遥测期 FSD 占比 %.1f%%", min(100.0, trackedFsdKm / trackedTotalKm * 100.0))
+                    : "等待首段遥测行程"
+            ),
+            AllTimeTileData(
+                id: 5,
                 title: "启用后记录时长",
                 value: formatDuration(b.durationMin),
                 sub: "已同步 \(b.totalDrives) 段开通后行程"
             )
+        ]
+
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            ForEach(tiles) { tile in
+                bentoTile(title: tile.title, value: tile.value, sub: tile.sub)
+            }
         }
     }
 
@@ -690,13 +775,14 @@ struct FSDAnalyticsView: View {
     }
 
     private func bucketRowCard(_ bucket: FSDPeriodBucket, isSelected: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let actual = rawActualMileageAndCount(for: bucket)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(bucket.title)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text("\(bucket.totalDrives) 段行程 · \(formatDuration(bucket.durationMin))")
+                    Text("遥测 \(bucket.trackedDrives) 段 / 实际 \(actual.count) 段 · \(formatDuration(bucket.durationMin))")
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(TetePalette.textSecondary)
                 }
@@ -717,13 +803,9 @@ struct FSDAnalyticsView: View {
                             .background(TetePalette.emerald.opacity(0.13), in: Capsule())
                             .foregroundStyle(TetePalette.emerald)
                     }
-                    Text(
-                        (bucket.trackedDrives > 0 && bucket.untrackedKm > 0.05)
-                            ? String(format: "已遥测 %.1f km · 全期 %.1f km", bucket.trackedDistanceKm, bucket.totalDistanceKm)
-                            : String(format: "总里程 %.1f km", bucket.totalDistanceKm)
-                    )
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
+                    Text(String(format: "遥测后 %.1f km · 实际 %.1f km", bucket.trackedDistanceKm, actual.km))
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
                 }
             }
 
@@ -855,6 +937,37 @@ struct FSDAnalyticsView: View {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy.MM.dd"
         return "\(fmt.string(from: oldest)) — \(fmt.string(from: newest))"
+    }
+
+    private func rawActualMileageAndCount(for bucket: FSDPeriodBucket) -> (km: Double, count: Int) {
+        let cal = Calendar.current
+        var totalKm = 0.0
+        var cnt = 0
+        for drv in store.drives {
+            let comps = cal.dateComponents([.year, .month, .day], from: drv.startDate)
+            let y = comps.year ?? 1970
+            let m = comps.month ?? 1
+            let d = comps.day ?? 1
+            let key: String
+            switch selectedPeriod {
+            case .daily:
+                key = String(format: "%04d-%02d-%02d", y, m, d)
+            case .monthly:
+                key = String(format: "%04d-%02d", y, m)
+            case .yearly:
+                key = String(format: "%04d", y)
+            case .allTime:
+                key = bucket.id
+            }
+            if key == bucket.id {
+                totalKm += drv.distanceKm
+                cnt += 1
+            }
+        }
+        if cnt == 0 {
+            return (bucket.totalDistanceKm, bucket.totalDrives)
+        }
+        return (max(bucket.totalDistanceKm, totalKm), max(bucket.totalDrives, cnt))
     }
 
     private func formatDuration(_ minutes: Int) -> String {

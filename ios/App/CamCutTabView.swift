@@ -343,6 +343,7 @@ final class CamCutStudioViewModel: ObservableObject {
         bottomChartMode: DashcamBottomChartMode,
         watermarkText: String?,
         watermarkPosition: DashcamWatermarkPosition,
+        watermarkStyle: DashcamWatermarkStyle,
         onToast: @escaping (String, Bool) -> Void
     ) async {
         guard !isDemoMode else {
@@ -383,7 +384,8 @@ final class CamCutStudioViewModel: ObservableObject {
                 chartPlacement: chartPlacement,
                 bottomChartMode: bottomChartMode,
                 watermarkText: watermarkText,
-                watermarkPosition: watermarkPosition
+                watermarkPosition: watermarkPosition,
+                watermarkStyle: watermarkStyle
             ) { [weak self] prog in
                 Task { @MainActor [weak self] in
                     self?.exportProgress = prog
@@ -535,6 +537,10 @@ struct CamCutTabView: View {
     @AppStorage("tetefsd.camcut.aspectMode") private var aspectModeRaw: String = DashcamAspectMode.autoMobile.rawValue
     @AppStorage("tetefsd.camcut.showWatermark") private var showVersionWatermark: Bool = true
     @AppStorage("tetefsd.camcut.watermarkPos") private var watermarkPosRaw: String = DashcamWatermarkPosition.topRight.rawValue
+    @AppStorage("tetefsd.camcut.watermarkStyle") private var watermarkStyleRaw: String = DashcamWatermarkStyle.frostedCapsule.rawValue
+    @AppStorage("tetefsd.camcut.wmShowCar") private var wmShowCarName: Bool = true
+    @AppStorage("tetefsd.camcut.wmShowFW") private var wmShowFirmware: Bool = true
+    @AppStorage("tetefsd.camcut.wmShowFSD") private var wmShowFSD: Bool = true
     @AppStorage("tetefsd.camcut.customWatermark") private var customWatermarkText: String = ""
 
     private enum ImportSheet: Identifiable {
@@ -570,6 +576,10 @@ struct CamCutTabView: View {
         DashcamWatermarkPosition(rawValue: watermarkPosRaw) ?? .topRight
     }
 
+    private var watermarkStyle: DashcamWatermarkStyle {
+        DashcamWatermarkStyle(rawValue: watermarkStyleRaw) ?? .frostedCapsule
+    }
+
     private var autoDetectedWatermarkText: String {
         TeslaFirmwareFSDMapper.resolveVideoWatermark(
             clipDate: vm.isDemoMode ? nil : vm.activeClipDate,
@@ -579,7 +589,10 @@ struct CamCutTabView: View {
             fallbackFirmware: store.overview?.softwareVersion,
             fallbackFSD: store.fsdSummary?.fsdVersion ?? "14.3.8",
             fsdActivatedAt: store.fsdActivatedAt,
-            carName: store.overview?.carName ?? "Model Y"
+            carName: store.displayCarName,
+            includeCarName: wmShowCarName,
+            includeFirmware: wmShowFirmware,
+            includeFSD: wmShowFSD
         )
     }
 
@@ -850,7 +863,8 @@ struct CamCutTabView: View {
                     bottomChartMode: bottomChartMode,
                     layout: vm.multiCamLayout,
                     watermarkText: effectiveWatermarkText,
-                    watermarkPosition: watermarkPosition
+                    watermarkPosition: watermarkPosition,
+                    watermarkStyle: watermarkStyle
                 )
 
                 if vm.isParsingSEI {
@@ -1413,6 +1427,29 @@ struct CamCutTabView: View {
                 .tint(TetePalette.accent)
 
                 if showVersionWatermark {
+                    // 1. Watermark Background Style: Frosted Capsule vs Transparent Pure Text
+                    HStack(spacing: 6) {
+                        ForEach(DashcamWatermarkStyle.allCases) { wStyle in
+                            let selected = (watermarkStyle == wStyle)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                watermarkStyleRaw = wStyle.rawValue
+                            } label: {
+                                Text(wStyle.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        selected ? TetePalette.accent : TetePalette.subtle,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // 2. Corner Position
                     HStack(spacing: 6) {
                         ForEach(DashcamWatermarkPosition.allCases) { wPos in
                             let selected = (watermarkPosition == wPos)
@@ -1434,13 +1471,59 @@ struct CamCutTabView: View {
                         }
                     }
 
+                    // 3. Composable Watermark Fields (车辆名称 / 车机版本 / FSD 版本)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("展示字段自由组合（可多选组合）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+
+                        HStack(spacing: 6) {
+                            watermarkFieldChip(title: "车辆名称", isOn: wmShowCarName) {
+                                toggleWatermarkPart(car: true)
+                            }
+                            watermarkFieldChip(title: "车机版本", isOn: wmShowFirmware) {
+                                toggleWatermarkPart(fw: true)
+                            }
+                            watermarkFieldChip(title: "FSD 版本", isOn: wmShowFSD) {
+                                toggleWatermarkPart(fsd: true)
+                            }
+                        }
+                    }
+
+                    // 4. Editable Vehicle Display Name (syncs across Home & Watermark)
+                    if wmShowCarName {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text("车辆显示名称（可修改，首页与水印同步生效）")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                Spacer()
+                                if !store.customCarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Button("恢复原名") {
+                                        store.customCarName = ""
+                                    }
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(TetePalette.accent)
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            TextField(store.overview?.carName ?? "Model Y", text: $store.customCarName)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(TetePalette.textPrimary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
+                    }
+
+                    // 5. Preview / Optional Custom Full Override
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("水印内容（留空则自动按录像时间匹配：\(autoDetectedWatermarkText)）")
+                        Text("当前自动组合：\(autoDetectedWatermarkText)（下方留空即使用自动组合）")
                             .font(.system(size: 10.5))
                             .foregroundStyle(TetePalette.textSecondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
-                        TextField(autoDetectedWatermarkText, text: $customWatermarkText)
+                        TextField("留空自动组合，或输入完全自定义文案覆盖", text: $customWatermarkText)
                             .font(.system(size: 12.5))
                             .foregroundStyle(TetePalette.textPrimary)
                             .padding(.horizontal, 11)
@@ -1474,7 +1557,8 @@ struct CamCutTabView: View {
                         chartPlacement: chartPlacement,
                         bottomChartMode: bottomChartMode,
                         watermarkText: effectiveWatermarkText,
-                        watermarkPosition: watermarkPosition
+                        watermarkPosition: watermarkPosition,
+                        watermarkStyle: watermarkStyle
                     ) { msg, isErr in
                         store.showToast(msg, isError: isErr)
                     }
@@ -1554,6 +1638,40 @@ struct CamCutTabView: View {
         }
         chartMetricsCSV = DashcamChartMetric.encodeCSV(current)
     }
+
+    private func watermarkFieldChip(title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .foregroundStyle(isOn ? Color.white : TetePalette.textPrimary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(
+                isOn ? TetePalette.accent : TetePalette.subtle,
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleWatermarkPart(car: Bool = false, fw: Bool = false, fsd: Bool = false) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let activeCount = [wmShowCarName, wmShowFirmware, wmShowFSD].filter { $0 }.count
+        if car {
+            if wmShowCarName && activeCount <= 1 { return }
+            wmShowCarName.toggle()
+        } else if fw {
+            if wmShowFirmware && activeCount <= 1 { return }
+            wmShowFirmware.toggle()
+        } else if fsd {
+            if wmShowFSD && activeCount <= 1 { return }
+            wmShowFSD.toggle()
+        }
+    }
 }
 
 // MARK: - UIKit Bridges
@@ -1605,6 +1723,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
     let layout: DashcamMultiCamLayout
     let watermarkText: String?
     let watermarkPosition: DashcamWatermarkPosition
+    let watermarkStyle: DashcamWatermarkStyle
 
     func makeUIView(context: Context) -> OverlayCanvasUIView {
         let v = OverlayCanvasUIView()
@@ -1632,6 +1751,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         uiView.multiCamLayout = layout
         uiView.watermarkText = watermarkText
         uiView.watermarkPosition = watermarkPosition
+        uiView.watermarkStyle = watermarkStyle
         uiView.setNeedsDisplay()
     }
 
@@ -1652,6 +1772,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         var multiCamLayout: DashcamMultiCamLayout = .single
         var watermarkText: String?
         var watermarkPosition: DashcamWatermarkPosition = .topRight
+        var watermarkStyle: DashcamWatermarkStyle = .frostedCapsule
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -1697,7 +1818,8 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
                 bottomChartMode: bottomChartMode,
                 layout: multiCamLayout,
                 watermarkText: watermarkText,
-                watermarkPosition: watermarkPosition
+                watermarkPosition: watermarkPosition,
+                watermarkStyle: watermarkStyle
             )
         }
     }
