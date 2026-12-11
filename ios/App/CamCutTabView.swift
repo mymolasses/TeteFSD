@@ -309,6 +309,7 @@ final class CamCutStudioViewModel: ObservableObject {
     }
 
     func exportCurrentClip(
+        aspectMode: DashcamAspectMode,
         statusBarPosition: DashcamStatusBarPosition,
         statusBarOpacity: Double,
         showTrajectory: Bool,
@@ -344,6 +345,7 @@ final class CamCutStudioViewModel: ObservableObject {
             let outURL = try await CamCutVideoExporter.exportCompositedVideo(
                 slotInputs: inputs,
                 layout: multiCamLayout,
+                aspectMode: aspectMode,
                 trimStart: trimStartSec,
                 trimEnd: trimEndSec,
                 seiFrames: seiFrames,
@@ -503,6 +505,7 @@ struct CamCutTabView: View {
     @AppStorage("tetefsd.camcut.chartMetricsCSV") private var chartMetricsCSV: String = "gForce,speed"
     @AppStorage("tetefsd.camcut.chartPlacement") private var chartPlacementRaw: String = DashcamChartPlacement.bottomDocked.rawValue
     @AppStorage("tetefsd.camcut.bottomChartMode") private var bottomChartModeRaw: String = DashcamBottomChartMode.stackedLanes.rawValue
+    @AppStorage("tetefsd.camcut.aspectMode") private var aspectModeRaw: String = DashcamAspectMode.autoMobile.rawValue
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -533,6 +536,10 @@ struct CamCutTabView: View {
         DashcamBottomChartMode(rawValue: bottomChartModeRaw) ?? .stackedLanes
     }
 
+    private var aspectMode: DashcamAspectMode {
+        DashcamAspectMode(rawValue: aspectModeRaw) ?? .autoMobile
+    }
+
     private var currentCanvasGeometry: DashcamCanvasLayout {
         let stageAspect = vm.multiCamLayout.stageAspectRatio(singleCameraAspect: Double(vm.singleCameraAspectRatio))
         let baseW = 1000
@@ -543,8 +550,18 @@ struct CamCutTabView: View {
             videoHeight: baseH,
             position: statusBarPosition,
             bottomChartLaneCount: bottomLanes,
-            bottomChartMode: bottomChartMode
+            bottomChartMode: bottomChartMode,
+            layout: vm.multiCamLayout,
+            aspectMode: aspectMode
         )
+    }
+
+    private var activeAspectBadgeText: String {
+        let ratio = totalPreviewAspectRatio
+        if abs(ratio - 9.0 / 16.0) < 0.04 { return "9:16 手机全屏比例" }
+        if abs(ratio - 3.0 / 4.0) < 0.04 { return "3:4 手机竖屏比例" }
+        if abs(ratio - 4.0 / 5.0) < 0.04 { return "4:5 手机竖屏比例" }
+        return String(format: "%.2f:1 原画比例", ratio)
     }
 
     private var totalPreviewAspectRatio: CGFloat {
@@ -710,6 +727,9 @@ struct CamCutTabView: View {
         let bottomChartHeightFraction = CGFloat(canvasGeo.bottomChartHeight) / totalH
         let activeSlots = vm.multiCamLayout.slots
         let baseSlotCount = activeSlots.filter { !$0.isOverlayPiP }.count
+        let isPortraitStage = Double(canvasGeo.videoWidth) / Double(max(1, canvasGeo.videoHeight)) < 1.25
+        let useAspectFillBase = baseSlotCount > 1 || vm.multiCamLayout.isVerticalSplit || aspectMode == .portrait9x16 || isPortraitStage
+        let isTallPhoneCanvas = totalPreviewAspectRatio < 0.72
         let liveSlices: [DashcamTimeSeriesSlice] = showTimeSeriesChart
             ? DashcamTimeSeriesSampler.sampleMultiple(
                 frames: vm.seiFrames,
@@ -741,7 +761,7 @@ struct CamCutTabView: View {
                         } else if slot.index < vm.slotPlayers.count {
                             PlayerLayerRepresentable(
                                 player: vm.slotPlayers[slot.index],
-                                gravity: (slot.isOverlayPiP || baseSlotCount > 1) ? .resizeAspectFill : .resizeAspect
+                                gravity: (slot.isOverlayPiP || useAspectFillBase) ? .resizeAspectFill : .resizeAspect
                             )
                         }
                     }
@@ -803,6 +823,9 @@ struct CamCutTabView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(TetePalette.hairline, lineWidth: 1)
         )
+        .shadow(color: Color.black.opacity(isTallPhoneCanvas ? 0.16 : 0.04), radius: 12, x: 0, y: 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: isTallPhoneCanvas ? 456 : nil)
     }
 
     // MARK: - 4. Timeline Scrubber, Takeover Markers & Trimming
@@ -1012,6 +1035,42 @@ struct CamCutTabView: View {
                                 selected ? TetePalette.accent : TetePalette.subtle,
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                             )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // Smartphone Portrait Aspect Ratio Selector
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("成片画面比例")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Spacer()
+                    Text(activeAspectBadgeText)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(TetePalette.accent)
+                }
+
+                HStack(spacing: 6) {
+                    ForEach(DashcamAspectMode.allCases) { mode in
+                        let selected = (aspectMode == mode)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                aspectModeRaw = mode.rawValue
+                            }
+                        } label: {
+                            Text(mode.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    selected ? TetePalette.accent : TetePalette.subtle,
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
@@ -1327,6 +1386,7 @@ struct CamCutTabView: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task {
                     await vm.exportCurrentClip(
+                        aspectMode: aspectMode,
                         statusBarPosition: statusBarPosition,
                         statusBarOpacity: statusBarOpacity,
                         showTrajectory: showTrajectory,

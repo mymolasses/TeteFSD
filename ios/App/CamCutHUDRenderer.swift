@@ -64,13 +64,13 @@ enum CamCutHUDRenderer {
         }
 
         let activeFrame = frame ?? DashcamSEIFrame(
-            timestampSec: 0, frameSeqNo: 0, gear: .park, speedMps: 0,
+            timestampSec: 0, frameSeqNo: 0, gear: .drive, speedMps: 0,
             acceleratorPedal: 0, steeringAngleDeg: 0, blinkerLeft: false, blinkerRight: false,
             brakeApplied: false, autopilotState: .none, latitude: 0, longitude: 0,
             headingDeg: 0, accelXMps2: 0, accelYMps2: 0, accelZMps2: 0
         )
 
-        let s = max(0.55, totalCanvasSize.width / 460.0)
+        let s = max(0.35, totalCanvasSize.width / 460.0)
         let validSlices = timeSeriesSlices.filter { !$0.points.isEmpty }
 
         // 1. Multi-cam grid seams & subtle camera angle tags when >= 2 cameras are merged
@@ -114,7 +114,7 @@ enum CamCutHUDRenderer {
             }
         }
 
-        // 4. CamCut Telemetry Status Bar (PRND strip + Turn Signals + Speed + Steering/FSD + Brake & Accelerator Pedals)
+        // 4. Exact CamCut Status Bar (D/R left | ⬅ Speed  🛞(center)  自动驾驶 ➡ | Brake Pedal & Throttle Bar right)
         drawStatusBar(
             in: ctx,
             totalCanvasSize: totalCanvasSize,
@@ -167,7 +167,12 @@ enum CamCutHUDRenderer {
         }
     }
 
-    // MARK: - 2. 3D Projected Driving Trajectory Ribbon (Classic Blue + Tesla FSD Rainbow Road)
+    // MARK: - 2. 3D Projected Driving Trajectory Ribbon (Classic Blue + Real In-Car FSD Longitudinal Rainbow Road)
+
+    private static func rainbowSpectrumColor(at phase: Double, alpha: CGFloat = 1.0) -> UIColor {
+        let wrapped = ((phase.truncatingRemainder(dividingBy: 1.0)) + 1.0).truncatingRemainder(dividingBy: 1.0)
+        return UIColor(hue: CGFloat(wrapped), saturation: 0.90, brightness: 1.0, alpha: alpha)
+    }
 
     private static func drawTrajectoryRibbon(
         in ctx: CGContext,
@@ -176,9 +181,10 @@ enum CamCutHUDRenderer {
         style: DashcamTrajectoryStyle
     ) {
         let ribbon = DashcamTrajectoryProjector.projectRibbon(for: frame)
-        guard ribbon.leftEdge.count >= 2, ribbon.rightEdge.count == ribbon.leftEdge.count else { return }
+        let count = ribbon.leftEdge.count
+        guard count >= 3, ribbon.rightEdge.count == count, ribbon.centerLine.count == count else { return }
 
-        let s = max(0.45, viewportRect.width / 460.0)
+        let s = max(0.35, viewportRect.width / 460.0)
         func pt(_ p: TrajectoryPoint2D) -> CGPoint {
             CGPoint(
                 x: viewportRect.minX + CGFloat(p.xNorm) * viewportRect.width,
@@ -187,87 +193,124 @@ enum CamCutHUDRenderer {
         }
 
         let nearPt = pt(ribbon.centerLine[0])
-        let farPt = pt(ribbon.centerLine[ribbon.centerLine.count - 1])
+        let farPt = pt(ribbon.centerLine[count - 1])
         let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let fullPoly = buildFullRibbonPath(ribbon: ribbon, project: pt)
 
         if ribbon.isAutonomous && style == .rainbowRoad {
-            // Tesla FSD Easter-Egg "Rainbow Road (彩虹之路)": 7 curved perspective rainbow bands fading smoothly to horizon
-            let rainbowRGB: [(CGFloat, CGFloat, CGFloat)] = [
-                (255/255,  59/255,  48/255), // Red
-                (255/255, 149/255,   0/255), // Orange
-                (255/255, 214/255,  10/255), // Yellow
-                ( 52/255, 199/255,  89/255), // Green
-                ( 50/255, 173/255, 230/255), // Cyan
-                ( 10/255, 132/255, 255/255), // Electric Blue
-                (175/255,  82/255, 222/255)  // Violet
-            ]
-            let bandCount = rainbowRGB.count
-            let stepCount = ribbon.leftEdge.count
+            // Actual Tesla In-Car FSD v13/v14 Rainbow Road:
+            // Uniform color across lane width at each distance z, smoothly cycling spectrum ALONG the forward driving path
+            // (near bumper -> far horizon) and scrolling monotonically toward the vehicle without braking phase jumps!
+            let scrollRate = (frame.gear == .reverse) ? -0.55 : 0.55
+            let scrollOffset = frame.timestampSec * scrollRate
 
-            for b in 0..<bandCount {
-                // Overlap adjacent bands by 0.8% to prevent sub-pixel seam hairlines
-                let u0 = max(0.0, Double(b) / Double(bandCount) - 0.004)
-                let u1 = min(1.0, Double(b + 1) / Double(bandCount) + 0.004)
+            ctx.saveGState()
+            ctx.addPath(fullPoly)
+            ctx.clip()
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
-                let bandPath = CGMutablePath()
-                for i in 0..<stepCount {
-                    let l = ribbon.leftEdge[i]
-                    let r = ribbon.rightEdge[i]
-                    let p = TrajectoryPoint2D(
-                        xNorm: l.xNorm + (r.xNorm - l.xNorm) * u0,
-                        yNorm: l.yNorm + (r.yNorm - l.yNorm) * u0
-                    )
-                    if i == 0 { bandPath.move(to: pt(p)) } else { bandPath.addLine(to: pt(p)) }
+            for i in 0..<(count - 1) {
+                let t0 = Double(i) / Double(count - 1)
+                let t1 = Double(i + 1) / Double(count - 1)
+
+                // Slight backward overlap at alpha=1.0 inside transparency layer prevents any sub-pixel gap on curved turns
+                let backIdx = max(0, i - 1)
+                let l0: CGPoint
+                let r0: CGPoint
+                if i > 0 {
+                    let prevL = pt(ribbon.leftEdge[backIdx])
+                    let currL = pt(ribbon.leftEdge[i])
+                    let prevR = pt(ribbon.rightEdge[backIdx])
+                    let currR = pt(ribbon.rightEdge[i])
+                    l0 = CGPoint(x: currL.x + (prevL.x - currL.x) * 0.18, y: currL.y + (prevL.y - currL.y) * 0.18)
+                    r0 = CGPoint(x: currR.x + (prevR.x - currR.x) * 0.18, y: currR.y + (prevR.y - currR.y) * 0.18)
+                } else {
+                    l0 = pt(ribbon.leftEdge[0])
+                    r0 = pt(ribbon.rightEdge[0])
                 }
-                for i in stride(from: stepCount - 1, through: 0, by: -1) {
-                    let l = ribbon.leftEdge[i]
-                    let r = ribbon.rightEdge[i]
-                    let p = TrajectoryPoint2D(
-                        xNorm: l.xNorm + (r.xNorm - l.xNorm) * u1,
-                        yNorm: l.yNorm + (r.yNorm - l.yNorm) * u1
-                    )
-                    bandPath.addLine(to: pt(p))
-                }
-                bandPath.closeSubpath()
+                let l1 = pt(ribbon.leftEdge[i + 1])
+                let r1 = pt(ribbon.rightEdge[i + 1])
 
-                let (cr, cg, cb) = rainbowRGB[b]
-                let bandColors: [CGColor] = [
-                    UIColor(red: cr, green: cg, blue: cb, alpha: 0.64).cgColor,
-                    UIColor(red: cr, green: cg, blue: cb, alpha: 0.34).cgColor,
-                    UIColor(red: cr, green: cg, blue: cb, alpha: 0.0).cgColor
-                ]
+                let quad = CGMutablePath()
+                quad.move(to: l0)
+                quad.addLine(to: l1)
+                quad.addLine(to: r1)
+                quad.addLine(to: r0)
+                quad.closeSubpath()
+
+                let c0 = rainbowSpectrumColor(at: t0 * 1.22 + scrollOffset, alpha: 1.0).cgColor
+                let c1 = rainbowSpectrumColor(at: t1 * 1.22 + scrollOffset, alpha: 1.0).cgColor
+                let pStart = pt(ribbon.centerLine[i])
+                let pEnd = pt(ribbon.centerLine[i + 1])
+
                 ctx.saveGState()
-                ctx.addPath(bandPath)
+                ctx.addPath(quad)
                 ctx.clip()
-                if let grad = CGGradient(colorsSpace: colorSpace, colors: bandColors as CFArray, locations: [0.0, 0.58, 1.0]) {
-                    ctx.drawLinearGradient(grad, start: nearPt, end: farPt, options: [])
+                if hypot(pEnd.x - pStart.x, pEnd.y - pStart.y) > 0.2,
+                   let segGrad = CGGradient(colorsSpace: colorSpace, colors: [c0, c1] as CFArray, locations: [0.0, 1.0]) {
+                    ctx.drawLinearGradient(segGrad, start: pStart, end: pEnd, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                } else {
+                    ctx.setFillColor(c0)
+                    ctx.fill(viewportRect)
                 }
                 ctx.restoreGState()
             }
+
+            // Smooth distance alpha fade into horizon (strong near car -> 0.0 at horizon tip)
+            let maskColors: [CGColor] = [
+                UIColor(white: 1.0, alpha: 0.62).cgColor,
+                UIColor(white: 1.0, alpha: 0.36).cgColor,
+                UIColor(white: 1.0, alpha: 0.0).cgColor
+            ]
+            ctx.saveGState()
+            ctx.setBlendMode(.destinationIn)
+            if let maskGrad = CGGradient(colorsSpace: colorSpace, colors: maskColors as CFArray, locations: [0.0, 0.58, 1.0]) {
+                ctx.drawLinearGradient(maskGrad, start: nearPt, end: farPt, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+            ctx.restoreGState()
+
+            ctx.endTransparencyLayer()
 
             if ribbon.isBraking {
-                let poly = buildFullRibbonPath(ribbon: ribbon, project: pt)
-                ctx.saveGState()
-                ctx.addPath(poly)
-                ctx.clip()
                 drawBrakeNearGlow(in: ctx, nearPt: nearPt, farPt: farPt, colorSpace: colorSpace)
-                ctx.restoreGState()
             }
+            ctx.restoreGState()
 
-            let railCount = Int(Double(ribbon.leftEdge.count) * 0.85)
+            // Matching along-path rainbow glowing left & right rails
+            let railCount = Int(Double(count) * 0.88)
             if railCount >= 2 {
-                let leftRailColor = UIColor(red: 255/255, green: 110/255, blue: 100/255, alpha: 0.82)
-                let rightRailColor = UIColor(red: 196/255, green: 120/255, blue: 255/255, alpha: 0.82)
-                strokeRibbonEdge(in: ctx, edge: ribbon.leftEdge, count: railCount, project: pt, color: leftRailColor, width: 1.9 * s)
-                strokeRibbonEdge(in: ctx, edge: ribbon.rightEdge, count: railCount, project: pt, color: rightRailColor, width: 1.9 * s)
+                ctx.saveGState()
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                ctx.setLineWidth(2.0 * s)
+                ctx.setLineCap(.round)
+                for edge in [ribbon.leftEdge, ribbon.rightEdge] {
+                    for i in 0..<(railCount - 1) {
+                        let tMid = (Double(i) + 0.5) / Double(count - 1)
+                        let segCol = rainbowSpectrumColor(at: tMid * 1.22 + scrollOffset, alpha: 1.0)
+                        ctx.setStrokeColor(segCol.cgColor)
+                        ctx.move(to: pt(edge[i]))
+                        ctx.addLine(to: pt(edge[i + 1]))
+                        ctx.strokePath()
+                    }
+                }
+                let railMask: [CGColor] = [
+                    UIColor(white: 1.0, alpha: 0.86).cgColor,
+                    UIColor(white: 1.0, alpha: 0.45).cgColor,
+                    UIColor(white: 1.0, alpha: 0.0).cgColor
+                ]
+                ctx.setBlendMode(.destinationIn)
+                if let rGrad = CGGradient(colorsSpace: colorSpace, colors: railMask as CFArray, locations: [0.0, 0.62, 1.0]) {
+                    ctx.drawLinearGradient(rGrad, start: nearPt, end: farPt, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                }
+                ctx.endTransparencyLayer()
+                ctx.restoreGState()
             }
             return
         }
 
         // Classic Electric Blue (FSD/AP) or Translucent Silver-White (Manual)
-        let poly = buildFullRibbonPath(ribbon: ribbon, project: pt)
         ctx.saveGState()
-        ctx.addPath(poly)
+        ctx.addPath(fullPoly)
         ctx.clip()
 
         let baseColors: [CGColor]
@@ -294,7 +337,7 @@ enum CamCutHUDRenderer {
         }
         ctx.restoreGState()
 
-        let railCount = Int(Double(ribbon.leftEdge.count) * 0.85)
+        let railCount = Int(Double(count) * 0.85)
         guard railCount >= 2 else { return }
         let railColor = ribbon.isAutonomous
             ? UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.74)
@@ -402,7 +445,6 @@ enum CamCutHUDRenderer {
     ) {
         guard !slices.isEmpty else { return }
 
-        // Deep cinema black background matching CamCut full-width chart canvas
         ctx.saveGState()
         ctx.setFillColor(UIColor(red: 6/255, green: 7/255, blue: 10/255, alpha: 1.0).cgColor)
         ctx.fill(chartAreaRect)
@@ -418,7 +460,6 @@ enum CamCutHUDRenderer {
             return
         }
 
-        // Stacked CamCut Lanes (1 lane per selected metric, e.g. LONGITUDINAL G-FORCE on top + SPEED below)
         let laneCount = slices.count
         let laneH = chartAreaRect.height / CGFloat(laneCount)
 
@@ -460,7 +501,6 @@ enum CamCutHUDRenderer {
 
         let colors = metricColors(for: slice.metric)
 
-        // Subtle horizontal gridlines + right-edge scale numbers (like CamCut Screenshot 2)
         let scaleAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.monospacedDigitSystemFont(ofSize: 8.0 * s, weight: .medium),
             .foregroundColor: UIColor(white: 0.48, alpha: 0.85)
@@ -482,7 +522,6 @@ enum CamCutHUDRenderer {
             }
         }
 
-        // Baseline Y (0-line for G-Force/Steering, bottom edge for Speed/Throttle)
         let baselineY: CGFloat
         if let zeroNorm = slice.zeroLineYNorm {
             baselineY = plotRect.minY + CGFloat(zeroNorm) * plotRect.height
@@ -506,7 +545,6 @@ enum CamCutHUDRenderer {
             baselineY = plotRect.maxY
         }
 
-        // Area fill to baseline + smooth curve stroke
         if slice.points.count >= 2 {
             let areaPath = CGMutablePath()
             let firstPt = CGPoint(
@@ -560,7 +598,6 @@ enum CamCutHUDRenderer {
             ctx.restoreGState()
         }
 
-        // Top-left live value readout + Bottom-left CamCut watermark
         let valAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5 * s, weight: .bold),
             .foregroundColor: UIColor(white: 0.96, alpha: 1.0)
@@ -575,7 +612,6 @@ enum CamCutHUDRenderer {
         let wmSz = wm.size(withAttributes: wmAttrs)
         wm.draw(at: CGPoint(x: plotRect.minX + 2 * s, y: plotRect.maxY - wmSz.height - 1 * s), withAttributes: wmAttrs)
 
-        // Vertical synchronized white playhead hairline + glowing cursor dot
         let curX = plotRect.minX + CGFloat(slice.playheadXNorm) * plotRect.width
         let curY = plotRect.minY + CGFloat(slice.playheadYNorm) * plotRect.height
 
@@ -602,7 +638,6 @@ enum CamCutHUDRenderer {
         let padX = 14.0 * s
         let legendY = rect.minY + 6.0 * s
 
-        // Multi-metric colored legend header with live values
         var cursorX = rect.minX + padX
         let labelFont = UIFont.monospacedDigitSystemFont(ofSize: 9.5 * s, weight: .bold)
         for slice in slices {
@@ -628,7 +663,6 @@ enum CamCutHUDRenderer {
             height: max(24.0 * s, rect.height - 30.0 * s)
         )
 
-        // Gridlines + optional center dashed zero line
         for frac: CGFloat in [0.25, 0.5, 0.75] {
             let gy = plotRect.minY + plotRect.height * frac
             ctx.saveGState()
@@ -641,7 +675,6 @@ enum CamCutHUDRenderer {
             ctx.restoreGState()
         }
 
-        // Draw all selected metric curves superimposed
         for slice in slices where slice.points.count >= 2 {
             let col = metricColors(for: slice.metric)
             let linePath = CGMutablePath()
@@ -662,7 +695,6 @@ enum CamCutHUDRenderer {
             ctx.restoreGState()
         }
 
-        // Shared synchronized playhead line + colored cursor dots for each overlaid curve
         let playX = plotRect.minX + CGFloat(slices[0].playheadXNorm) * plotRect.width
         ctx.saveGState()
         ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.72).cgColor)
@@ -684,7 +716,7 @@ enum CamCutHUDRenderer {
         ctx.restoreGState()
     }
 
-    // MARK: - 3B. Floating Inside-Video Compact Overlay Chart (Supports 1 or Multiple Overlaid Curves)
+    // MARK: - 3B. Floating Inside-Video Compact Overlay Chart
 
     private static func drawFloatingOverlayChart(
         in ctx: CGContext,
@@ -815,7 +847,8 @@ enum CamCutHUDRenderer {
         ctx.restoreGState()
     }
 
-    // MARK: - 4. CamCut Authentic Status Bar (P R N D Strip + Blinkers + Speed + Steering/FSD + Brake & Throttle Pedals)
+    // MARK: - 4. Exact 1:1 CamCut Status Bar
+    // Layout: [D R] (far-left)  ......  ⬅  47 KM/H   🛞(DEAD CENTER)   自动驾驶  ➡  ......  [BrakePedal][ThrottleBar] (far-right)
 
     private static func drawStatusBar(
         in ctx: CGContext,
@@ -826,7 +859,7 @@ enum CamCutHUDRenderer {
         position: DashcamStatusBarPosition,
         barOpacity: Double
     ) {
-        let s = max(0.55, totalCanvasSize.width / 460.0)
+        let s = max(0.35, totalCanvasSize.width / 460.0)
         let isOutside = position.isOutsideVideo
         let isCorner = (position == .bottomLeft || position == .bottomRight)
         let alpha = CGFloat(barOpacity)
@@ -835,24 +868,24 @@ enum CamCutHUDRenderer {
         if isOutside {
             barRect = statusBarFooterRect.height > 10
                 ? statusBarFooterRect
-                : CGRect(x: 0, y: videoStageRect.maxY, width: totalCanvasSize.width, height: max(36.0 * s, 42.0 * s))
+                : CGRect(x: 0, y: videoStageRect.maxY, width: totalCanvasSize.width, height: max(34.0 * s, 40.0 * s))
 
             ctx.saveGState()
-            ctx.setFillColor(UIColor(red: 7/255, green: 8/255, blue: 11/255, alpha: 1.0).cgColor)
+            ctx.setFillColor(UIColor(red: 8/255, green: 9/255, blue: 12/255, alpha: 1.0).cgColor)
             ctx.fill(barRect)
             if alpha > 0.01 {
-                ctx.setFillColor(UIColor(red: 20/255, green: 24/255, blue: 32/255, alpha: alpha * 0.85).cgColor)
+                ctx.setFillColor(UIColor(red: 17/255, green: 20/255, blue: 26/255, alpha: alpha * 0.72).cgColor)
                 ctx.fill(barRect)
             }
-            ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.09 + 0.13 * alpha).cgColor)
-            ctx.setLineWidth(1.0 * s)
+            ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.08 + 0.10 * alpha).cgColor)
+            ctx.setLineWidth(0.9 * s)
             ctx.move(to: CGPoint(x: 0, y: barRect.minY))
             ctx.addLine(to: CGPoint(x: totalCanvasSize.width, y: barRect.minY))
             ctx.strokePath()
             ctx.restoreGState()
         } else {
-            let barH: CGFloat = (isCorner ? 38.0 : 42.0) * s
-            let pillW: CGFloat = min(videoStageRect.width - 16 * s, (isCorner ? 324.0 : 386.0) * s)
+            let barH: CGFloat = (isCorner ? 36.0 : 40.0) * s
+            let pillW: CGFloat = min(videoStageRect.width - 16 * s, (isCorner ? 312.0 : 376.0) * s)
             let margin: CGFloat = 12.0 * s
 
             switch position {
@@ -870,13 +903,13 @@ enum CamCutHUDRenderer {
                 ctx.saveGState()
                 let pillPath = UIBezierPath(roundedRect: barRect, cornerRadius: barH / 2.0)
                 ctx.setShadow(offset: CGSize(width: 0, height: 4 * s), blur: 12 * s, color: UIColor.black.withAlphaComponent(0.32 * alpha).cgColor)
-                ctx.setFillColor(UIColor(red: 13/255, green: 15/255, blue: 20/255, alpha: alpha).cgColor)
+                ctx.setFillColor(UIColor(red: 12/255, green: 14/255, blue: 18/255, alpha: alpha).cgColor)
                 ctx.addPath(pillPath.cgPath)
                 ctx.fillPath()
                 ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
-                ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.18 * alpha).cgColor)
-                ctx.setLineWidth(1.0 * s)
+                ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.16 * alpha).cgColor)
+                ctx.setLineWidth(0.9 * s)
                 ctx.addPath(pillPath.cgPath)
                 ctx.strokePath()
                 ctx.restoreGState()
@@ -889,151 +922,141 @@ enum CamCutHUDRenderer {
             ctx.setShadow(offset: CGSize(width: 0, height: 1.5 * s), blur: 4 * s, color: UIColor.black.withAlphaComponent(0.75).cgColor)
         }
 
-        let cScale = isCorner ? (s * 0.88) : s
-        let padH: CGFloat = (isOutside ? 14.0 : 12.0) * cScale
+        let cScale = isCorner ? (s * 0.86) : s
+        let padH: CGFloat = (isOutside ? 12.0 : 11.0) * cScale
         let leftX = barRect.minX + padH
         let rightX = barRect.maxX - padH
+        let midX = barRect.midX
         let midY = barRect.midY
 
-        // 1. Left: Full P R N D Gear Strip (all gears shown, active gear highlighted!)
-        let cellW = 16.5 * cScale
-        let cellH = 20.5 * cScale
-        let cellGap = 2.5 * cScale
-        let gears = DashcamGear.displayStripOrder
+        // 1. Far Left: ONLY D and R Gears (CamCut bordered translucent badge for active gear, muted dim for inactive)
+        let cellW = 15.0 * cScale
+        let cellH = 19.5 * cScale
+        let cellGap = 3.5 * cScale
         var gx = leftX
 
-        for g in gears {
-            let isActive = (g == frame.gear)
+        for g in DashcamGear.drivingStripOrder {
+            let isActive = (g == frame.gear) || (g == .drive && frame.gear != .reverse && frame.speedKmh > 0.3)
             let cellRect = CGRect(x: gx, y: midY - cellH / 2.0, width: cellW, height: cellH)
+            let badgePath = UIBezierPath(roundedRect: cellRect, cornerRadius: 3.6 * cScale)
+
             if isActive {
-                let bg: UIColor
-                switch g {
-                case .drive:
-                    bg = UIColor(red: 37/255, green: 99/255, blue: 235/255, alpha: 0.96)
-                case .reverse:
-                    bg = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.95)
-                case .neutral:
-                    bg = UIColor(red: 245/255, green: 158/255, blue: 11/255, alpha: 0.92)
-                case .park:
-                    bg = UIColor(white: 1.0, alpha: 0.28)
+                let fillCol: UIColor
+                let borderCol: UIColor
+                let textCol: UIColor
+                if g == .reverse {
+                    fillCol = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.24)
+                    borderCol = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.88)
+                    textCol = UIColor(red: 252/255, green: 129/255, blue: 129/255, alpha: 1.0)
+                } else {
+                    fillCol = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.24)
+                    borderCol = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.88)
+                    textCol = UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 1.0)
                 }
-                let p = UIBezierPath(roundedRect: cellRect, cornerRadius: 5.0 * cScale)
                 ctx.saveGState()
-                if g == .drive || g == .reverse {
-                    ctx.setShadow(offset: .zero, blur: 5 * cScale, color: bg.withAlphaComponent(0.6).cgColor)
-                }
-                ctx.setFillColor(bg.cgColor)
-                ctx.addPath(p.cgPath)
+                ctx.setFillColor(fillCol.cgColor)
+                ctx.addPath(badgePath.cgPath)
                 ctx.fillPath()
+                ctx.setStrokeColor(borderCol.cgColor)
+                ctx.setLineWidth(1.1 * cScale)
+                ctx.addPath(badgePath.cgPath)
+                ctx.strokePath()
                 ctx.restoreGState()
+
+                drawCenteredText(
+                    g.label,
+                    in: cellRect,
+                    font: .systemFont(ofSize: 11.0 * cScale, weight: .bold),
+                    color: textCol
+                )
+            } else {
+                drawCenteredText(
+                    g.label,
+                    in: cellRect,
+                    font: .systemFont(ofSize: 10.5 * cScale, weight: .semibold),
+                    color: UIColor(white: 0.48, alpha: 0.68)
+                )
             }
-            drawCenteredText(
-                g.label,
-                in: cellRect,
-                font: .monospacedDigitSystemFont(ofSize: (isActive ? 11.5 : 10.5) * cScale, weight: isActive ? .heavy : .semibold),
-                color: isActive ? .white : UIColor(white: 1.0, alpha: 0.30)
-            )
             gx += cellW + cellGap
         }
-        let gearStripMaxX = gx - cellGap
 
-        // 2. Far Right: Dedicated Brake Pedal + Accelerator Pedal Visuals (CamCut Screenshot 2 style)
-        let accelW = 6.8 * cScale
-        let accelH = 19.0 * cScale
+        // 2. Far Right: Exact CamCut Brake Pedal Icon + Vertical Throttle Bar
+        let accelW = 4.2 * cScale
+        let accelH = 15.2 * cScale
         let accelRect = CGRect(x: rightX - accelW, y: midY - accelH / 2.0, width: accelW, height: accelH)
-        drawAcceleratorPedal(in: ctx, rect: accelRect, throttle: frame.acceleratorPedal, scale: cScale)
+        drawCamCutAcceleratorBar(in: ctx, rect: accelRect, throttle: frame.acceleratorPedal, scale: cScale)
 
-        let brakeW = 13.0 * cScale
-        let brakeH = 18.0 * cScale
-        let brakeRect = CGRect(x: accelRect.minX - 6.0 * cScale - brakeW, y: midY - brakeH / 2.0, width: brakeW, height: brakeH)
-        drawBrakePedal(in: ctx, rect: brakeRect, pressed: frame.brakeApplied, scale: cScale)
+        let brakeW = 11.2 * cScale
+        let brakeH = 15.2 * cScale
+        let brakeRect = CGRect(x: accelRect.minX - 4.5 * cScale - brakeW, y: midY - brakeH / 2.0, width: brakeW, height: brakeH)
+        drawCamCutBrakePedal(in: ctx, rect: brakeRect, pressed: frame.brakeApplied, scale: cScale)
 
-        // 3. Symmetric Left & Right Turn-Signal Block Arrows + Center Telemetry Cluster
-        let innerLeft = gearStripMaxX + 10.0 * cScale
-        let innerRight = brakeRect.minX - 10.0 * cScale
-        let leftArrowCenter = CGPoint(x: innerLeft + 6.5 * cScale, y: midY)
-        let rightArrowCenter = CGPoint(x: innerRight - 6.5 * cScale, y: midY)
-
-        drawTurnSignalBlockArrow(in: ctx, center: leftArrowCenter, scale: cScale, pointingLeft: true, active: frame.blinkerLeft)
-        drawTurnSignalBlockArrow(in: ctx, center: rightArrowCenter, scale: cScale, pointingLeft: false, active: frame.blinkerRight)
-
-        // 4. Center Cluster between Left & Right Turn Arrows: Speed ("47 KM/H") + Steering Wheel + FSD Status
-        let centerSpanLeft = leftArrowCenter.x + 11.0 * cScale
-        let centerSpanRight = rightArrowCenter.x - 11.0 * cScale
-        let centerMidX = (centerSpanLeft + centerSpanRight) / 2.0
-
-        let speedInt = Int(frame.speedKmh.rounded())
-        let speedFont = UIFont.monospacedDigitSystemFont(ofSize: 16.0 * cScale, weight: .bold)
-        let unitFont = UIFont.systemFont(ofSize: 9.5 * cScale, weight: .semibold)
-        let speedStr = "\(speedInt)" as NSString
-        let unitStr = "KM/H" as NSString
-
-        let speedAttrs: [NSAttributedString.Key: Any] = [.font: speedFont, .foregroundColor: UIColor.white]
-        let unitAttrs: [NSAttributedString.Key: Any] = [.font: unitFont, .foregroundColor: UIColor(white: 0.72, alpha: 1.0)]
-        let speedSz = speedStr.size(withAttributes: speedAttrs)
-        let unitSz = unitStr.size(withAttributes: unitAttrs)
-
-        let badgeText: String = {
-            switch frame.autopilotState {
-            case .selfDriving: return isCorner ? "FSD" : "FSD 智驾"
-            case .autosteer: return "AP 辅助"
-            case .tacc: return "ACC"
-            case .none: return "手动"
-            }
-        }()
-        let badgeFont = UIFont.systemFont(ofSize: 10.5 * cScale, weight: .bold)
-        let badgeSz = (badgeText as NSString).size(withAttributes: [.font: badgeFont])
-        let badgeW = badgeSz.width + 12.0 * cScale
-        let badgeH = 19.5 * cScale
-        let wheelR = 8.2 * cScale
-
-        let totalClusterW = speedSz.width + 3.0 * cScale + unitSz.width + 13.0 * cScale + wheelR * 2 + 6.5 * cScale + badgeW
-        let startClusterX = max(centerSpanLeft, centerMidX - totalClusterW / 2.0)
-
-        speedStr.draw(at: CGPoint(x: startClusterX, y: midY - speedSz.height / 2.0), withAttributes: speedAttrs)
-        let unitX = startClusterX + speedSz.width + 3.0 * cScale
-        unitStr.draw(at: CGPoint(x: unitX, y: midY - unitSz.height / 2.0 + 1.2 * cScale), withAttributes: unitAttrs)
-
-        let wheelCenter = CGPoint(x: unitX + unitSz.width + 13.0 * cScale + wheelR, y: midY)
-        let wheelTint = frame.autopilotState.isAutonomous
-            ? UIColor(red: 79/255, green: 148/255, blue: 255/255, alpha: 1.0)
-            : UIColor(white: 0.88, alpha: 0.95)
-        drawSteeringWheel(in: ctx, center: wheelCenter, radius: wheelR, angleDeg: frame.steeringAngleDeg, color: wheelTint, scale: cScale)
-
-        let badgeRect = CGRect(
-            x: wheelCenter.x + wheelR + 6.5 * cScale,
-            y: midY - badgeH / 2.0,
-            width: badgeW,
-            height: badgeH
+        // 3. DEAD-CENTER Steering Wheel (exact barRect.midX!)
+        let wheelCenter = CGPoint(x: midX, y: midY)
+        let wheelR = 8.6 * cScale
+        drawCamCutSteeringWheel(
+            in: ctx,
+            center: wheelCenter,
+            radius: wheelR,
+            angleDeg: frame.steeringAngleDeg,
+            isAutonomous: frame.autopilotState.isAutonomous,
+            scale: cScale
         )
-        let badgeBG: UIColor
-        let badgeFG: UIColor
+
+        // 4. Tightly Grouped Symmetric Speed (Left of Wheel) & Autopilot Text (Right of Wheel) + Close Turn-Signal Arrows
+        let speedInt = Int(frame.speedKmh.rounded())
+        let speedText = "\(speedInt) KM/H" as NSString
+        let speedFont = UIFont.monospacedDigitSystemFont(ofSize: 12.2 * cScale, weight: .medium)
+        let speedAttrs: [NSAttributedString.Key: Any] = [
+            .font: speedFont,
+            .foregroundColor: UIColor(white: 0.96, alpha: 1.0)
+        ]
+        let speedSz = speedText.size(withAttributes: speedAttrs)
+
+        let modeString: String
+        let modeColor: UIColor
         switch frame.autopilotState {
-        case .selfDriving:
-            badgeBG = UIColor(red: 37/255, green: 99/255, blue: 235/255, alpha: 0.95)
-            badgeFG = .white
-        case .autosteer:
-            badgeBG = UIColor(red: 14/255, green: 165/255, blue: 233/255, alpha: 0.92)
-            badgeFG = .white
+        case .selfDriving, .autosteer:
+            modeString = "自动驾驶"
+            modeColor = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0)
         case .tacc:
-            badgeBG = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.35)
-            badgeFG = UIColor(red: 147/255, green: 197/255, blue: 253/255, alpha: 1.0)
+            modeString = "定速巡航"
+            modeColor = UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.95)
         case .none:
-            badgeBG = UIColor(white: 1.0, alpha: 0.14)
-            badgeFG = UIColor(white: 0.84, alpha: 1.0)
+            modeString = "手动驾驶"
+            modeColor = UIColor(white: 0.56, alpha: 0.90)
         }
-        let bPath = UIBezierPath(roundedRect: badgeRect, cornerRadius: badgeH / 2.0)
-        ctx.setFillColor(badgeBG.cgColor)
-        ctx.addPath(bPath.cgPath)
-        ctx.fillPath()
-        drawCenteredText(badgeText, in: badgeRect, font: badgeFont, color: badgeFG)
+        let modeText = modeString as NSString
+        let modeFont = UIFont.systemFont(ofSize: 12.0 * cScale, weight: .semibold)
+        let modeAttrs: [NSAttributedString.Key: Any] = [
+            .font: modeFont,
+            .foregroundColor: modeColor
+        ]
+        let modeSz = modeText.size(withAttributes: modeAttrs)
+
+        // Fixed symmetric turn-arrow span around the center steering wheel (matches CamCut Screenshot 2 & never jitters on 1->2->3 digit speeds!)
+        let innerGap = 15.5 * cScale
+        let arrowOffset = max(62.0 * cScale, min(98.0 * cScale, (brakeRect.minX - midX) - 16.0 * cScale))
+
+        let leftSlotRight = midX - wheelR - innerGap
+        let speedDrawX = leftSlotRight - speedSz.width
+        speedText.draw(at: CGPoint(x: speedDrawX, y: midY - speedSz.height / 2.0), withAttributes: speedAttrs)
+
+        let rightSlotLeft = midX + wheelR + innerGap
+        modeText.draw(at: CGPoint(x: rightSlotLeft, y: midY - modeSz.height / 2.0), withAttributes: modeAttrs)
+
+        // Symmetric CamCut Turn-Signal Arrows closely framing the center cluster
+        let leftArrowCenter = CGPoint(x: midX - arrowOffset, y: midY)
+        let rightArrowCenter = CGPoint(x: midX + arrowOffset, y: midY)
+        drawCamCutTurnArrow(in: ctx, center: leftArrowCenter, scale: cScale, pointingLeft: true, active: frame.blinkerLeft)
+        drawCamCutTurnArrow(in: ctx, center: rightArrowCenter, scale: cScale, pointingLeft: false, active: frame.blinkerRight)
 
         ctx.restoreGState()
     }
 
-    // MARK: - Automotive Vector Primitives (Turn Signal Block Arrows, Brake & Accelerator Pedals, Steering Wheel)
+    // MARK: - Exact CamCut Vector Icons (Turn Arrow, Curved-Arm Brake Pedal, Vertical Throttle Bar, Sculpted Steering Wheel)
 
-    private static func drawTurnSignalBlockArrow(
+    private static func drawCamCutTurnArrow(
         in ctx: CGContext,
         center: CGPoint,
         scale s: CGFloat,
@@ -1041,158 +1064,169 @@ enum CamCutHUDRenderer {
         active: Bool
     ) {
         let dir: CGFloat = pointingLeft ? -1.0 : 1.0
-        let halfW: CGFloat = 6.2 * s
-        let headH: CGFloat = 5.6 * s
-        let stemH: CGFloat = 2.6 * s
-        let neckX = center.x + dir * 0.4 * s
+        let halfW: CGFloat = 6.4 * s
+        let headH: CGFloat = 5.5 * s
+        let shaftH: CGFloat = 2.65 * s
+        let neckX = center.x + dir * 0.2 * s
         let tipX = center.x + dir * halfW
         let tailX = center.x - dir * halfW
 
         let path = CGMutablePath()
         path.move(to: CGPoint(x: tipX, y: center.y))
         path.addLine(to: CGPoint(x: neckX, y: center.y - headH))
-        path.addLine(to: CGPoint(x: neckX, y: center.y - stemH))
-        path.addLine(to: CGPoint(x: tailX, y: center.y - stemH))
-        path.addLine(to: CGPoint(x: tailX, y: center.y + stemH))
-        path.addLine(to: CGPoint(x: neckX, y: center.y + stemH))
+        path.addLine(to: CGPoint(x: neckX, y: center.y - shaftH))
+        path.addLine(to: CGPoint(x: tailX, y: center.y - shaftH))
+        path.addLine(to: CGPoint(x: tailX, y: center.y + shaftH))
+        path.addLine(to: CGPoint(x: neckX, y: center.y + shaftH))
         path.addLine(to: CGPoint(x: neckX, y: center.y + headH))
         path.closeSubpath()
 
         ctx.saveGState()
+        let fillCol: UIColor
         if active {
-            let green = UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 1.0)
-            ctx.setShadow(offset: .zero, blur: 7 * s, color: green.cgColor)
-            ctx.setFillColor(green.cgColor)
+            fillCol = UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 1.0)
+            ctx.setShadow(offset: .zero, blur: 6 * s, color: fillCol.cgColor)
         } else {
-            ctx.setFillColor(UIColor(white: 1.0, alpha: 0.22).cgColor)
+            fillCol = UIColor(red: 100/255, green: 108/255, blue: 122/255, alpha: 0.72)
         }
+        ctx.setFillColor(fillCol.cgColor)
+        ctx.setStrokeColor(fillCol.cgColor)
+        ctx.setLineWidth(1.0 * s)
+        ctx.setLineJoin(.round)
         ctx.addPath(path)
-        ctx.fillPath()
+        ctx.drawPath(using: .fillStroke)
         ctx.restoreGState()
     }
 
-    private static func drawBrakePedal(
+    private static func drawCamCutBrakePedal(
         in ctx: CGContext,
         rect: CGRect,
         pressed: Bool,
         scale s: CGFloat
     ) {
         let brakeRed = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 1.0)
-        let idleGray = UIColor(white: 1.0, alpha: 0.24)
-        let activeColor = pressed ? brakeRed : idleGray
+        let idleSlate = UIColor(red: 104/255, green: 112/255, blue: 126/255, alpha: 0.78)
+        let col = pressed ? brakeRed : idleSlate
 
         ctx.saveGState()
         if pressed {
-            ctx.setShadow(offset: .zero, blur: 7 * s, color: brakeRed.cgColor)
+            ctx.setShadow(offset: .zero, blur: 6.5 * s, color: brakeRed.cgColor)
         }
 
-        // Upper angled pedal lever arm
-        let armPath = CGMutablePath()
-        armPath.move(to: CGPoint(x: rect.midX + 1.5 * s, y: rect.minY))
-        armPath.addLine(to: CGPoint(x: rect.midX - 0.5 * s, y: rect.minY + 6.5 * s))
-        ctx.addPath(armPath)
-        ctx.setStrokeColor(activeColor.cgColor)
-        ctx.setLineWidth(2.4 * s)
+        // CamCut top-right curved pedal lever stalk entering upper-right shoulder of brake pad
+        let stalk = CGMutablePath()
+        stalk.move(to: CGPoint(x: rect.maxX - 0.9 * s, y: rect.minY + 0.8 * s))
+        stalk.addQuadCurve(
+            to: CGPoint(x: rect.midX + 1.5 * s, y: rect.minY + 7.2 * s),
+            control: CGPoint(x: rect.maxX - 1.2 * s, y: rect.minY + 4.9 * s)
+        )
+        ctx.addPath(stalk)
+        ctx.setStrokeColor(col.cgColor)
+        ctx.setLineWidth(2.0 * s)
         ctx.setLineCap(.round)
         ctx.strokePath()
 
-        // Wide automotive brake pedal pad (slightly tapered rounded trapezoid)
-        let padRect = CGRect(
-            x: rect.minX,
-            y: rect.minY + 6.0 * s,
-            width: rect.width,
-            height: rect.height - 6.0 * s
-        )
-        let padPath = UIBezierPath(roundedRect: padRect, cornerRadius: 3.0 * s)
-        ctx.setFillColor(activeColor.cgColor)
-        ctx.addPath(padPath.cgPath)
-        ctx.fillPath()
+        // CamCut slightly tapered horizontal brake foot-pad
+        let padTopY = rect.minY + 6.8 * s
+        let padBotY = rect.maxY - 0.4 * s
+        let topInset: CGFloat = 0.2 * s
+        let botInset: CGFloat = 1.1 * s
 
-        // Subtle horizontal pedal grip grooves
-        ctx.setShadow(offset: .zero, blur: 0, color: nil)
-        ctx.setStrokeColor(UIColor(white: 0.0, alpha: pressed ? 0.32 : 0.40).cgColor)
-        ctx.setLineWidth(1.0 * s)
-        for frac: CGFloat in [0.36, 0.68] {
-            let gy = padRect.minY + padRect.height * frac
-            ctx.move(to: CGPoint(x: padRect.minX + 2.4 * s, y: gy))
-            ctx.addLine(to: CGPoint(x: padRect.maxX - 2.4 * s, y: gy))
-        }
-        ctx.strokePath()
+        let pad = CGMutablePath()
+        pad.move(to: CGPoint(x: rect.minX + topInset, y: padTopY))
+        pad.addLine(to: CGPoint(x: rect.maxX - topInset, y: padTopY))
+        pad.addLine(to: CGPoint(x: rect.maxX - botInset, y: padBotY))
+        pad.addLine(to: CGPoint(x: rect.minX + botInset, y: padBotY))
+        pad.closeSubpath()
+
+        ctx.setFillColor(col.cgColor)
+        ctx.setStrokeColor(col.cgColor)
+        ctx.setLineWidth(1.6 * s)
+        ctx.setLineJoin(.round)
+        ctx.addPath(pad)
+        ctx.drawPath(using: .fillStroke)
         ctx.restoreGState()
     }
 
-    private static func drawAcceleratorPedal(
+    private static func drawCamCutAcceleratorBar(
         in ctx: CGContext,
         rect: CGRect,
         throttle: Double,
         scale s: CGFloat
     ) {
         let clamped = min(1.0, max(0.0, throttle))
-        let pedalPath = UIBezierPath(roundedRect: rect, cornerRadius: rect.width * 0.42)
+        let barPath = UIBezierPath(roundedRect: rect, cornerRadius: 1.4 * s)
 
         ctx.saveGState()
-        // Base metallic pedal housing
-        ctx.setFillColor(UIColor(white: 1.0, alpha: 0.18).cgColor)
-        ctx.addPath(pedalPath.cgPath)
+        ctx.setFillColor(UIColor(red: 98/255, green: 106/255, blue: 120/255, alpha: 0.65).cgColor)
+        ctx.addPath(barPath.cgPath)
         ctx.fillPath()
 
-        // Progressive bottom-to-top emerald/cyan fill proportional to accelerator pedal travel
         if clamped > 0.015 {
-            let fillColor = UIColor(red: 16/255, green: 185/255, blue: 129/255, alpha: 1.0)
-            let fillH = max(rect.width * 0.6, rect.height * CGFloat(clamped))
+            let fillCol = UIColor(red: 52/255, green: 211/255, blue: 153/255, alpha: 1.0)
+            let fillH = max(2.2 * s, rect.height * CGFloat(clamped))
             let fillRect = CGRect(
                 x: rect.minX,
                 y: rect.maxY - fillH,
                 width: rect.width,
                 height: fillH
             )
-            ctx.saveGState()
-            ctx.addPath(pedalPath.cgPath)
+            ctx.addPath(barPath.cgPath)
             ctx.clip()
-            ctx.setFillColor(fillColor.cgColor)
+            ctx.setShadow(offset: .zero, blur: 4 * s, color: fillCol.cgColor)
+            ctx.setFillColor(fillCol.cgColor)
             ctx.fill(fillRect)
-            ctx.restoreGState()
-
-            // Outer glow ring when throttle is pressed
-            ctx.setShadow(offset: .zero, blur: 5 * s, color: fillColor.withAlphaComponent(0.75).cgColor)
-            ctx.setStrokeColor(fillColor.cgColor)
-            ctx.setLineWidth(1.1 * s)
-            ctx.addPath(pedalPath.cgPath)
-            ctx.strokePath()
-        } else {
-            ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.28).cgColor)
-            ctx.setLineWidth(0.9 * s)
-            ctx.addPath(pedalPath.cgPath)
-            ctx.strokePath()
         }
         ctx.restoreGState()
     }
 
-    private static func drawSteeringWheel(
+    private static func drawCamCutSteeringWheel(
         in ctx: CGContext,
         center: CGPoint,
         radius r: CGFloat,
         angleDeg: Double,
-        color: UIColor,
+        isAutonomous: Bool,
         scale s: CGFloat
     ) {
+        let wheelColor = isAutonomous
+            ? UIColor.white
+            : UIColor(white: 0.80, alpha: 0.92)
+
         ctx.saveGState()
         ctx.translateBy(x: center.x, y: center.y)
         ctx.rotate(by: CGFloat(angleDeg * Double.pi / 180.0))
 
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setFillColor(color.cgColor)
-        ctx.setLineWidth(1.8 * s)
-        ctx.setLineCap(.round)
+        if isAutonomous {
+            ctx.setShadow(
+                offset: .zero,
+                blur: 4.5 * s,
+                color: UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.65).cgColor
+            )
+        }
 
+        ctx.setStrokeColor(wheelColor.cgColor)
+        ctx.setFillColor(wheelColor.cgColor)
+        ctx.setLineWidth(1.85 * s)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // Outer steering wheel rim
         ctx.strokeEllipse(in: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
-        let hubR = r * 0.24
-        ctx.fillEllipse(in: CGRect(x: -hubR, y: -hubR, width: hubR * 2, height: hubR * 2))
-        ctx.move(to: CGPoint(x: -r * 0.92, y: 0))
-        ctx.addLine(to: CGPoint(x: r * 0.92, y: 0))
-        ctx.move(to: CGPoint(x: 0, y: 0))
-        ctx.addLine(to: CGPoint(x: 0, y: r * 0.92))
-        ctx.strokePath()
+
+        // Sculpted Tesla 3-spoke airbag hub + side & bottom spokes
+        let hubPath = CGMutablePath()
+        hubPath.move(to: CGPoint(x: -r * 0.88, y: -r * 0.08))
+        hubPath.addQuadCurve(to: CGPoint(x: r * 0.88, y: -r * 0.08), control: CGPoint(x: 0, y: -r * 0.22))
+        hubPath.addLine(to: CGPoint(x: r * 0.88, y: r * 0.14))
+        hubPath.addQuadCurve(to: CGPoint(x: r * 0.17, y: r * 0.26), control: CGPoint(x: r * 0.42, y: r * 0.16))
+        hubPath.addLine(to: CGPoint(x: r * 0.14, y: r * 0.88))
+        hubPath.addLine(to: CGPoint(x: -r * 0.14, y: r * 0.88))
+        hubPath.addLine(to: CGPoint(x: -r * 0.17, y: r * 0.26))
+        hubPath.addQuadCurve(to: CGPoint(x: -r * 0.88, y: r * 0.14), control: CGPoint(x: -r * 0.42, y: r * 0.16))
+        hubPath.closeSubpath()
+
+        ctx.addPath(hubPath)
+        ctx.fillPath()
 
         ctx.restoreGState()
     }

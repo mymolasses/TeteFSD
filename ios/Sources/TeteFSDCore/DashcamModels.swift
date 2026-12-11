@@ -6,7 +6,9 @@ public enum DashcamGear: Int, Codable, Equatable, Sendable {
     case reverse = 2
     case neutral = 3
 
-    public static let displayStripOrder: [DashcamGear] = [.park, .reverse, .neutral, .drive]
+    /// Driving status bar shows only D and R (active gear highlighted, no P/N clutter while driving)
+    public static let drivingStripOrder: [DashcamGear] = [.drive, .reverse]
+    public static let displayStripOrder: [DashcamGear] = [.drive, .reverse]
 
     public var label: String {
         switch self {
@@ -163,6 +165,20 @@ public enum DashcamBottomChartMode: String, CaseIterable, Identifiable, Sendable
     }
 }
 
+public enum DashcamAspectMode: String, CaseIterable, Identifiable, Sendable {
+    case autoMobile = "autoMobile"
+    case portrait9x16 = "portrait9x16"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .autoMobile: return "智能手机比例"
+        case .portrait9x16: return "固定 9:16 竖屏"
+        }
+    }
+}
+
 public struct DashcamCanvasLayout: Equatable, Sendable {
     public let videoWidth: Int
     public let videoHeight: Int
@@ -178,37 +194,78 @@ public struct DashcamCanvasLayout: Equatable, Sendable {
         videoHeight rawH: Int,
         position: DashcamStatusBarPosition,
         bottomChartLaneCount: Int = 0,
-        bottomChartMode: DashcamBottomChartMode = .stackedLanes
+        bottomChartMode: DashcamBottomChartMode = .stackedLanes,
+        layout: DashcamMultiCamLayout = .single,
+        aspectMode: DashcamAspectMode = .autoMobile
     ) -> DashcamCanvasLayout {
         let evenW = max(320, rawW & ~1)
-        let evenH = max(240, rawH & ~1)
         let scale = max(0.55, Double(evenW) / 460.0)
 
         let evenBarH: Int
         if position.isOutsideVideo {
-            let rawBar = Int((42.0 * scale).rounded())
-            evenBarH = max(36, (rawBar + 1) & ~1)
+            let rawBar = Int((40.0 * scale).rounded())
+            evenBarH = max(34, (rawBar + 1) & ~1)
         } else {
             evenBarH = 0
         }
 
-        let evenChartH: Int
-        if bottomChartLaneCount <= 0 {
-            evenChartH = 0
-        } else if bottomChartMode == .overlaidSingle || bottomChartLaneCount == 1 {
-            let rawChart = Int((96.0 * scale).rounded())
-            evenChartH = max(72, (rawChart + 1) & ~1)
-        } else {
-            let perLane: Double = bottomChartLaneCount == 2 ? 80.0 : (bottomChartLaneCount == 3 ? 68.0 : 60.0)
-            let rawChart = Int((perLane * Double(bottomChartLaneCount) * scale).rounded())
-            evenChartH = max(110, (rawChart + 1) & ~1)
+        let effectiveLanes = (bottomChartLaneCount <= 0)
+            ? 0
+            : ((bottomChartMode == .overlaidSingle) ? 1 : bottomChartLaneCount)
+
+        let shouldLockPortrait9x16 =
+            (aspectMode == .portrait9x16) ||
+            layout.isVerticalSplit ||
+            (effectiveLanes >= 3)
+
+        if shouldLockPortrait9x16 {
+            // Lock final total canvas (video + statusBar + bottomChart) to clean 9:16 smartphone screen ratio!
+            let targetTotalH = max(480, (Int((Double(evenW) * 16.0 / 9.0).rounded()) + 1) & ~1)
+            let evenChartH: Int
+            if effectiveLanes <= 0 {
+                evenChartH = 0
+            } else if effectiveLanes == 1 {
+                let rawC = Int((Double(targetTotalH) * 0.20).rounded())
+                evenChartH = max(72, (rawC + 1) & ~1)
+            } else if effectiveLanes == 2 {
+                let rawC = Int((Double(targetTotalH) * 0.28).rounded())
+                evenChartH = max(120, (rawC + 1) & ~1)
+            } else if effectiveLanes == 3 {
+                let rawC = Int((Double(targetTotalH) * 0.35).rounded())
+                evenChartH = max(150, (rawC + 1) & ~1)
+            } else {
+                let rawC = Int((Double(targetTotalH) * 0.40).rounded())
+                evenChartH = max(180, (rawC + 1) & ~1)
+            }
+            let evenVideoH = max(240, (targetTotalH - evenBarH - evenChartH) & ~1)
+            return DashcamCanvasLayout(
+                videoWidth: evenW,
+                videoHeight: evenVideoH,
+                statusBarHeight: evenBarH,
+                bottomChartHeight: evenChartH
+            )
+        }
+
+        // Single/Horizontal video + 1..2 bottom charts -> clean 3:4 (or 4:5) CamCut mobile portrait ratio without side-cropping video
+        let baseEvenH = max(240, rawH & ~1)
+        if effectiveLanes > 0 {
+            let targetAspect = (effectiveLanes == 1) ? (4.0 / 5.0) : (3.0 / 4.0)
+            let targetTotalH = max(baseEvenH + evenBarH + 80, (Int((Double(evenW) / targetAspect).rounded()) + 1) & ~1)
+            let rawChartH = targetTotalH - baseEvenH - evenBarH
+            let evenChartH = max(80, (rawChartH + 1) & ~1)
+            return DashcamCanvasLayout(
+                videoWidth: evenW,
+                videoHeight: baseEvenH,
+                statusBarHeight: evenBarH,
+                bottomChartHeight: evenChartH
+            )
         }
 
         return DashcamCanvasLayout(
             videoWidth: evenW,
-            videoHeight: evenH,
+            videoHeight: baseEvenH,
             statusBarHeight: evenBarH,
-            bottomChartHeight: evenChartH
+            bottomChartHeight: 0
         )
     }
 }
@@ -511,9 +568,9 @@ public enum DashcamMultiCamLayout: String, CaseIterable, Identifiable, Sendable 
             ]
         case .topMainBottomPair:
             return [
-                DashcamLayoutSlot(index: 0, positionTitle: "上方主画面", xNorm: 0, yNorm: 0, widthNorm: 1.0, heightNorm: 2.0 / 3.0, isOverlayPiP: false, preferredAngles: [.front]),
-                DashcamLayoutSlot(index: 1, positionTitle: "左下分屏", xNorm: 0, yNorm: 2.0 / 3.0, widthNorm: 0.5, heightNorm: 1.0 / 3.0, isOverlayPiP: false, preferredAngles: [.leftRepeater, .leftPillar, .back]),
-                DashcamLayoutSlot(index: 2, positionTitle: "右下分屏", xNorm: 0.5, yNorm: 2.0 / 3.0, widthNorm: 0.5, heightNorm: 1.0 / 3.0, isOverlayPiP: false, preferredAngles: [.rightRepeater, .rightPillar, .back])
+                DashcamLayoutSlot(index: 0, positionTitle: "上方主画面", xNorm: 0, yNorm: 0, widthNorm: 1.0, heightNorm: 0.58, isOverlayPiP: false, preferredAngles: [.front]),
+                DashcamLayoutSlot(index: 1, positionTitle: "左下分屏", xNorm: 0, yNorm: 0.58, widthNorm: 0.5, heightNorm: 0.42, isOverlayPiP: false, preferredAngles: [.leftRepeater, .leftPillar, .back]),
+                DashcamLayoutSlot(index: 2, positionTitle: "右下分屏", xNorm: 0.5, yNorm: 0.58, widthNorm: 0.5, heightNorm: 0.42, isOverlayPiP: false, preferredAngles: [.rightRepeater, .rightPillar, .back])
             ]
         case .quadGrid:
             return [
@@ -525,15 +582,17 @@ public enum DashcamMultiCamLayout: String, CaseIterable, Identifiable, Sendable 
         }
     }
 
+    public var isVerticalSplit: Bool {
+        self == .splitTopBottom || self == .topMainBottomPair
+    }
+
     public func stageAspectRatio(singleCameraAspect: Double) -> Double {
         let a = max(0.5, singleCameraAspect)
         switch self {
         case .single, .pipTopRight, .pipTopLeft, .tripleBlindSpot, .quadGrid:
             return a
-        case .splitTopBottom:
-            return a * 0.5
-        case .topMainBottomPair:
-            return a * (2.0 / 3.0)
+        case .splitTopBottom, .topMainBottomPair:
+            return 9.0 / 16.0
         }
     }
 
@@ -678,7 +737,7 @@ public enum DashcamTrajectoryProjector {
 
         let lookaheadMeters = min(38.0, max(11.0, 10.0 + max(0, frame.speedMps) * 1.25))
         let nearMeters = 1.85
-        let steps = 18
+        let steps = 36
 
         let horizonY = 0.545
         let cameraHeight = 1.38

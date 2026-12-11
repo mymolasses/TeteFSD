@@ -51,6 +51,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
 
     let bindings: [CamCutTrackBinding]
     let layout: DashcamMultiCamLayout
+    let aspectMode: DashcamAspectMode
     let videoStageHeight: CGFloat
     let statusBarFooterHeight: CGFloat
     let bottomChartHeight: CGFloat
@@ -70,6 +71,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         timeRange: CMTimeRange,
         bindings: [CamCutTrackBinding],
         layout: DashcamMultiCamLayout,
+        aspectMode: DashcamAspectMode,
         videoStageHeight: CGFloat,
         statusBarFooterHeight: CGFloat,
         bottomChartHeight: CGFloat,
@@ -88,6 +90,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         self.timeRange = timeRange
         self.bindings = bindings
         self.layout = layout
+        self.aspectMode = aspectMode
         self.videoStageHeight = videoStageHeight
         self.statusBarFooterHeight = statusBarFooterHeight
         self.bottomChartHeight = bottomChartHeight
@@ -163,7 +166,9 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
 
                 // 1. Composite base (non-PiP) camera tiles in hardware CIImage space (bottom-left origin)
                 var composedCI = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: totalSize))
-                let useAspectFillForBase = instruction.bindings.filter { !$0.slot.isOverlayPiP }.count > 1
+                let baseBindingCount = instruction.bindings.filter { !$0.slot.isOverlayPiP }.count
+                let isPortraitStage = Double(totalSize.width) / Double(max(1.0, instruction.videoStageHeight)) < 1.25
+                let useAspectFillForBase = baseBindingCount > 1 || instruction.layout.isVerticalSplit || instruction.aspectMode == .portrait9x16 || isPortraitStage
 
                 for binding in instruction.bindings where !binding.slot.isOverlayPiP {
                     guard let srcBuf = request.sourceFrame(byTrackID: binding.trackID) else { continue }
@@ -229,7 +234,7 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                     cgCtx.scaleBy(x: 1.0, y: -1.0)
 
                     UIGraphicsPushContext(cgCtx)
-                    let s = max(0.55, totalSize.width / 460.0)
+                    let s = max(0.35, totalSize.width / 460.0)
 
                     // 2. Draw floating rounded PiP camera windows
                     for pip in pipImages {
@@ -372,6 +377,7 @@ enum CamCutVideoExporter {
     static func exportCompositedVideo(
         slotInputs: [CamCutSlotInput],
         layout: DashcamMultiCamLayout,
+        aspectMode: DashcamAspectMode = .autoMobile,
         trimStart: Double,
         trimEnd: Double,
         seiFrames: [DashcamSEIFrame],
@@ -478,7 +484,9 @@ enum CamCutVideoExporter {
             videoHeight: Int(rawStageH.rounded()),
             position: statusBarPosition,
             bottomChartLaneCount: bottomLaneCount,
-            bottomChartMode: bottomChartMode
+            bottomChartMode: bottomChartMode,
+            layout: layout,
+            aspectMode: aspectMode
         )
         // Ensure total extended canvas stays within hardware H.264/HEVC encoder limits (<= 1920px max edge)
         let longestCanvasEdge = Double(max(canvasGeo.canvasWidth, canvasGeo.canvasHeight))
@@ -489,7 +497,9 @@ enum CamCutVideoExporter {
                 videoHeight: Int((rawStageH * fit).rounded()),
                 position: statusBarPosition,
                 bottomChartLaneCount: bottomLaneCount,
-                bottomChartMode: bottomChartMode
+                bottomChartMode: bottomChartMode,
+                layout: layout,
+                aspectMode: aspectMode
             )
         }
 
@@ -498,6 +508,7 @@ enum CamCutVideoExporter {
             timeRange: CMTimeRange(start: .zero, duration: composition.duration),
             bindings: bindings,
             layout: layout,
+            aspectMode: aspectMode,
             videoStageHeight: CGFloat(canvasGeo.videoHeight),
             statusBarFooterHeight: CGFloat(canvasGeo.statusBarHeight),
             bottomChartHeight: CGFloat(canvasGeo.bottomChartHeight),

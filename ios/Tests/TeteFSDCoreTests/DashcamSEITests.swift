@@ -412,14 +412,14 @@ final class DashcamSEITests: XCTestCase {
     func testMultiCamLayoutPresetsProvideSlotLabelsRectsAndSmartCameraDefaults() {
         let available: [DashcamCameraAngle] = [.front, .back, .leftRepeater, .rightRepeater, .leftPillar, .rightPillar]
 
-        // 1. Top-Main + Bottom-Pair (3 slots, 1.5x height => stageAspect = singleAspect * 2/3)
+        // 1. Top-Main + Bottom-Pair (3 slots, 9:16 mobile portrait stage)
         let triSlots = DashcamMultiCamLayout.topMainBottomPair.slots
         XCTAssertEqual(triSlots.count, 3)
         XCTAssertEqual(triSlots.map(\.positionTitle), ["上方主画面", "左下分屏", "右下分屏"])
         let triAssign = DashcamMultiCamLayout.topMainBottomPair.defaultAssignments(availableAngles: available)
         XCTAssertEqual(triAssign, [.front, .leftRepeater, .rightRepeater])
         let triAspect = DashcamMultiCamLayout.topMainBottomPair.stageAspectRatio(singleCameraAspect: 1.5)
-        XCTAssertEqual(triAspect, 1.0, accuracy: 0.01)
+        XCTAssertEqual(triAspect, 9.0 / 16.0, accuracy: 0.01)
 
         // 2. Quad Grid (4 slots, 2x2 => preserves singleCameraAspect)
         let quadSlots = DashcamMultiCamLayout.quadGrid.slots
@@ -434,27 +434,44 @@ final class DashcamSEITests: XCTestCase {
         let parsed = DashcamChartMetric.parseCSV("speed,gForce,throttle")
         XCTAssertEqual(parsed, [.gForce, .speed, .throttle])
         XCTAssertEqual(DashcamChartMetric.encodeCSV(parsed), "gForce,speed,throttle")
-        XCTAssertEqual(DashcamGear.displayStripOrder, [.park, .reverse, .neutral, .drive])
+        XCTAssertEqual(DashcamGear.drivingStripOrder, [.drive, .reverse])
 
+        // Single cam + 2 stacked lanes -> clean 3:4 mobile portrait canvas (e.g. 1448 x 1930)
         let stackedGeo = DashcamCanvasLayout.compute(
             videoWidth: 1448,
             videoHeight: 938,
             position: .outsideBottom,
             bottomChartLaneCount: 2,
-            bottomChartMode: .stackedLanes
+            bottomChartMode: .stackedLanes,
+            layout: .single
         )
         XCTAssertGreaterThan(stackedGeo.statusBarHeight, 80)
         XCTAssertGreaterThan(stackedGeo.bottomChartHeight, 240)
         XCTAssertEqual(stackedGeo.statusBarHeight % 2, 0)
         XCTAssertEqual(stackedGeo.bottomChartHeight % 2, 0)
-        XCTAssertEqual(stackedGeo.canvasHeight, 938 + stackedGeo.statusBarHeight + stackedGeo.bottomChartHeight)
+        XCTAssertEqual(stackedGeo.canvasHeight, stackedGeo.videoHeight + stackedGeo.statusBarHeight + stackedGeo.bottomChartHeight)
+        XCTAssertEqual(Double(stackedGeo.canvasWidth) / Double(stackedGeo.canvasHeight), 0.75, accuracy: 0.01)
+
+        // Vertical split layout (上下双分屏 / 上主下双三拼) locks final total canvas strictly to 9:16 smartphone portrait!
+        let verticalSplitGeo = DashcamCanvasLayout.compute(
+            videoWidth: 1080,
+            videoHeight: 1920,
+            position: .outsideBottom,
+            bottomChartLaneCount: 2,
+            bottomChartMode: .stackedLanes,
+            layout: .splitTopBottom
+        )
+        XCTAssertEqual(verticalSplitGeo.canvasWidth, 1080)
+        XCTAssertEqual(verticalSplitGeo.canvasHeight, 1920)
+        XCTAssertEqual(Double(verticalSplitGeo.canvasWidth) / Double(verticalSplitGeo.canvasHeight), 9.0 / 16.0, accuracy: 0.005)
 
         let overlaidGeo = DashcamCanvasLayout.compute(
             videoWidth: 1448,
             videoHeight: 938,
             position: .outsideBottom,
-            bottomChartLaneCount: 3,
-            bottomChartMode: .overlaidSingle
+            bottomChartLaneCount: 2,
+            bottomChartMode: .overlaidSingle,
+            layout: .single
         )
         XCTAssertLessThan(overlaidGeo.bottomChartHeight, stackedGeo.bottomChartHeight)
         XCTAssertEqual(overlaidGeo.bottomChartHeight % 2, 0)
