@@ -9,18 +9,41 @@ struct DriveDetailView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
     let drive: DriveRecord
+
     @State private var track: [DriveTrackPoint] = []
     @State private var isLoadingTrack = true
     @State private var showEraNote = false
+    @State private var isMapExpanded = false
+    @State private var isStatsExpanded = true
+    @State private var showTrafficSheet = false
+    @State private var selectedCurveTab: Int = 0 // 0: 三线同屏, 1: 速度, 2: 功率, 3: 电量
+
+    private var deepStats: DriveDeepStats {
+        DriveDeepStatsCalculator.compute(
+            drive: drive,
+            track: track,
+            baselineEfficiencyWhPerKm: store.overview?.efficiencyWhPerKm
+        )
+    }
+
+    private var trafficReport: TrafficEfficiencyReport {
+        TrafficEfficiencyAnalyzer.analyze(drive: drive, track: track)
+    }
 
     var body: some View {
-        ScrollView {
+        let stats = deepStats
+        let traffic = trafficReport
+
+        return ScrollView {
             VStack(spacing: 16) {
-                routeMapSection
+                routeMapSection(stats: stats)
                 fsdBreakdownCard
-                driveMetricsCard
                 if !track.isEmpty {
-                    speedChartCard
+                    trafficEfficiencyEntryCard(report: traffic)
+                }
+                driveStatsBentoCard(stats: stats)
+                if !track.isEmpty {
+                    multiTelemetryChartCard(stats: stats)
                 }
             }
             .padding(.horizontal, 20)
@@ -29,6 +52,9 @@ struct DriveDetailView: View {
         .background(TetePalette.canvas.ignoresSafeArea())
         .navigationTitle("行程详情")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showTrafficSheet) {
+            TrafficEfficiencyView(drive: drive, report: traffic)
+        }
         .task {
             isLoadingTrack = true
             track = (try? await store.grafana.fetchDriveTrack(config: store.config, driveID: drive.id)) ?? []
@@ -36,31 +62,90 @@ struct DriveDetailView: View {
         }
     }
 
-    private var routeMapSection: some View {
-        let coords: [CLLocationCoordinate2D] = track.map { pt in
-            let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
-            return CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude)
-        }
+    // MARK: - 1. Speed-Colored Gradient Route Map with 起 / 终 / 极速 Pins
 
-        return ZStack {
-            if coords.count >= 2 {
-                RoutePolylineMapView(coordinates: coords, isDark: colorScheme == .dark)
+    private func routeMapSection(stats: DriveDeepStats) -> some View {
+        let mapH: CGFloat = isMapExpanded ? 410 : 265
+        return ZStack(alignment: .bottomLeading) {
+            if track.count >= 2 {
+                #if os(iOS)
+                SpeedGradientRouteMapView(
+                    track: track,
+                    peakPoint: stats.maxSpeedPoint,
+                    maxSpeedKmh: stats.maxSpeedKmh,
+                    isDark: colorScheme == .dark
+                )
+                #endif
             } else if isLoadingTrack {
-                ProgressView("加载路线中...")
+                ProgressView("正在加载车速轨迹地图...")
                     .font(.system(size: 13))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(TetePalette.card)
             } else {
                 Text("暂无轨迹点")
                     .font(.system(size: 13))
                     .foregroundStyle(TetePalette.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(TetePalette.card)
+            }
+
+            if track.count >= 2 {
+                // Bottom-left speed color legend pill
+                HStack(spacing: 7) {
+                    speedLegendDot(color: Color(red: 239/255, green: 68/255, blue: 68/255), text: "<25")
+                    speedLegendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "25-50")
+                    speedLegendDot(color: Color(red: 34/255, green: 197/255, blue: 94/255), text: "50-80")
+                    speedLegendDot(color: Color(red: 14/255, green: 165/255, blue: 233/255), text: "80+")
+                    Text("km/h")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.78))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.black.opacity(0.62), in: Capsule())
+                .padding(10)
             }
         }
-        .frame(height: 240)
+        .overlay(alignment: .topTrailing) {
+            if track.count >= 2 {
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        isMapExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(isMapExpanded ? "收起地图" : "展开大图")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.62), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(10)
+            }
+        }
+        .frame(height: mapH)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(TetePalette.hairline, lineWidth: 1)
         )
     }
+
+    private func speedLegendDot(color: Color, text: String) -> some View {
+        HStack(spacing: 3) {
+            Circle().fill(color).frame(width: 6.5, height: 6.5)
+            Text(text)
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+        }
+    }
+
+    // MARK: - 2. FSD Breakdown Card (Collapsible Calibration Note)
 
     private var fsdBreakdownCard: some View {
         let era = drive.fsdEra(activatedAt: store.fsdActivatedAt, telemetryEnabledAt: store.telemetryEnabledAt)
@@ -194,67 +279,375 @@ struct DriveDetailView: View {
         .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
-    private var driveMetricsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("\(drive.startAddress) → \(drive.endAddress)")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(TetePalette.textPrimary)
-            Divider().overlay(TetePalette.hairline)
-            HStack {
-                metricColumn(label: "总里程", value: String(format: "%.2f km", drive.distanceKm))
-                Spacer()
-                metricColumn(label: "时长", value: "\(drive.durationMin) 分钟")
-                Spacer()
-                metricColumn(label: "最高车速", value: drive.speedMaxKmh.map { "\($0) km/h" } ?? "--")
-                Spacer()
-                metricColumn(
-                    label: "电量",
-                    value: (drive.startSoc != nil && drive.endSoc != nil) ? "\(drive.startSoc!)%→\(drive.endSoc!)%" : "--"
-                )
-            }
-        }
-        .surfaceCard(padding: 18)
-    }
+    // MARK: - 3. Traffic Efficiency & Red-Light Stops Entry Card (通行效率)
 
-    private var speedChartCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("车速变化 (km/h)")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(TetePalette.textPrimary)
-            Chart(track) { pt in
-                LineMark(
-                    x: .value("时间", pt.date),
-                    y: .value("车速", pt.speedKmh)
-                )
-                .foregroundStyle(TetePalette.accent)
-                AreaMark(
-                    x: .value("时间", pt.date),
-                    y: .value("车速", pt.speedKmh)
-                )
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [TetePalette.accent.opacity(0.22), .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
+    private func trafficEfficiencyEntryCard(report: TrafficEfficiencyReport) -> some View {
+        let tint: Color = {
+            if report.score >= 85 { return TetePalette.emerald }
+            if report.score >= 72 { return TetePalette.accent }
+            if report.score >= 60 { return Color.orange }
+            return Color(red: 239/255, green: 68/255, blue: 68/255)
+        }()
+        let ratio = CGFloat(min(100, max(0, report.score))) / 100.0
+        let waitStr = TrafficEfficiencyView.formatWaitDuration(report.totalWaitSeconds)
+
+        return Button {
+            showTrafficSheet = true
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .stroke(TetePalette.subtle, lineWidth: 5.5)
+                    Circle()
+                        .trim(from: 0, to: ratio)
+                        .stroke(tint, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(report.score)")
+                        .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 50, height: 50)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        Text("通行效率评分")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text(report.ratingLabel)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(tint.opacity(0.14), in: Capsule())
+                    }
+                    Text(
+                        report.stopCount > 0
+                            ? "途中红绿灯/拥堵停车 \(report.stopCount) 次 · 总等待 \(waitStr) · 最长 \(String(format: "%.0f秒", report.maxWaitSeconds))"
+                            : "全程零途中等待 · 一路绿波顺畅通行"
                     )
-                )
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+                HStack(spacing: 3) {
+                    Text("红绿灯详情")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(TetePalette.accent)
             }
-            .frame(height: 156)
+            .surfaceCard(padding: 16)
         }
-        .surfaceCard(padding: 18)
+        .buttonStyle(PressableScaleStyle())
     }
 
-    private func metricColumn(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    // MARK: - 4. Rich 18-Metric Trip Telemetry Bento Card (行程数据统计)
+
+    private struct BentoItemData: Identifiable {
+        let id: Int
+        let icon: String
+        let tint: Color
+        let label: String
+        let value: String
+    }
+
+    private func driveBentoItems(
+        stats: DriveDeepStats,
+        socText: String,
+        tempText: String,
+        elevText: String,
+        rangeChangeText: String,
+        consumedRangeText: String,
+        rangePctText: String
+    ) -> [BentoItemData] {
+        [
+            BentoItemData(id: 0, icon: "clock.fill", tint: TetePalette.accent, label: "行驶时间", value: "\(drive.durationMin) 分钟"),
+            BentoItemData(id: 1, icon: "location.fill", tint: TetePalette.emerald, label: "行驶距离", value: String(format: "%.2f km", drive.distanceKm)),
+            BentoItemData(id: 2, icon: "speedometer", tint: Color.orange, label: "平均速度", value: String(format: "%.1f km/h", stats.avgSpeedKmh)),
+            BentoItemData(id: 3, icon: "gauge.with.dots.needle.67percent", tint: Color.red, label: "最高速度", value: "\(stats.maxSpeedKmh) km/h"),
+            BentoItemData(id: 4, icon: "battery.75percent", tint: Color.purple, label: "电池电量", value: socText),
+            BentoItemData(id: 5, icon: "bolt.fill", tint: Color.yellow, label: "消耗电量", value: String(format: "%.2f kWh", stats.energyConsumedKwh)),
+            BentoItemData(id: 6, icon: "leaf.fill", tint: TetePalette.emerald, label: "计算能耗", value: String(format: "%.1f Wh/km", stats.netWhPerKm)),
+            BentoItemData(id: 7, icon: "thermometer.medium", tint: Color.cyan, label: "室外温度", value: tempText),
+            BentoItemData(id: 8, icon: "bolt.circle.fill", tint: Color.indigo, label: "最大功率", value: "\(stats.maxPowerKw) kW"),
+            BentoItemData(id: 9, icon: "arrow.triangle.2.circlepath", tint: TetePalette.emerald, label: "动能回收", value: String(format: "%.2f kWh", stats.energyRegenKwh)),
+            BentoItemData(id: 10, icon: "exclamationmark.triangle.fill", tint: Color.purple, label: "急加速/急减速", value: "↑\(stats.hardAccelCount) ↓\(stats.hardBrakeCount)"),
+            BentoItemData(id: 11, icon: "star.fill", tint: TetePalette.accent, label: "驾驶评分", value: "\(stats.drivingScore) 分"),
+            BentoItemData(id: 12, icon: "mountain.2.fill", tint: Color.brown, label: "海拔变化", value: elevText),
+            BentoItemData(id: 13, icon: "road.lanes", tint: Color.orange, label: "表显续航变化", value: rangeChangeText),
+            BentoItemData(id: 14, icon: "minus.circle.fill", tint: Color.red, label: "消耗里程", value: consumedRangeText),
+            BentoItemData(id: 15, icon: "percent", tint: TetePalette.emerald, label: "续航达成率", value: rangePctText),
+            BentoItemData(id: 16, icon: "mappin.circle.fill", tint: TetePalette.emerald, label: "起点", value: drive.startAddress),
+            BentoItemData(id: 17, icon: "flag.checkered.circle.fill", tint: Color.red, label: "终点", value: drive.endAddress)
+        ]
+    }
+
+    private func driveStatsBentoCard(stats: DriveDeepStats) -> some View {
+        let socText = (drive.startSoc != nil && drive.endSoc != nil) ? "\(drive.startSoc!)% → \(drive.endSoc!)%" : "--"
+        let tempText = stats.outsideTempC.map { String(format: "%.1f°C", $0) } ?? "--"
+        let elevText = "↑\(stats.ascentMeters) ↓\(stats.descentMeters)"
+        let rangeChangeText: String = {
+            if let s = stats.startRatedRangeKm, let e = stats.endRatedRangeKm {
+                return String(format: "%.0f → %.0f km", s, e)
+            }
+            return "--"
+        }()
+        let consumedRangeText = stats.consumedRangeKm.map { String(format: "%.1f km", $0) } ?? "--"
+        let rangePctText = stats.rangeAchievementPct.map { String(format: "%.1f%%", $0) } ?? "--"
+        let cells = driveBentoItems(
+            stats: stats,
+            socText: socText,
+            tempText: tempText,
+            elevText: elevText,
+            rangeChangeText: rangeChangeText,
+            consumedRangeText: consumedRangeText,
+            rangePctText: rangePctText
+        )
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("行程数据统计")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        isStatsExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(isStatsExpanded ? "精简摘要" : "全部 18 项明细")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Image(systemName: isStatsExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(TetePalette.accentSoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if isStatsExpanded {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8)
+                    ],
+                    spacing: 8
+                ) {
+                    ForEach(cells) { item in
+                        bentoCell(icon: item.icon, tint: item.tint, label: item.label, value: item.value)
+                    }
+                }
+            } else {
+                // Compact 4-metric strip + Start -> End bar (Screenshot 3 compact mode)
+                HStack {
+                    compactColumn(label: "时长", value: "\(drive.durationMin) 分钟")
+                    Spacer()
+                    compactColumn(label: "里程", value: String(format: "%.2f km", drive.distanceKm))
+                    Spacer()
+                    compactColumn(label: "均速", value: String(format: "%.0f km/h", stats.avgSpeedKmh))
+                    Spacer()
+                    compactColumn(label: "电量", value: socText)
+                }
+                .padding(12)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                HStack(spacing: 6) {
+                    Text("起")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(TetePalette.emerald)
+                        .padding(5)
+                        .background(TetePalette.emerald.opacity(0.15), in: Circle())
+                    Text(drive.startAddress)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10))
+                        .foregroundStyle(TetePalette.textTertiary)
+                    Text("终")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.red)
+                        .padding(5)
+                        .background(Color.red.opacity(0.14), in: Circle())
+                    Text(drive.endAddress)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
+    private func bentoCell(icon: String, tint: Color, label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10))
+                    .foregroundStyle(tint)
+                Text(label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                .foregroundStyle(TetePalette.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private func compactColumn(label: String, value: String) -> some View {
+        VStack(spacing: 4) {
             Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(TetePalette.textSecondary)
+                .font(.system(size: 11))
+                .foregroundStyle(TetePalette.textTertiary)
             Text(value)
                 .font(.system(size: 14, weight: .bold).monospacedDigit())
                 .foregroundStyle(TetePalette.textPrimary)
         }
     }
+
+    // MARK: - 5. Multi-Curve Data Chart (速度 + 功率 + 电量)
+
+    private func multiTelemetryChartCard(stats: DriveDeepStats) -> some View {
+        // Downsample cleanly to <= 160 points for silky Swift Charts rendering
+        let sampled: [DriveTrackPoint] = {
+            guard track.count > 160 else { return track }
+            let step = Double(track.count - 1) / 159.0
+            return (0..<160).map { track[min(track.count - 1, Int((Double($0) * step).rounded()))] }
+        }()
+        let maxSpd = Double(max(40, stats.maxSpeedKmh))
+        let minP = Double(min(-20, stats.minPowerKw))
+        let maxP = Double(max(40, stats.maxPowerKw))
+        let pSpan = max(10.0, maxP - minP)
+
+        let socValues = sampled.map(\.batteryLevel)
+        let minSoc = Double(max(0, (socValues.min() ?? 50) - 2))
+        let maxSoc = Double(min(100, (socValues.max() ?? 80) + 2))
+        let socSpan = max(4.0, maxSoc - minSoc)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("数据曲线")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                Spacer()
+                HStack(spacing: 4) {
+                    chartTabChip(title: "三线同屏", tag: 0)
+                    chartTabChip(title: "速度", tag: 1)
+                    chartTabChip(title: "功率", tag: 2)
+                    chartTabChip(title: "电量", tag: 3)
+                }
+            }
+
+            if selectedCurveTab == 0 {
+                HStack(spacing: 14) {
+                    curveLegendItem(color: TetePalette.accent, title: "速度")
+                    curveLegendItem(color: TetePalette.emerald, title: "功率")
+                    curveLegendItem(color: Color.orange, title: "电量")
+                }
+
+                Chart {
+                    ForEach(sampled) { pt in
+                        let ySpd: Double = (Double(pt.speedKmh) / maxSpd) * 70.0
+                        let yPwr: Double = 35.0 + ((Double(pt.powerKw) - minP) / pSpan) * 58.0
+                        let ySoc: Double = 12.0 + ((Double(pt.batteryLevel) - minSoc) / socSpan) * 80.0
+
+                        LineMark(
+                            x: .value("时间", pt.date),
+                            y: .value("归一化", ySpd),
+                            series: .value("类型", "速度")
+                        )
+                        .foregroundStyle(TetePalette.accent)
+
+                        LineMark(
+                            x: .value("时间", pt.date),
+                            y: .value("归一化", yPwr),
+                            series: .value("类型", "功率")
+                        )
+                        .foregroundStyle(TetePalette.emerald)
+
+                        LineMark(
+                            x: .value("时间", pt.date),
+                            y: .value("归一化", ySoc),
+                            series: .value("类型", "电量")
+                        )
+                        .foregroundStyle(Color.orange)
+                    }
+                }
+                .chartYAxis(.hidden)
+                .chartYScale(domain: 0...100)
+                .frame(height: 175)
+            } else if selectedCurveTab == 1 {
+                Chart(sampled) { pt in
+                    LineMark(x: .value("时间", pt.date), y: .value("车速 km/h", pt.speedKmh))
+                        .foregroundStyle(TetePalette.accent)
+                    AreaMark(x: .value("时间", pt.date), y: .value("车速 km/h", pt.speedKmh))
+                        .foregroundStyle(
+                            LinearGradient(colors: [TetePalette.accent.opacity(0.24), .clear], startPoint: .top, endPoint: .bottom)
+                        )
+                }
+                .frame(height: 175)
+            } else if selectedCurveTab == 2 {
+                Chart(sampled) { pt in
+                    RuleMark(y: .value("零线", 0))
+                        .foregroundStyle(TetePalette.hairline)
+                    LineMark(x: .value("时间", pt.date), y: .value("功率 kW", pt.powerKw))
+                        .foregroundStyle(TetePalette.emerald)
+                }
+                .frame(height: 175)
+            } else {
+                Chart(sampled) { pt in
+                    LineMark(x: .value("时间", pt.date), y: .value("电量 %", pt.batteryLevel))
+                        .foregroundStyle(Color.orange)
+                }
+                .chartYScale(domain: minSoc...maxSoc)
+                .frame(height: 175)
+            }
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private func chartTabChip(title: String, tag: Int) -> some View {
+        let selected = (selectedCurveTab == tag)
+        return Button {
+            selectedCurveTab = tag
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(selected ? Color.white : TetePalette.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(selected ? TetePalette.accent : TetePalette.subtle, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func curveLegendItem(color: Color, title: String) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(TetePalette.textSecondary)
+        }
+    }
 }
+
+// MARK: - iOS MapKit Bridges (Single Pin + Multi-Color Speed Gradient Route Map)
 
 #if os(iOS)
 struct SinglePinMapView: UIViewRepresentable {
@@ -280,8 +673,138 @@ struct SinglePinMapView: UIViewRepresentable {
     }
 }
 
-struct RoutePolylineMapView: UIViewRepresentable {
-    let coordinates: [CLLocationCoordinate2D]
+final class SpeedRouteOverlay: NSObject, MKOverlay {
+    struct Segment {
+        let start: MKMapPoint
+        let end: MKMapPoint
+        let speedKmh: Int
+    }
+
+    let coordinate: CLLocationCoordinate2D
+    let boundingMapRect: MKMapRect
+    let segments: [Segment]
+
+    init(points: [(coord: CLLocationCoordinate2D, speed: Int)]) {
+        guard points.count >= 2 else {
+            self.coordinate = points.first?.coord ?? CLLocationCoordinate2D(latitude: 30.58, longitude: 114.27)
+            self.boundingMapRect = .world
+            self.segments = []
+            super.init()
+            return
+        }
+
+        var segs: [Segment] = []
+        segs.reserveCapacity(points.count - 1)
+        var minX = Double.greatestFiniteMagnitude
+        var minY = Double.greatestFiniteMagnitude
+        var maxX = -Double.greatestFiniteMagnitude
+        var maxY = -Double.greatestFiniteMagnitude
+
+        for i in 0..<(points.count - 1) {
+            let mp0 = MKMapPoint(points[i].coord)
+            let mp1 = MKMapPoint(points[i + 1].coord)
+            let avgSpd = (points[i].speed + points[i + 1].speed) / 2
+            segs.append(Segment(start: mp0, end: mp1, speedKmh: avgSpd))
+            minX = min(minX, mp0.x, mp1.x)
+            minY = min(minY, mp0.y, mp1.y)
+            maxX = max(maxX, mp0.x, mp1.x)
+            maxY = max(maxY, mp0.y, mp1.y)
+        }
+
+        let pad = 2500.0
+        let rect = MKMapRect(
+            x: minX - pad,
+            y: minY - pad,
+            width: max(400, (maxX - minX) + pad * 2),
+            height: max(400, (maxY - minY) + pad * 2)
+        )
+        self.boundingMapRect = rect
+        self.coordinate = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
+        self.segments = segs
+        super.init()
+    }
+}
+
+final class SpeedRouteOverlayRenderer: MKOverlayRenderer {
+    private let routeOverlay: SpeedRouteOverlay
+
+    init(routeOverlay: SpeedRouteOverlay) {
+        self.routeOverlay = routeOverlay
+        super.init(overlay: routeOverlay)
+    }
+
+    private static func color(forSpeed speed: Int) -> UIColor {
+        if speed < 20 {
+            return UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.96)   // Congestion Red
+        } else if speed < 38 {
+            return UIColor(red: 249/255, green: 115/255, blue: 22/255, alpha: 0.96)  // Slow Orange
+        } else if speed < 55 {
+            return UIColor(red: 234/255, green: 179/255, blue: 8/255, alpha: 0.96)   // Urban Amber-Lime
+        } else if speed < 80 {
+            return UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.96)   // Smooth Green
+        } else {
+            return UIColor(red: 14/255, green: 165/255, blue: 233/255, alpha: 0.96)  // Highway Electric Cyan
+        }
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        guard !routeOverlay.segments.isEmpty else { return }
+        let coreWidth = max(2.0, 5.2 / zoomScale)
+        let casingWidth = coreWidth * 1.38
+
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+
+        // Subtle dark outer casing so speed colors pop against both light & dark road maps
+        let fullPath = CGMutablePath()
+        for (idx, seg) in routeOverlay.segments.enumerated() {
+            let p0 = point(for: seg.start)
+            let p1 = point(for: seg.end)
+            if idx == 0 { fullPath.move(to: p0) }
+            fullPath.addLine(to: p1)
+        }
+        context.setStrokeColor(UIColor(white: 0.08, alpha: 0.32).cgColor)
+        context.setLineWidth(casingWidth)
+        context.addPath(fullPath)
+        context.strokePath()
+
+        // Speed-colored route segments
+        context.setLineWidth(coreWidth)
+        for seg in routeOverlay.segments {
+            let p0 = point(for: seg.start)
+            let p1 = point(for: seg.end)
+            context.setStrokeColor(Self.color(forSpeed: seg.speedKmh).cgColor)
+            context.move(to: p0)
+            context.addLine(to: p1)
+            context.strokePath()
+        }
+
+        context.restoreGState()
+    }
+}
+
+final class RouteBadgeAnnotation: NSObject, MKAnnotation {
+    enum BadgeKind {
+        case start
+        case end
+        case peakSpeed(Int)
+    }
+
+    dynamic var coordinate: CLLocationCoordinate2D
+    let kind: BadgeKind
+
+    init(coordinate: CLLocationCoordinate2D, kind: BadgeKind) {
+        self.coordinate = coordinate
+        self.kind = kind
+        super.init()
+    }
+}
+
+struct SpeedGradientRouteMapView: UIViewRepresentable {
+    let track: [DriveTrackPoint]
+    let peakPoint: DriveTrackPoint?
+    let maxSpeedKmh: Int
     let isDark: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -289,38 +812,160 @@ struct RoutePolylineMapView: UIViewRepresentable {
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.delegate = context.coordinator
+        map.isRotateEnabled = false
         return map
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
         map.overrideUserInterfaceStyle = isDark ? .dark : .light
+        guard track.count >= 2 else { return }
+
+        let signature = "\(track.first?.id ?? 0)-\(track.last?.id ?? 0)-\(track.count)-\(maxSpeedKmh)"
+        guard context.coordinator.lastRenderedSignature != signature else { return }
+        context.coordinator.lastRenderedSignature = signature
+
         map.removeOverlays(map.overlays)
         map.removeAnnotations(map.annotations)
-        guard coordinates.count >= 2 else { return }
 
-        let poly = MKPolyline(coordinates: coordinates, count: coordinates.count)
-        map.addOverlay(poly)
+        let gcjPoints: [(coord: CLLocationCoordinate2D, speed: Int)] = track.map { pt in
+            let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
+            return (CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude), pt.speedKmh)
+        }
 
-        let startAnn = MKPointAnnotation()
-        startAnn.coordinate = coordinates.first!
-        startAnn.title = "起点"
-        let endAnn = MKPointAnnotation()
-        endAnn.coordinate = coordinates.last!
-        endAnn.title = "终点"
-        map.addAnnotations([startAnn, endAnn])
+        let overlay = SpeedRouteOverlay(points: gcjPoints)
+        map.addOverlay(overlay)
 
-        map.setVisibleMapRect(poly.boundingMapRect, edgePadding: UIEdgeInsets(top: 36, left: 36, bottom: 36, right: 36), animated: false)
+        var anns: [RouteBadgeAnnotation] = []
+        if let first = gcjPoints.first {
+            anns.append(RouteBadgeAnnotation(coordinate: first.coord, kind: .start))
+        }
+        if let last = gcjPoints.last {
+            anns.append(RouteBadgeAnnotation(coordinate: last.coord, kind: .end))
+        }
+        if maxSpeedKmh > 0, let pk = peakPoint {
+            let pkGCJ = CoordinateTransform.wgs84ToGCJ02(latitude: pk.latitude, longitude: pk.longitude)
+            anns.append(
+                RouteBadgeAnnotation(
+                    coordinate: CLLocationCoordinate2D(latitude: pkGCJ.latitude, longitude: pkGCJ.longitude),
+                    kind: .peakSpeed(maxSpeedKmh)
+                )
+            )
+        }
+        map.addAnnotations(anns)
+
+        let poly = MKPolyline(coordinates: gcjPoints.map(\.coord), count: gcjPoints.count)
+        map.setVisibleMapRect(
+            poly.boundingMapRect,
+            edgePadding: UIEdgeInsets(top: 44, left: 36, bottom: 44, right: 36),
+            animated: false
+        )
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
+        var lastRenderedSignature: String?
+
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            if let poly = overlay as? MKPolyline {
-                let r = MKPolylineRenderer(polyline: poly)
-                r.strokeColor = UIColor(red: 62/255, green: 106/255, blue: 225/255, alpha: 1.0)
-                r.lineWidth = 4
-                return r
+            if let speedOverlay = overlay as? SpeedRouteOverlay {
+                return SpeedRouteOverlayRenderer(routeOverlay: speedOverlay)
             }
             return MKOverlayRenderer(overlay: overlay)
+        }
+
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            guard let badge = annotation as? RouteBadgeAnnotation else { return nil }
+            let reuseID = "RouteBadgeAnnotation"
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
+                ?? MKAnnotationView(annotation: badge, reuseIdentifier: reuseID)
+            view.annotation = badge
+            view.canShowCallout = false
+            view.displayPriority = .required
+
+            switch badge.kind {
+            case .start:
+                view.image = Self.renderPinCircle(text: "起", fill: UIColor(red: 22/255, green: 163/255, blue: 74/255, alpha: 1.0))
+                view.centerOffset = CGPoint(x: 0, y: -14)
+                view.zPriority = .defaultSelected
+            case .end:
+                view.image = Self.renderPinCircle(text: "终", fill: UIColor(red: 21/255, green: 128/255, blue: 61/255, alpha: 1.0))
+                view.centerOffset = CGPoint(x: 0, y: -14)
+                view.zPriority = .defaultSelected
+            case .peakSpeed(let kmh):
+                view.image = Self.renderPeakSpeedPill(kmh: kmh)
+                view.centerOffset = CGPoint(x: 0, y: -18)
+                view.zPriority = .max
+            }
+            return view
+        }
+
+        private static func renderPinCircle(text: String, fill: UIColor) -> UIImage {
+            let sz = CGSize(width: 30, height: 34)
+            return UIGraphicsImageRenderer(size: sz).image { ctx in
+                let cg = ctx.cgContext
+                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 4, color: UIColor.black.withAlphaComponent(0.28).cgColor)
+
+                // Pin pointer triangle + circle badge
+                let circleRect = CGRect(x: 2, y: 1, width: 26, height: 26)
+                let tipPath = UIBezierPath()
+                tipPath.move(to: CGPoint(x: 11, y: 24))
+                tipPath.addLine(to: CGPoint(x: 15, y: 32))
+                tipPath.addLine(to: CGPoint(x: 19, y: 24))
+                tipPath.close()
+
+                UIColor.white.setFill()
+                tipPath.fill()
+                UIBezierPath(ovalIn: circleRect).fill()
+                cg.setShadow(offset: .zero, blur: 0, color: nil)
+
+                let inner = circleRect.insetBy(dx: 2.0, dy: 2.0)
+                fill.setFill()
+                UIBezierPath(ovalIn: inner).fill()
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 12, weight: .bold),
+                    .foregroundColor: UIColor.white
+                ]
+                let ns = text as NSString
+                let tSz = ns.size(withAttributes: attrs)
+                ns.draw(
+                    at: CGPoint(x: inner.midX - tSz.width / 2.0, y: inner.midY - tSz.height / 2.0),
+                    withAttributes: attrs
+                )
+            }
+        }
+
+        private static func renderPeakSpeedPill(kmh: Int) -> UIImage {
+            let label = "极速 \(kmh)km/h" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 11.5, weight: .bold),
+                .foregroundColor: UIColor(white: 0.10, alpha: 1.0)
+            ]
+            let tSz = label.size(withAttributes: attrs)
+            let pillW = tSz.width + 18
+            let pillH: CGFloat = 24
+            let canvasSz = CGSize(width: pillW + 8, height: pillH + 10)
+
+            return UIGraphicsImageRenderer(size: canvasSz).image { ctx in
+                let cg = ctx.cgContext
+                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(0.24).cgColor)
+
+                let pillRect = CGRect(x: 4, y: 2, width: pillW, height: pillH)
+                let path = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2.0)
+                UIColor.white.setFill()
+                path.fill()
+
+                let pointer = UIBezierPath()
+                pointer.move(to: CGPoint(x: canvasSz.width / 2.0 - 4, y: pillRect.maxY - 1))
+                pointer.addLine(to: CGPoint(x: canvasSz.width / 2.0, y: pillRect.maxY + 5))
+                pointer.addLine(to: CGPoint(x: canvasSz.width / 2.0 + 4, y: pillRect.maxY - 1))
+                pointer.close()
+                pointer.fill()
+
+                cg.setShadow(offset: .zero, blur: 0, color: nil)
+                label.draw(
+                    at: CGPoint(x: pillRect.midX - tSz.width / 2.0, y: pillRect.midY - tSz.height / 2.0),
+                    withAttributes: attrs
+                )
+            }
         }
     }
 }

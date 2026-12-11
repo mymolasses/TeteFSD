@@ -17,6 +17,9 @@ struct OverviewTabView: View {
                     headerBar
                     vehicleHeroCard
                     fsdOverviewSection
+                    if !store.drives.isEmpty {
+                        todayAndLatestDriveCard
+                    }
                     telemetryGridCard
                     vehicleMapCard
                 }
@@ -35,10 +38,21 @@ struct OverviewTabView: View {
     private var headerBar: some View {
         let ov = store.overview
         return HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(ov?.carName ?? "Model Y")
-                    .font(.system(size: 26, weight: .bold))
-                    .foregroundStyle(TetePalette.textPrimary)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(ov?.carName ?? "Model Y")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    if let sw = ov?.softwareVersion, !sw.isEmpty {
+                        let shortVer = sw.split(separator: " ").first.map(String.init) ?? sw
+                        Text("固件 \(shortVer)")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(TetePalette.subtle, in: Capsule())
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                }
                 Text(subtitleText)
                     .font(.system(size: 13))
                     .foregroundStyle(TetePalette.textSecondary)
@@ -113,8 +127,8 @@ struct OverviewTabView: View {
                     Circle()
                         .fill(statusDotColor(ov?.state))
                         .frame(width: 7, height: 7)
-                    Text(ov?.stateLabelChinese ?? "离线")
-                        .font(.system(size: 12, weight: .semibold))
+                    Text(stateWithDurationText(ov))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -336,13 +350,136 @@ struct OverviewTabView: View {
         .surfaceCard(padding: 20)
     }
 
+    private var todayAndLatestDriveCard: some View {
+        let cal = Calendar.current
+        let todayDrives = store.drives.filter { cal.isDateInToday($0.startDate) }
+        let todayKm = todayDrives.map(\.distanceKm).reduce(0, +)
+        let todayTracked = todayDrives.filter { $0.fsdKm != nil }
+        let todayTrackedTotal = todayTracked.map(\.distanceKm).reduce(0, +)
+        let todayTrackedFsd = todayTracked.compactMap(\.fsdKm).reduce(0, +)
+        let todayFsdPct: Double? = todayTrackedTotal > 0.05 ? min(100, (todayTrackedFsd / todayTrackedTotal) * 100.0) : nil
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Text("今日出行与最近行程")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                }
+                Spacer()
+                if !todayDrives.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(String(format: "今日 %d 段 · %.1f km", todayDrives.count, todayKm))
+                        if let todayFsdPct {
+                            Text(String(format: "· FSD %.0f%%", todayFsdPct))
+                                .foregroundStyle(TetePalette.accent)
+                        }
+                    }
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(TetePalette.subtle, in: Capsule())
+                    .foregroundStyle(TetePalette.textSecondary)
+                } else {
+                    Text("今日暂无新行程")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(TetePalette.textTertiary)
+                }
+            }
+
+            if let latest = store.drives.first {
+                NavigationLink {
+                    DriveDetailView(drive: latest)
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(TetePalette.accentSoft)
+                                .frame(width: 38, height: 38)
+                            Image(systemName: "location.north.line.fill")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(TetePalette.accent)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(latest.startAddress) → \(latest.endAddress)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                                .lineLimit(1)
+                            Text("\(latest.startDate.formatted(.dateTime.month().day().hour().minute())) · \(String(format: "%.1f km", latest.distanceKm)) · \(latest.durationMin) 分钟")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        if let pct = latest.fsdPercentage {
+                            Text(String(format: "FSD %.0f%%", pct))
+                                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(TetePalette.accentSoft, in: Capsule())
+                                .foregroundStyle(TetePalette.accent)
+                        } else if let s = latest.startSoc, let e = latest.endSoc {
+                            Text("\(s)%→\(e)%")
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.textTertiary)
+                    }
+                    .padding(12)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableScaleStyle())
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
     private var telemetryGridCard: some View {
         let ov = store.overview
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             metricTile(title: "车内 / 车外温度", value: tempText(inside: ov?.insideTemp, outside: ov?.outsideTemp))
-            metricTile(title: "已同步历史行程", value: "\(store.drives.count) 段")
+            metricTile(title: "当前海拔 / 历史行程", value: elevationAndDrivesText(ov))
             metricTile(title: "前轮胎压 (左 / 右)", value: tpmsPair(ov?.tpmsFL, ov?.tpmsFR))
             metricTile(title: "后轮胎压 (左 / 右)", value: tpmsPair(ov?.tpmsRL, ov?.tpmsRR))
+            metricTile(title: "基准能耗 / 额定续航", value: efficiencyAndRangeText(ov))
+            if let latestCharge = store.charges.first {
+                NavigationLink {
+                    ChargeDetailView(charge: latestCharge)
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 4) {
+                            Text("最近一次补能")
+                                .font(.system(size: 12))
+                                .foregroundStyle(TetePalette.textSecondary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(TetePalette.textTertiary)
+                        }
+                        Text(String(format: "+%.1f kWh · %d%%→%d%%", latestCharge.energyAddedKwh, latestCharge.startSoc, latestCharge.endSoc))
+                            .font(.system(size: 15.5, weight: .bold).monospacedDigit())
+                            .foregroundStyle(TetePalette.emerald)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .surfaceCard(padding: 16)
+                }
+                .buttonStyle(PressableScaleStyle())
+            } else {
+                metricTile(title: "最近一次补能", value: "暂无记录")
+            }
         }
     }
 
@@ -417,6 +554,29 @@ struct OverviewTabView: View {
         let s1 = a.map { String(format: "%.2f", $0) } ?? "--"
         let s2 = b.map { String(format: "%.2f", $0) } ?? "--"
         return "\(s1) / \(s2) bar"
+    }
+
+    private func stateWithDurationText(_ ov: VehicleOverview?) -> String {
+        let base = ov?.stateLabelChinese ?? "离线"
+        guard let since = ov?.stateSince else { return base }
+        let secs = max(0, Int(Date().timeIntervalSince(since)))
+        if secs < 60 { return base }
+        let mins = secs / 60
+        if mins < 60 { return "\(base) · \(mins)分" }
+        let hrs = mins / 60
+        if hrs < 24 { return "\(base) · \(hrs)小时" }
+        return "\(base) · \(hrs / 24)天"
+    }
+
+    private func elevationAndDrivesText(_ ov: VehicleOverview?) -> String {
+        let elev = ov?.elevationMeters.map { "\($0) m" } ?? "-- m"
+        return "\(elev) · \(store.drives.count) 段"
+    }
+
+    private func efficiencyAndRangeText(_ ov: VehicleOverview?) -> String {
+        let eff = ov?.efficiencyWhPerKm.map { String(format: "%.0f Wh", $0) } ?? "-- Wh"
+        let rng = ov.map { String(format: "%.0f km", $0.ratedRangeKm) } ?? "-- km"
+        return "\(eff) · \(rng)"
     }
 
     private func statusDotColor(_ state: String?) -> Color {

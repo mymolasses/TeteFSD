@@ -48,7 +48,9 @@ enum CamCutHUDRenderer {
         timeSeriesSlices: [DashcamTimeSeriesSlice],
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
-        layout: DashcamMultiCamLayout
+        layout: DashcamMultiCamLayout,
+        watermarkText: String? = nil,
+        watermarkPosition: DashcamWatermarkPosition = .topRight
     ) {
         guard totalCanvasSize.width > 20, totalCanvasSize.height > 20 else { return }
 
@@ -114,6 +116,21 @@ enum CamCutHUDRenderer {
             }
         }
 
+        // 3.5. Optional Vehicle Firmware & FSD Version Watermark Badge inside Video Stage
+        if let wm = watermarkText?.trimmingCharacters(in: .whitespacesAndNewlines), !wm.isEmpty {
+            drawVersionWatermark(
+                in: ctx,
+                videoStageRect: videoStageRect,
+                text: wm,
+                watermarkPos: watermarkPosition,
+                statusBarPos: position,
+                hasFloatingTopLeftChart: (!validSlices.isEmpty && chartPlacement == .floatingOverlay),
+                layout: layout,
+                isAutonomous: activeFrame.autopilotState.isAutonomous,
+                scale: s
+            )
+        }
+
         // 4. Exact CamCut Status Bar (D/R left | ⬅ Speed  🛞(center)  自动驾驶 ➡ | Brake Pedal & Throttle Bar right)
         drawStatusBar(
             in: ctx,
@@ -165,6 +182,107 @@ enum CamCutHUDRenderer {
             ctx.restoreGState()
             text.draw(at: CGPoint(x: pillRect.minX + padX, y: pillRect.minY + padY), withAttributes: attrs)
         }
+    }
+
+    // MARK: - 1B. Vehicle Firmware & FSD Version HUD Watermark
+
+    private static func drawVersionWatermark(
+        in ctx: CGContext,
+        videoStageRect: CGRect,
+        text: String,
+        watermarkPos: DashcamWatermarkPosition,
+        statusBarPos: DashcamStatusBarPosition,
+        hasFloatingTopLeftChart: Bool,
+        layout: DashcamMultiCamLayout,
+        isAutonomous: Bool,
+        scale s: CGFloat
+    ) {
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 9.8 * s, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor(white: 0.96, alpha: 0.94)
+        ]
+        let nsText = text as NSString
+        let textSz = nsText.size(withAttributes: attrs)
+
+        let dotD = 5.4 * s
+        let padX = 8.5 * s
+        let padY = 4.5 * s
+        let gap = 5.5 * s
+        let pillW = min(videoStageRect.width - 20 * s, padX * 2 + dotD + gap + textSz.width)
+        let pillH = max(18.0 * s, textSz.height + padY * 2)
+        let margin = 10.5 * s
+
+        var x: CGFloat
+        var y: CGFloat
+
+        switch watermarkPos {
+        case .topRight:
+            x = videoStageRect.maxX - pillW - margin
+            y = videoStageRect.minY + margin
+            if statusBarPos == .topCenter {
+                y += 46.0 * s
+            } else if layout == .pipTopRight || layout == .tripleBlindSpot {
+                y = videoStageRect.minY + videoStageRect.height * 0.34
+            }
+        case .topLeft:
+            x = videoStageRect.minX + margin
+            y = videoStageRect.minY + margin
+            if statusBarPos == .topCenter {
+                y += 46.0 * s
+            } else if hasFloatingTopLeftChart {
+                y += 88.0 * s
+            } else if layout == .pipTopLeft || layout == .tripleBlindSpot {
+                y = videoStageRect.minY + videoStageRect.height * 0.34
+            }
+        case .bottomRight:
+            x = videoStageRect.maxX - pillW - margin
+            y = videoStageRect.maxY - pillH - margin
+            if !statusBarPos.isOutsideVideo && (statusBarPos == .bottomRight || statusBarPos == .bottomCenter) {
+                y -= 48.0 * s
+            }
+        case .bottomLeft:
+            x = videoStageRect.minX + margin
+            y = videoStageRect.maxY - pillH - margin
+            if !statusBarPos.isOutsideVideo && (statusBarPos == .bottomLeft || statusBarPos == .bottomCenter) {
+                y -= 48.0 * s
+            }
+        }
+
+        let pillRect = CGRect(x: x, y: y, width: pillW, height: pillH)
+        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2.0)
+
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 2 * s), blur: 6 * s, color: UIColor.black.withAlphaComponent(0.28).cgColor)
+        ctx.setFillColor(UIColor(red: 10/255, green: 13/255, blue: 19/255, alpha: 0.58).cgColor)
+        ctx.addPath(pillPath.cgPath)
+        ctx.fillPath()
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+
+        ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.18).cgColor)
+        ctx.setLineWidth(0.85 * s)
+        ctx.addPath(pillPath.cgPath)
+        ctx.strokePath()
+
+        let dotCol = isAutonomous
+            ? UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0)
+            : UIColor(white: 0.72, alpha: 0.85)
+        let dotRect = CGRect(x: pillRect.minX + padX, y: pillRect.midY - dotD / 2.0, width: dotD, height: dotD)
+        if isAutonomous {
+            ctx.setShadow(offset: .zero, blur: 4.5 * s, color: dotCol.cgColor)
+        }
+        ctx.setFillColor(dotCol.cgColor)
+        ctx.fillEllipse(in: dotRect)
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+
+        let textRect = CGRect(
+            x: dotRect.maxX + gap,
+            y: pillRect.midY - textSz.height / 2.0,
+            width: max(10, pillRect.maxX - padX - (dotRect.maxX + gap)),
+            height: textSz.height
+        )
+        nsText.draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+        ctx.restoreGState()
     }
 
     // MARK: - 2. 3D Projected Driving Trajectory Ribbon (Classic CamCut Blue + 1:1 Tesla FSD v14 Single-Spectrum Rainbow Ribbon)
@@ -932,14 +1050,14 @@ enum CamCutHUDRenderer {
             gx += cellW + cellGap
         }
 
-        // 2. Far Right: 1:1 Tesla Sample Ribbed Brake Pedal + Generous Gap + Ribbed Vertical Accelerator Pedal
-        let pedalBoxH = 20.5 * cScale
+        // 2. Far Right: 100% Vertically Level (平齐) Tesla Ribbed Brake & Accelerator Pedals with comfortable spacing
+        let pedalBoxH = 19.0 * cScale
         let accelW = 8.6 * cScale
         let accelRect = CGRect(x: rightX - accelW, y: midY - pedalBoxH / 2.0, width: accelW, height: pedalBoxH)
         drawCamCutAcceleratorBar(in: ctx, rect: accelRect, throttle: frame.acceleratorPedal, scale: cScale)
 
-        let pedalGap = 8.6 * cScale
-        let brakeW = 17.6 * cScale
+        let pedalGap = 11.4 * cScale
+        let brakeW = 17.4 * cScale
         let brakeRect = CGRect(x: accelRect.minX - pedalGap - brakeW, y: midY - pedalBoxH / 2.0, width: brakeW, height: pedalBoxH)
         drawCamCutBrakePedal(in: ctx, rect: brakeRect, pressed: frame.brakeApplied, scale: cScale)
 
@@ -1057,11 +1175,12 @@ enum CamCutHUDRenderer {
         scale s: CGFloat
     ) {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let padW = 16.2 * s
-        let padH = 11.8 * s
+        let padW = 16.0 * s
+        // Exact same 12.6*s pad height & vertical center as Accelerator Pad so both pedals sit 100% level (平齐)!
+        let padH = 12.6 * s
         let padRect = CGRect(
             x: rect.minX,
-            y: rect.maxY - padH - 0.6 * s,
+            y: rect.midY - padH / 2.0 + 1.1 * s,
             width: padW,
             height: padH
         )
@@ -1188,10 +1307,11 @@ enum CamCutHUDRenderer {
         let clamped = min(1.0, max(0.0, throttle))
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-        let padH = 14.2 * s
+        // Exact same 12.6*s pad height & vertical center as Brake Pad so both pedals sit 100% level (平齐)!
+        let padH = 12.6 * s
         let padRect = CGRect(
             x: rect.minX,
-            y: rect.maxY - padH - 0.6 * s,
+            y: rect.midY - padH / 2.0 + 1.1 * s,
             width: rect.width,
             height: padH
         )

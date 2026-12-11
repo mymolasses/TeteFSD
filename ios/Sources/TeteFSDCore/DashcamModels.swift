@@ -179,6 +179,24 @@ public enum DashcamAspectMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum DashcamWatermarkPosition: String, CaseIterable, Identifiable, Sendable {
+    case topRight = "topRight"
+    case topLeft = "topLeft"
+    case bottomRight = "bottomRight"
+    case bottomLeft = "bottomLeft"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .topRight: return "右上角"
+        case .topLeft: return "左上角"
+        case .bottomRight: return "右下角"
+        case .bottomLeft: return "左下角"
+        }
+    }
+}
+
 public struct DashcamCanvasLayout: Equatable, Sendable {
     public let videoWidth: Int
     public let videoHeight: Int
@@ -721,12 +739,13 @@ public enum DashcamTrajectoryProjector {
     ) -> TrajectoryRibbon2D {
         let steps = 48
         let cameraAspect = 1.5437 // Standard 1448x938 Tesla front camera aspect ratio for isotropic normal offsets
-        let halfWidthXNorm = 0.115 // Constant 23% of video width from bottom to top
+        let halfWidthXNorm = 0.120 // Constant 24% of video width from bottom to top
         let halfWidthIso = halfWidthXNorm * cameraAspect
 
-        // Smoothly bounded bend angle: responsive around 15°..90°, capped at ~44.7° (0.78 rad) so R = L / maxBend > halfWidthIso (never folds!)
-        let maxBendRad = 0.78 * tanh(frame.steeringAngleDeg / 82.0)
-        let totalArcLen = 0.225 // Compact ~22.5% height arc length, constant whether straight or turning
+        // Normal straight driving keeps generous ~33.5% height; extreme turns gently damp arc length to ~27.5% so turns never over-extend sideways
+        let turnIntensity = abs(tanh(frame.steeringAngleDeg / 92.0))
+        let maxBendRad = 0.66 * tanh(frame.steeringAngleDeg / 86.0)
+        let totalArcLen = 0.335 - 0.060 * turnIntensity
         let ds = totalArcLen / Double(steps - 1)
 
         var leftPts: [TrajectoryPoint2D] = []

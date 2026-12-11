@@ -28,6 +28,9 @@
 		BB0000190000000000000002 /* CamCutHUDRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000190000000000000001 /* CamCutHUDRenderer.swift */; };
 		BB0000200000000000000002 /* CamCutVideoExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000200000000000000001 /* CamCutVideoExporter.swift */; };
 		BB0000210000000000000002 /* CamCutTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000210000000000000001 /* CamCutTabView.swift */; };
+		BB0000220000000000000002 /* TripTelemetryAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000220000000000000001 /* TripTelemetryAnalyzer.swift */; };
+		BB0000230000000000000002 /* TrafficEfficiencyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000230000000000000001 /* TrafficEfficiencyView.swift */; };
+		BB0000240000000000000002 /* ChargeDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000240000000000000001 /* ChargeDetailView.swift */; };
 		BB0000900000000000000002 /* AppIcon60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000900000000000000001 /* AppIcon60x60@2x.png */; };
 		BB0000920000000000000002 /* AppIcon60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000920000000000000001 /* AppIcon60x60@3x.png */; };
 /* End PBXBuildFile section */
@@ -54,6 +57,9 @@
 		AA0000190000000000000001 /* CamCutHUDRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CamCutHUDRenderer.swift"; path = "App/CamCutHUDRenderer.swift"; sourceTree = "<group>"; };
 		AA0000200000000000000001 /* CamCutVideoExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CamCutVideoExporter.swift"; path = "App/CamCutVideoExporter.swift"; sourceTree = "<group>"; };
 		AA0000210000000000000001 /* CamCutTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CamCutTabView.swift"; path = "App/CamCutTabView.swift"; sourceTree = "<group>"; };
+		AA0000220000000000000001 /* TripTelemetryAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TripTelemetryAnalyzer.swift"; path = "Sources/TeteFSDCore/TripTelemetryAnalyzer.swift"; sourceTree = "<group>"; };
+		AA0000230000000000000001 /* TrafficEfficiencyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TrafficEfficiencyView.swift"; path = "App/TrafficEfficiencyView.swift"; sourceTree = "<group>"; };
+		AA0000240000000000000001 /* ChargeDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChargeDetailView.swift"; path = "App/ChargeDetailView.swift"; sourceTree = "<group>"; };
 		AA0000900000000000000001 /* AppIcon60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@2x.png"; path = "App/Resources/AppIcon60x60@2x.png"; sourceTree = "<group>"; };
 		AA0000920000000000000001 /* AppIcon60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@3x.png"; path = "App/Resources/AppIcon60x60@3x.png"; sourceTree = "<group>"; };
 		AA0000910000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "App/Info.plist"; sourceTree = "<group>"; };
@@ -103,6 +109,9 @@
 				AA0000190000000000000001 /* CamCutHUDRenderer.swift */,
 				AA0000200000000000000001 /* CamCutVideoExporter.swift */,
 				AA0000210000000000000001 /* CamCutTabView.swift */,
+				AA0000220000000000000001 /* TripTelemetryAnalyzer.swift */,
+				AA0000230000000000000001 /* TrafficEfficiencyView.swift */,
+				AA0000240000000000000001 /* ChargeDetailView.swift */,
 				AA0000900000000000000001 /* AppIcon60x60@2x.png */,
 				AA0000920000000000000001 /* AppIcon60x60@3x.png */,
 				AA0000910000000000000001 /* Info.plist */,
@@ -205,6 +214,9 @@
 				BB0000190000000000000002 /* CamCutHUDRenderer.swift in Sources */,
 				BB0000200000000000000002 /* CamCutVideoExporter.swift in Sources */,
 				BB0000210000000000000002 /* CamCutTabView.swift in Sources */,
+				BB0000220000000000000002 /* TripTelemetryAnalyzer.swift in Sources */,
+				BB0000230000000000000002 /* TrafficEfficiencyView.swift in Sources */,
+				BB0000240000000000000002 /* ChargeDetailView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -245,7 +257,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
-				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_COMPILATION_MODE = singlefile;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
 				VALIDATE_PRODUCT = YES;
@@ -256,7 +268,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -264,7 +276,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.6.5;
+				MARKETING_VERSION = 1.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mymolasses.tetefsd;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -279,7 +291,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -287,7 +299,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.6.5;
+				MARKETING_VERSION = 1.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mymolasses.tetefsd;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

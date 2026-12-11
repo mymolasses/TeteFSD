@@ -38,7 +38,8 @@ public actor GrafanaClient {
         let queries: [[String: Any]] = [
             makeQuery(refId: "car", uid: config.datasourceUID, sql: "SELECT id, name, model, marketing_name, vin, efficiency FROM cars WHERE id = \(cid) LIMIT 1;"),
             makeQuery(refId: "state", uid: config.datasourceUID, sql: "SELECT state, start_date FROM states WHERE car_id = \(cid) ORDER BY start_date DESC LIMIT 1;"),
-            makeQuery(refId: "pos", uid: config.datasourceUID, sql: "SELECT date, latitude, longitude, battery_level, ideal_battery_range_km, rated_battery_range_km, odometer, inside_temp, outside_temp FROM positions WHERE car_id = \(cid) ORDER BY date DESC LIMIT 1;"),
+            makeQuery(refId: "pos", uid: config.datasourceUID, sql: "SELECT date, latitude, longitude, battery_level, ideal_battery_range_km, rated_battery_range_km, odometer, inside_temp, outside_temp, elevation FROM positions WHERE car_id = \(cid) ORDER BY date DESC LIMIT 1;"),
+            makeQuery(refId: "upd", uid: config.datasourceUID, sql: "SELECT id, start_date, version FROM updates WHERE car_id = \(cid) ORDER BY start_date DESC LIMIT 1;"),
             makeQuery(refId: "tpms", uid: config.datasourceUID, sql: """
                 SELECT
                   (SELECT tpms_pressure_fl FROM positions WHERE car_id = \(cid) AND tpms_pressure_fl > 0 ORDER BY date DESC LIMIT 1) AS fl,
@@ -60,6 +61,8 @@ public actor GrafanaClient {
                    d.distance, d.duration_min,
                    sp.battery_level AS start_soc, ep.battery_level AS end_soc,
                    d.speed_max,
+                   d.outside_temp_avg, d.inside_temp_avg, d.power_max, d.power_min,
+                   d.start_rated_range_km, d.end_rated_range_km, d.ascent, d.descent,
                    f.fsd_km, f.fsd_percentage, f.fsd_version,
                    f.raw_fsd_km, f.raw_fsd_percentage, f.sampled_total_km
             FROM drives d
@@ -137,7 +140,8 @@ public actor GrafanaClient {
     public func fetchDriveTrack(config: AppConfiguration, driveID: Int) async throws -> [DriveTrackPoint] {
         let sql = """
             SELECT id, date, latitude, longitude, COALESCE(speed, 0) AS speed,
-                   COALESCE(power, 0) AS power, COALESCE(battery_level, 0) AS battery_level
+                   COALESCE(power, 0) AS power, COALESCE(battery_level, 0) AS battery_level,
+                   odometer, elevation, outside_temp, rated_battery_range_km
             FROM positions
             WHERE drive_id = \(driveID)
             ORDER BY date ASC;
@@ -155,12 +159,17 @@ public actor GrafanaClient {
             SELECT cp.id, cp.start_date, cp.end_date,
                    COALESCE(g.name, a.name, a.road, '充电地点') AS address,
                    COALESCE(cp.charge_energy_added, 0) AS charge_energy_added,
+                   cp.charge_energy_used,
                    COALESCE(cp.start_battery_level, 0) AS start_battery_level,
                    COALESCE(cp.end_battery_level, 0) AS end_battery_level,
-                   COALESCE(cp.duration_min, 0) AS duration_min
+                   COALESCE(cp.duration_min, 0) AS duration_min,
+                   cp.start_rated_range_km, cp.end_rated_range_km,
+                   cp.outside_temp_avg, cp.cost,
+                   p.latitude, p.longitude
             FROM charging_processes cp
             LEFT JOIN addresses a ON a.id = cp.address_id
             LEFT JOIN geofences g ON g.id = cp.geofence_id
+            LEFT JOIN positions p ON p.id = cp.position_id
             WHERE cp.car_id = \(cid) AND cp.end_date IS NOT NULL
             ORDER BY cp.start_date DESC
             LIMIT \(limit);
@@ -170,6 +179,41 @@ public actor GrafanaClient {
             queries: [makeQuery(refId: "charges", uid: config.datasourceUID, sql: sql)]
         )
         return try GrafanaDecoder.decodeCharges(from: data, refId: "charges")
+    }
+
+    public func fetchChargeCurve(config: AppConfiguration, chargeID: Int) async throws -> [ChargeCurvePoint] {
+        let sql = """
+            SELECT id, date, COALESCE(battery_level, 0) AS battery_level,
+                   COALESCE(charger_power, 0) AS charger_power,
+                   COALESCE(charger_voltage, 0) AS charger_voltage,
+                   COALESCE(charger_actual_current, 0) AS charger_actual_current,
+                   COALESCE(charge_energy_added, 0) AS charge_energy_added,
+                   rated_battery_range_km, outside_temp, charger_phases, fast_charger_type
+            FROM charges
+            WHERE charging_process_id = \(chargeID)
+            ORDER BY date ASC;
+            """
+        let data = try await executeQueries(
+            config: config,
+            queries: [makeQuery(refId: "curve", uid: config.datasourceUID, sql: sql)]
+        )
+        return try GrafanaDecoder.decodeChargeCurve(from: data, refId: "curve")
+    }
+
+    public func fetchFirmwareUpdates(config: AppConfiguration, limit: Int = 60) async throws -> [FirmwareUpdateRecord] {
+        let cid = config.carID
+        let sql = """
+            SELECT id, start_date, version
+            FROM updates
+            WHERE car_id = \(cid) AND version IS NOT NULL
+            ORDER BY start_date DESC
+            LIMIT \(limit);
+            """
+        let data = try await executeQueries(
+            config: config,
+            queries: [makeQuery(refId: "updates", uid: config.datasourceUID, sql: sql)]
+        )
+        return try GrafanaDecoder.decodeFirmwareUpdates(from: data, refId: "updates")
     }
 
     private func makeQuery(refId: String, uid: String, sql: String) -> [String: Any] {
@@ -188,6 +232,7 @@ public actor GrafanaClient {
         req.httpMethod = "POST"
         req.setValue("Bearer \(config.grafanaToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("TeteFSD/1.7 (iOS)", forHTTPHeaderField: "User-Agent")
         let body: [String: Any] = ["queries": queries, "from": "now-90d", "to": "now"]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)

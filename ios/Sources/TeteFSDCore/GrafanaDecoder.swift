@@ -75,7 +75,15 @@ public enum GrafanaDecoder {
                 fsdVersion: asString(row["fsd_version"]),
                 rawFsdKm: asDouble(row["raw_fsd_km"]),
                 rawFsdPercentage: asDouble(row["raw_fsd_percentage"]),
-                sampledTotalKm: asDouble(row["sampled_total_km"])
+                sampledTotalKm: asDouble(row["sampled_total_km"]),
+                outsideTempAvg: asDouble(row["outside_temp_avg"]),
+                insideTempAvg: asDouble(row["inside_temp_avg"]),
+                powerMaxKw: asInt(row["power_max"]),
+                powerMinKw: asInt(row["power_min"]),
+                startRatedRangeKm: asDouble(row["start_rated_range_km"]),
+                endRatedRangeKm: asDouble(row["end_rated_range_km"]),
+                ascentMeters: asInt(row["ascent"]),
+                descentMeters: asInt(row["descent"])
             )
         }
     }
@@ -95,7 +103,11 @@ public enum GrafanaDecoder {
                 longitude: lon,
                 speedKmh: asInt(row["speed"]) ?? 0,
                 powerKw: asInt(row["power"]) ?? 0,
-                batteryLevel: asInt(row["battery_level"]) ?? 0
+                batteryLevel: asInt(row["battery_level"]) ?? 0,
+                odometerKm: asDouble(row["odometer"]),
+                elevationMeters: asInt(row["elevation"]),
+                outsideTemp: asDouble(row["outside_temp"]),
+                ratedRangeKm: asDouble(row["rated_battery_range_km"])
             )
         }
     }
@@ -115,7 +127,50 @@ public enum GrafanaDecoder {
                 energyAddedKwh: asDouble(row["charge_energy_added"]) ?? 0,
                 startSoc: asInt(row["start_battery_level"]) ?? 0,
                 endSoc: asInt(row["end_battery_level"]) ?? 0,
-                durationMin: asInt(row["duration_min"]) ?? 0
+                durationMin: asInt(row["duration_min"]) ?? 0,
+                energyUsedKwh: asDouble(row["charge_energy_used"]),
+                startRatedRangeKm: asDouble(row["start_rated_range_km"]),
+                endRatedRangeKm: asDouble(row["end_rated_range_km"]),
+                outsideTempAvg: asDouble(row["outside_temp_avg"]),
+                cost: asDouble(row["cost"]),
+                latitude: asDouble(row["latitude"]),
+                longitude: asDouble(row["longitude"])
+            )
+        }
+    }
+
+    public static func decodeChargeCurve(from data: Data, refId: String = "curve") throws -> [ChargeCurvePoint] {
+        let rows = try extractRows(from: data, refId: refId)
+        return rows.enumerated().compactMap { idx, row in
+            guard let date = asDate(row["date"]) else { return nil }
+            return ChargeCurvePoint(
+                id: asInt(row["id"]) ?? idx,
+                date: date,
+                batteryLevel: asInt(row["battery_level"]) ?? 0,
+                powerKw: asDouble(row["charger_power"]) ?? 0,
+                voltageV: asInt(row["charger_voltage"]) ?? 0,
+                currentA: asInt(row["charger_actual_current"]) ?? 0,
+                energyAddedKwh: asDouble(row["charge_energy_added"]) ?? 0,
+                ratedRangeKm: asDouble(row["rated_battery_range_km"]),
+                outsideTemp: asDouble(row["outside_temp"]),
+                chargerPhases: asInt(row["charger_phases"]),
+                fastChargerType: asString(row["fast_charger_type"])
+            )
+        }
+    }
+
+    public static func decodeFirmwareUpdates(from data: Data, refId: String = "updates") throws -> [FirmwareUpdateRecord] {
+        let rows = try extractRows(from: data, refId: refId)
+        return rows.enumerated().compactMap { idx, row in
+            guard let startDate = asDate(row["start_date"]),
+                  let rawVer = asString(row["version"]),
+                  let cleanVer = TeslaFirmwareFSDMapper.cleanFirmwareToken(rawVer) else {
+                return nil
+            }
+            return FirmwareUpdateRecord(
+                id: asInt(row["id"]) ?? idx,
+                startDate: startDate,
+                version: cleanVer
             )
         }
     }
@@ -126,10 +181,12 @@ public enum GrafanaDecoder {
         let carRows = (try? extractRows(from: data, refId: "car")) ?? []
         let stateRows = (try? extractRows(from: data, refId: "state")) ?? []
         let tpmsRows = (try? extractRows(from: data, refId: "tpms")) ?? []
+        let updRows = (try? extractRows(from: data, refId: "upd")) ?? []
 
         let car = carRows.first ?? [:]
         let st = stateRows.first ?? [:]
         let tpms = tpmsRows.first ?? [:]
+        let upd = updRows.first ?? [:]
 
         let modelCode = asString(car["model"]) ?? "Y"
         let marketing = asString(car["marketing_name"]) ?? ""
@@ -155,7 +212,9 @@ public enum GrafanaDecoder {
             latitude: asDouble(pos["latitude"]) ?? 30.5799,
             longitude: asDouble(pos["longitude"]) ?? 114.2699,
             updatedAt: asDate(pos["date"]) ?? Date(),
-            efficiencyWhPerKm: effRatio.map { $0 * 1000.0 }
+            efficiencyWhPerKm: effRatio.map { $0 * 1000.0 },
+            softwareVersion: TeslaFirmwareFSDMapper.cleanFirmwareToken(asString(upd["version"])),
+            elevationMeters: asInt(pos["elevation"])
         )
     }
 

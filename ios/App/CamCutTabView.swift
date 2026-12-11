@@ -30,6 +30,8 @@ final class CamCutStudioViewModel: ObservableObject {
     @Published var isExporting: Bool = false
     @Published var exportProgress: Double = 0.0
     @Published var lastExportedURL: URL?
+    @Published var activeClipDate: Date?
+    @Published var activeClipSoftwareTag: String?
 
     // Up to 4 hardware-decoded synchronized AVPlayers (one per active layout slot)
     let slotPlayers: [AVPlayer] = [AVPlayer(), AVPlayer(), AVPlayer(), AVPlayer()]
@@ -97,6 +99,8 @@ final class CamCutStudioViewModel: ObservableObject {
         trimEndSec = 36.0
         currentTimeSec = 14.5
         lastExportedURL = nil
+        activeClipDate = nil
+        activeClipSoftwareTag = nil
     }
 
     func selectLayout(_ newLayout: DashcamMultiCamLayout) {
@@ -213,6 +217,23 @@ final class CamCutStudioViewModel: ObservableObject {
             let dur = (try? await seiAsset.load(.duration)).map(CMTimeGetSeconds) ?? 60.0
             let validDur = (dur.isFinite && dur > 0.2) ? dur : 60.0
 
+            // Extract clip recording timestamp from TeslaCam filename or file metadata + check MP4 software metadata atom
+            let fileCreation = (try? seiSourceURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+            let parsedClipDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(group.id)
+                ?? TeslaFirmwareFSDMapper.parseDashcamTimestamp(seiSourceURL.lastPathComponent)
+                ?? fileCreation
+
+            var extractedSW: String?
+            if let metaItems = try? await seiAsset.load(.metadata) {
+                for item in metaItems {
+                    if let str = try? await item.load(.stringValue),
+                       str.range(of: #"^202\d\.\d+(\.\d+)*"#, options: .regularExpression) != nil {
+                        extractedSW = TeslaFirmwareFSDMapper.cleanFirmwareToken(str)
+                        break
+                    }
+                }
+            }
+
             let parsedResult = await Task.detached(priority: .userInitiated) {
                 (try? DashcamSEIParser.parseMP4(at: seiSourceURL)) ?? []
             }.value
@@ -220,6 +241,8 @@ final class CamCutStudioViewModel: ObservableObject {
             guard !Task.isCancelled, !self.isDemoMode, self.selectedGroupID == expectedGroupID else { return }
 
             self.singleCameraAspectRatio = resolvedAspect
+            self.activeClipDate = parsedClipDate
+            self.activeClipSoftwareTag = extractedSW
             self.durationSec = validDur
             self.trimStartSec = 0.0
             self.trimEndSec = validDur
@@ -318,6 +341,8 @@ final class CamCutStudioViewModel: ObservableObject {
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
+        watermarkText: String?,
+        watermarkPosition: DashcamWatermarkPosition,
         onToast: @escaping (String, Bool) -> Void
     ) async {
         guard !isDemoMode else {
@@ -356,7 +381,9 @@ final class CamCutStudioViewModel: ObservableObject {
                 showTimeSeriesChart: showTimeSeriesChart,
                 chartMetrics: chartMetrics,
                 chartPlacement: chartPlacement,
-                bottomChartMode: bottomChartMode
+                bottomChartMode: bottomChartMode,
+                watermarkText: watermarkText,
+                watermarkPosition: watermarkPosition
             ) { [weak self] prog in
                 Task { @MainActor [weak self] in
                     self?.exportProgress = prog
@@ -506,6 +533,9 @@ struct CamCutTabView: View {
     @AppStorage("tetefsd.camcut.chartPlacement") private var chartPlacementRaw: String = DashcamChartPlacement.bottomDocked.rawValue
     @AppStorage("tetefsd.camcut.bottomChartMode") private var bottomChartModeRaw: String = DashcamBottomChartMode.stackedLanes.rawValue
     @AppStorage("tetefsd.camcut.aspectMode") private var aspectModeRaw: String = DashcamAspectMode.autoMobile.rawValue
+    @AppStorage("tetefsd.camcut.showWatermark") private var showVersionWatermark: Bool = true
+    @AppStorage("tetefsd.camcut.watermarkPos") private var watermarkPosRaw: String = DashcamWatermarkPosition.topRight.rawValue
+    @AppStorage("tetefsd.camcut.customWatermark") private var customWatermarkText: String = ""
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -534,6 +564,29 @@ struct CamCutTabView: View {
 
     private var bottomChartMode: DashcamBottomChartMode {
         DashcamBottomChartMode(rawValue: bottomChartModeRaw) ?? .stackedLanes
+    }
+
+    private var watermarkPosition: DashcamWatermarkPosition {
+        DashcamWatermarkPosition(rawValue: watermarkPosRaw) ?? .topRight
+    }
+
+    private var autoDetectedWatermarkText: String {
+        TeslaFirmwareFSDMapper.resolveVideoWatermark(
+            clipDate: vm.isDemoMode ? nil : vm.activeClipDate,
+            mp4SoftwareTag: vm.activeClipSoftwareTag,
+            updates: store.firmwareUpdates,
+            drives: store.drives,
+            fallbackFirmware: store.overview?.softwareVersion,
+            fallbackFSD: store.fsdSummary?.fsdVersion ?? "14.3.8",
+            fsdActivatedAt: store.fsdActivatedAt,
+            carName: store.overview?.carName ?? "Model Y"
+        )
+    }
+
+    private var effectiveWatermarkText: String? {
+        guard showVersionWatermark else { return nil }
+        let custom = customWatermarkText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? autoDetectedWatermarkText : custom
     }
 
     private var currentCanvasGeometry: DashcamCanvasLayout {
@@ -795,7 +848,9 @@ struct CamCutTabView: View {
                     timeSeriesSlices: liveSlices,
                     chartPlacement: chartPlacement,
                     bottomChartMode: bottomChartMode,
-                    layout: vm.multiCamLayout
+                    layout: vm.multiCamLayout,
+                    watermarkText: effectiveWatermarkText,
+                    watermarkPosition: watermarkPosition
                 )
 
                 if vm.isParsingSEI {
@@ -1340,6 +1395,60 @@ struct CamCutTabView: View {
                     }
                 }
             }
+
+            Divider().overlay(TetePalette.hairline)
+
+            // Vehicle Firmware & FSD Version Watermark Toggle, Corner Position & Auto-Detected Preview
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $showVersionWatermark) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("车机与 FSD 版本水印")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text("按录像时间自动匹配当时的车机固件与 FSD 版本号")
+                            .font(.system(size: 11))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                }
+                .tint(TetePalette.accent)
+
+                if showVersionWatermark {
+                    HStack(spacing: 6) {
+                        ForEach(DashcamWatermarkPosition.allCases) { wPos in
+                            let selected = (watermarkPosition == wPos)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                watermarkPosRaw = wPos.rawValue
+                            } label: {
+                                Text(wPos.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        selected ? TetePalette.accent : TetePalette.subtle,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("水印内容（留空则自动按录像时间匹配：\(autoDetectedWatermarkText)）")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(TetePalette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        TextField(autoDetectedWatermarkText, text: $customWatermarkText)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(TetePalette.textPrimary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                }
+            }
         }
         .surfaceCard(padding: 18)
     }
@@ -1363,7 +1472,9 @@ struct CamCutTabView: View {
                         showTimeSeriesChart: showTimeSeriesChart,
                         chartMetrics: selectedChartMetrics,
                         chartPlacement: chartPlacement,
-                        bottomChartMode: bottomChartMode
+                        bottomChartMode: bottomChartMode,
+                        watermarkText: effectiveWatermarkText,
+                        watermarkPosition: watermarkPosition
                     ) { msg, isErr in
                         store.showToast(msg, isError: isErr)
                     }
@@ -1492,6 +1603,8 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
     let chartPlacement: DashcamChartPlacement
     let bottomChartMode: DashcamBottomChartMode
     let layout: DashcamMultiCamLayout
+    let watermarkText: String?
+    let watermarkPosition: DashcamWatermarkPosition
 
     func makeUIView(context: Context) -> OverlayCanvasUIView {
         let v = OverlayCanvasUIView()
@@ -1517,6 +1630,8 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         uiView.chartPlacement = chartPlacement
         uiView.bottomChartMode = bottomChartMode
         uiView.multiCamLayout = layout
+        uiView.watermarkText = watermarkText
+        uiView.watermarkPosition = watermarkPosition
         uiView.setNeedsDisplay()
     }
 
@@ -1535,6 +1650,8 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         var chartPlacement: DashcamChartPlacement = .bottomDocked
         var bottomChartMode: DashcamBottomChartMode = .stackedLanes
         var multiCamLayout: DashcamMultiCamLayout = .single
+        var watermarkText: String?
+        var watermarkPosition: DashcamWatermarkPosition = .topRight
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -1578,7 +1695,9 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
                 timeSeriesSlices: timeSeriesSlices,
                 chartPlacement: chartPlacement,
                 bottomChartMode: bottomChartMode,
-                layout: multiCamLayout
+                layout: multiCamLayout,
+                watermarkText: watermarkText,
+                watermarkPosition: watermarkPosition
             )
         }
     }

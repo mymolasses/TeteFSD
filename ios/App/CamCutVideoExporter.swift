@@ -66,6 +66,8 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
     let chartMetrics: [DashcamChartMetric]
     let chartPlacement: DashcamChartPlacement
     let bottomChartMode: DashcamBottomChartMode
+    let watermarkText: String?
+    let watermarkPosition: DashcamWatermarkPosition
 
     init(
         timeRange: CMTimeRange,
@@ -85,7 +87,9 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         showTimeSeriesChart: Bool,
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
-        bottomChartMode: DashcamBottomChartMode
+        bottomChartMode: DashcamBottomChartMode,
+        watermarkText: String?,
+        watermarkPosition: DashcamWatermarkPosition
     ) {
         self.timeRange = timeRange
         self.bindings = bindings
@@ -105,6 +109,8 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         self.chartMetrics = chartMetrics
         self.chartPlacement = chartPlacement
         self.bottomChartMode = bottomChartMode
+        self.watermarkText = watermarkText
+        self.watermarkPosition = watermarkPosition
         self.requiredSourceTrackIDs = bindings.map { NSNumber(value: $0.trackID) }
         super.init()
     }
@@ -310,7 +316,9 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                         timeSeriesSlices: chartSlices,
                         chartPlacement: instruction.chartPlacement,
                         bottomChartMode: instruction.bottomChartMode,
-                        layout: instruction.layout
+                        layout: instruction.layout,
+                        watermarkText: instruction.watermarkText,
+                        watermarkPosition: instruction.watermarkPosition
                     )
                     UIGraphicsPopContext()
                 }
@@ -390,6 +398,8 @@ enum CamCutVideoExporter {
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
+        watermarkText: String? = nil,
+        watermarkPosition: DashcamWatermarkPosition = .topRight,
         onProgress: @Sendable @escaping (Double) -> Void
     ) async throws -> URL {
         guard let primaryInput = slotInputs.first else {
@@ -516,7 +526,9 @@ enum CamCutVideoExporter {
             showTimeSeriesChart: showTimeSeriesChart,
             chartMetrics: chartMetrics,
             chartPlacement: chartPlacement,
-            bottomChartMode: bottomChartMode
+            bottomChartMode: bottomChartMode,
+            watermarkText: watermarkText,
+            watermarkPosition: watermarkPosition
         )
 
         let videoComp = AVMutableVideoComposition()

@@ -405,4 +405,115 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(decoded.drives.first?.fsdVersion, "14.3.8")
         XCTAssertEqual(decoded.charges.first?.energyAddedKwh ?? 0, 35.4, accuracy: 0.01)
     }
+
+    func testFirmwareMapperDeepStatsAndTrafficEfficiencyAnalyzer() {
+        // 1. Firmware -> FSD Version & Timestamp Watermark Resolution
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func dt(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int = 0, _ s: Int = 0) -> Date {
+            cal.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min, second: s))!
+        }
+
+        let updates = [
+            FirmwareUpdateRecord(id: 2, startDate: dt(2026, 11, 20, 18), version: "2026.26.200.11 8a2f1c"),
+            FirmwareUpdateRecord(id: 1, startDate: dt(2026, 9, 10, 10), version: "2026.8.3.6")
+        ]
+        let actAt = dt(2026, 11, 21, 0)
+        let clipDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp("2026-12-06_12-59-32-front.mp4", timeZone: cal.timeZone)
+        XCTAssertNotNil(clipDate)
+
+        let postFSDWatermark = TeslaFirmwareFSDMapper.resolveVideoWatermark(
+            clipDate: clipDate,
+            updates: updates,
+            drives: [],
+            fallbackFirmware: nil,
+            fallbackFSD: nil,
+            fsdActivatedAt: actAt,
+            carName: "Model Y"
+        )
+        XCTAssertEqual(postFSDWatermark, "Model Y  ·  车机 2026.26.200.11  ·  FSD v14.3.8")
+
+        let preFSDClipDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp("2026-10-05_09-10-00-front.mp4", timeZone: cal.timeZone)
+        let preFSDWatermark = TeslaFirmwareFSDMapper.resolveVideoWatermark(
+            clipDate: preFSDClipDate,
+            updates: updates,
+            drives: [],
+            fallbackFirmware: nil,
+            fallbackFSD: "14.3.8",
+            fsdActivatedAt: actAt,
+            carName: "Model Y"
+        )
+        XCTAssertEqual(preFSDWatermark, "Model Y  ·  车机 2026.8.3.6")
+
+        // 2. DriveDeepStats & TrafficEfficiencyAnalyzer (red-light stop detection & creep merging)
+        let base = dt(2026, 12, 11, 19, 20, 0)
+        let drive = DriveRecord(
+            id: 300,
+            startDate: base,
+            endDate: base.addingTimeInterval(1500),
+            startAddress: "江汉区",
+            endAddress: "汉阳区",
+            distanceKm: 8.9,
+            durationMin: 25,
+            startSoc: 71,
+            endSoc: 69,
+            speedMaxKmh: 61,
+            fsdKm: 8.5,
+            fsdPercentage: 95.5,
+            fsdVersion: "14.3.8",
+            outsideTempAvg: 14.0,
+            powerMaxKw: 44,
+            powerMinKw: -25,
+            startRatedRangeKm: 305.0,
+            endRatedRangeKm: 294.9,
+            ascentMeters: 275,
+            descentMeters: 273
+        )
+
+        var track: [DriveTrackPoint] = []
+        // Cruise 0..120s (0 -> 1.3 km), Red light #1 120..155s (35s = 普通), Cruise 155..300s (1.3 -> 3.8 km), Red light #2 300..398s (98s = 严重拥堵), Cruise 398..600s
+        let samples: [(t: Int, spd: Int, pwr: Int, odo: Double)] = [
+            (0, 15, 18, 1000.0),
+            (30, 48, 22, 1000.4),
+            (90, 61, 44, 1001.1),
+            (120, 0, 1, 1001.3),
+            (135, 0, 1, 1001.3),
+            (138, 3, 2, 1001.305), // 3s micro-creep < 18m => must merge into same stop!
+            (140, 0, 1, 1001.306),
+            (155, 25, 20, 1001.32),
+            (240, 52, -18, 1002.8),
+            (300, 0, 1, 1003.8),
+            (350, 0, 1, 1003.8),
+            (398, 32, 26, 1003.82),
+            (500, 45, 14, 1008.9)
+        ]
+        for (idx, s) in samples.enumerated() {
+            track.append(
+                DriveTrackPoint(
+                    id: idx,
+                    date: base.addingTimeInterval(Double(s.t)),
+                    latitude: 30.58 + Double(idx) * 0.002,
+                    longitude: 114.27 + Double(idx) * 0.002,
+                    speedKmh: s.spd,
+                    powerKw: s.pwr,
+                    batteryLevel: 71 - (idx / 6),
+                    odometerKm: s.odo
+                )
+            )
+        }
+
+        let deep = DriveDeepStatsCalculator.compute(drive: drive, track: track, baselineEfficiencyWhPerKm: 148.0)
+        XCTAssertEqual(deep.maxSpeedKmh, 61)
+        XCTAssertEqual(deep.maxSpeedPoint?.speedKmh, 61)
+        XCTAssertEqual(deep.ascentMeters, 275)
+        XCTAssertEqual(deep.descentMeters, 273)
+        XCTAssertEqual(deep.consumedRangeKm ?? 0, 10.1, accuracy: 0.05)
+        XCTAssertEqual(deep.rangeAchievementPct ?? 0, 88.1, accuracy: 0.5)
+
+        let report = TrafficEfficiencyAnalyzer.analyze(drive: drive, track: track)
+        XCTAssertEqual(report.stopCount, 2)
+        XCTAssertEqual(report.normalCount, 1) // 35s stop (with merged micro-creep)
+        XCTAssertEqual(report.severeCount, 1) // 98s stop
+        XCTAssertEqual(report.maxWaitSeconds, 98.0, accuracy: 0.5)
+    }
 }

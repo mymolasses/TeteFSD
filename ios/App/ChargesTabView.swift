@@ -17,7 +17,12 @@ struct ChargesTabView: View {
                     summaryCard
                     LazyVStack(spacing: 12) {
                         ForEach(store.charges) { chg in
-                            chargeCard(chg)
+                            NavigationLink {
+                                ChargeDetailView(charge: chg)
+                            } label: {
+                                chargeCard(chg)
+                            }
+                            .buttonStyle(PressableScaleStyle())
                         }
                     }
                 }
@@ -62,17 +67,27 @@ struct ChargesTabView: View {
     }
 
     private func chargeCard(_ chg: ChargeRecord) -> some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(chg.address)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(TetePalette.textPrimary)
                     .lineLimit(1)
-                Text("\(chg.startDate.formatted(.dateTime.year().month().day().hour().minute())) · \(chg.durationMin) 分钟")
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
+                HStack(spacing: 6) {
+                    Text("\(chg.startDate.formatted(.dateTime.year().month().day().hour().minute())) · \(chg.durationMin) 分钟")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
+                    if let addedKm = chg.addedRangeKm, addedKm >= 1 {
+                        Text(String(format: "+%.0f km", addedKm))
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(TetePalette.emerald.opacity(0.14), in: Capsule())
+                            .foregroundStyle(TetePalette.emerald)
+                    }
+                }
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 4) {
                 Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
                     .font(.system(size: 16, weight: .bold).monospacedDigit())
@@ -81,7 +96,11 @@ struct ChargesTabView: View {
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
             }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(TetePalette.textTertiary)
         }
+        .contentShape(Rectangle())
         .surfaceCard(padding: 16)
     }
 }

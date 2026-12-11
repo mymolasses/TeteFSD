@@ -46,6 +46,8 @@ public struct VehicleOverview: Codable, Equatable, Sendable {
     public var longitude: Double
     public var updatedAt: Date
     public var efficiencyWhPerKm: Double?
+    public var softwareVersion: String?
+    public var elevationMeters: Int?
 
     public init(
         carName: String,
@@ -65,7 +67,9 @@ public struct VehicleOverview: Codable, Equatable, Sendable {
         latitude: Double,
         longitude: Double,
         updatedAt: Date,
-        efficiencyWhPerKm: Double?
+        efficiencyWhPerKm: Double?,
+        softwareVersion: String? = nil,
+        elevationMeters: Int? = nil
     ) {
         self.carName = carName
         self.vin = vin
@@ -85,6 +89,8 @@ public struct VehicleOverview: Codable, Equatable, Sendable {
         self.longitude = longitude
         self.updatedAt = updatedAt
         self.efficiencyWhPerKm = efficiencyWhPerKm
+        self.softwareVersion = softwareVersion
+        self.elevationMeters = elevationMeters
     }
 
     public var stateLabelChinese: String {
@@ -124,6 +130,14 @@ public struct DriveRecord: Identifiable, Codable, Equatable, Sendable {
     public var rawFsdKm: Double?
     public var rawFsdPercentage: Double?
     public var sampledTotalKm: Double?
+    public var outsideTempAvg: Double?
+    public var insideTempAvg: Double?
+    public var powerMaxKw: Int?
+    public var powerMinKw: Int?
+    public var startRatedRangeKm: Double?
+    public var endRatedRangeKm: Double?
+    public var ascentMeters: Int?
+    public var descentMeters: Int?
 
     public init(
         id: Int,
@@ -141,7 +155,15 @@ public struct DriveRecord: Identifiable, Codable, Equatable, Sendable {
         fsdVersion: String? = nil,
         rawFsdKm: Double? = nil,
         rawFsdPercentage: Double? = nil,
-        sampledTotalKm: Double? = nil
+        sampledTotalKm: Double? = nil,
+        outsideTempAvg: Double? = nil,
+        insideTempAvg: Double? = nil,
+        powerMaxKw: Int? = nil,
+        powerMinKw: Int? = nil,
+        startRatedRangeKm: Double? = nil,
+        endRatedRangeKm: Double? = nil,
+        ascentMeters: Int? = nil,
+        descentMeters: Int? = nil
     ) {
         self.id = id
         self.startDate = startDate
@@ -159,6 +181,14 @@ public struct DriveRecord: Identifiable, Codable, Equatable, Sendable {
         self.rawFsdKm = rawFsdKm
         self.rawFsdPercentage = rawFsdPercentage
         self.sampledTotalKm = sampledTotalKm
+        self.outsideTempAvg = outsideTempAvg
+        self.insideTempAvg = insideTempAvg
+        self.powerMaxKw = powerMaxKw
+        self.powerMinKw = powerMinKw
+        self.startRatedRangeKm = startRatedRangeKm
+        self.endRatedRangeKm = endRatedRangeKm
+        self.ascentMeters = ascentMeters
+        self.descentMeters = descentMeters
     }
 
     public var manualKm: Double? {
@@ -198,7 +228,7 @@ public struct DriveRecord: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-public struct DriveTrackPoint: Identifiable, Equatable, Sendable {
+public struct DriveTrackPoint: Identifiable, Codable, Equatable, Sendable {
     public var id: Int
     public var date: Date
     public var latitude: Double
@@ -206,6 +236,10 @@ public struct DriveTrackPoint: Identifiable, Equatable, Sendable {
     public var speedKmh: Int
     public var powerKw: Int
     public var batteryLevel: Int
+    public var odometerKm: Double?
+    public var elevationMeters: Int?
+    public var outsideTemp: Double?
+    public var ratedRangeKm: Double?
 
     public init(
         id: Int,
@@ -214,7 +248,11 @@ public struct DriveTrackPoint: Identifiable, Equatable, Sendable {
         longitude: Double,
         speedKmh: Int,
         powerKw: Int,
-        batteryLevel: Int
+        batteryLevel: Int,
+        odometerKm: Double? = nil,
+        elevationMeters: Int? = nil,
+        outsideTemp: Double? = nil,
+        ratedRangeKm: Double? = nil
     ) {
         self.id = id
         self.date = date
@@ -223,6 +261,10 @@ public struct DriveTrackPoint: Identifiable, Equatable, Sendable {
         self.speedKmh = speedKmh
         self.powerKw = powerKw
         self.batteryLevel = batteryLevel
+        self.odometerKm = odometerKm
+        self.elevationMeters = elevationMeters
+        self.outsideTemp = outsideTemp
+        self.ratedRangeKm = ratedRangeKm
     }
 }
 
@@ -232,9 +274,16 @@ public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
     public var endDate: Date?
     public var address: String
     public var energyAddedKwh: Double
+    public var energyUsedKwh: Double?
     public var startSoc: Int
     public var endSoc: Int
     public var durationMin: Int
+    public var startRatedRangeKm: Double?
+    public var endRatedRangeKm: Double?
+    public var outsideTempAvg: Double?
+    public var cost: Double?
+    public var latitude: Double?
+    public var longitude: Double?
 
     public init(
         id: Int,
@@ -244,7 +293,14 @@ public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
         energyAddedKwh: Double,
         startSoc: Int,
         endSoc: Int,
-        durationMin: Int
+        durationMin: Int,
+        energyUsedKwh: Double? = nil,
+        startRatedRangeKm: Double? = nil,
+        endRatedRangeKm: Double? = nil,
+        outsideTempAvg: Double? = nil,
+        cost: Double? = nil,
+        latitude: Double? = nil,
+        longitude: Double? = nil
     ) {
         self.id = id
         self.startDate = startDate
@@ -254,6 +310,75 @@ public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
         self.startSoc = startSoc
         self.endSoc = endSoc
         self.durationMin = durationMin
+        self.energyUsedKwh = energyUsedKwh
+        self.startRatedRangeKm = startRatedRangeKm
+        self.endRatedRangeKm = endRatedRangeKm
+        self.outsideTempAvg = outsideTempAvg
+        self.cost = cost
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+
+    public var addedRangeKm: Double? {
+        guard let s = startRatedRangeKm, let e = endRatedRangeKm else { return nil }
+        return max(0, e - s)
+    }
+
+    public var chargingEfficiencyPct: Double? {
+        guard let used = energyUsedKwh, used > 0.1, energyAddedKwh > 0 else { return nil }
+        return min(100.0, (energyAddedKwh / used) * 100.0)
+    }
+}
+
+public struct ChargeCurvePoint: Identifiable, Codable, Equatable, Sendable {
+    public var id: Int
+    public var date: Date
+    public var batteryLevel: Int
+    public var powerKw: Double
+    public var voltageV: Int
+    public var currentA: Int
+    public var energyAddedKwh: Double
+    public var ratedRangeKm: Double?
+    public var outsideTemp: Double?
+    public var chargerPhases: Int?
+    public var fastChargerType: String?
+
+    public init(
+        id: Int,
+        date: Date,
+        batteryLevel: Int,
+        powerKw: Double,
+        voltageV: Int,
+        currentA: Int,
+        energyAddedKwh: Double,
+        ratedRangeKm: Double? = nil,
+        outsideTemp: Double? = nil,
+        chargerPhases: Int? = nil,
+        fastChargerType: String? = nil
+    ) {
+        self.id = id
+        self.date = date
+        self.batteryLevel = batteryLevel
+        self.powerKw = powerKw
+        self.voltageV = voltageV
+        self.currentA = currentA
+        self.energyAddedKwh = energyAddedKwh
+        self.ratedRangeKm = ratedRangeKm
+        self.outsideTemp = outsideTemp
+        self.chargerPhases = chargerPhases
+        self.fastChargerType = fastChargerType
+    }
+}
+
+public struct FirmwareUpdateRecord: Identifiable, Codable, Equatable, Sendable {
+    public var id: Int
+    public var startDate: Date
+    public var version: String
+
+    public init(id: Int, startDate: Date, version: String) {
+        self.id = id
+        self.startDate = startDate
+        self.version = version
     }
 }
 
@@ -393,6 +518,7 @@ public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
     public var charges: [ChargeRecord]
     public var fsdSummary: FSDSummary?
     public var fleetStatus: FleetSetupStatus?
+    public var firmwareUpdates: [FirmwareUpdateRecord]?
     public var cachedAt: Date
 
     public init(
@@ -401,6 +527,7 @@ public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
         charges: [ChargeRecord] = [],
         fsdSummary: FSDSummary? = nil,
         fleetStatus: FleetSetupStatus? = nil,
+        firmwareUpdates: [FirmwareUpdateRecord]? = nil,
         cachedAt: Date = Date()
     ) {
         self.overview = overview
@@ -408,6 +535,7 @@ public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
         self.charges = charges
         self.fsdSummary = fsdSummary
         self.fleetStatus = fleetStatus
+        self.firmwareUpdates = firmwareUpdates
         self.cachedAt = cachedAt
     }
 }

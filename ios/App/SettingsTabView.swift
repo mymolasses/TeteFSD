@@ -15,6 +15,11 @@ struct SettingsTabView: View {
     @State private var fsdActivatedDate = AppStore.bundledLocalDefault("DefaultFSDActivatedDate")
     @State private var fsdActivatedOdometer = ""
     @State private var showAdvancedCredentials = false
+    @State private var expandBaseline = false
+    @State private var expandNotification = false
+    @State private var expandFleet = false
+    @State private var expandGrafana = false
+    @State private var didInitExpansion = false
 
     var body: some View {
         NavigationStack {
@@ -80,43 +85,44 @@ struct SettingsTabView: View {
     private var fsdBaselineCard: some View {
         let resolvedOdo = store.fsdSummary?.fsdActivatedOdometerKm ?? store.fleetStatus?.fsdActivatedOdometerKm
         let currentOdo = store.fsdSummary?.currentOdometerKm ?? store.fleetStatus?.currentOdometerKm
+        let badgeText: String = {
+            if let resolvedOdo {
+                return String(format: "起点 %.0f km", resolvedOdo)
+            }
+            let trimmed = fsdActivatedDate.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "待设置" : trimmed
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("FSD 启用起点校准")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text("自动剔除未开通 FSD 之前的历史里程，还原真实智驾占比")
-                        .font(.system(size: 12))
-                        .foregroundStyle(TetePalette.textSecondary)
-                }
-                Spacer()
-                if let resolvedOdo {
-                    Text(String(format: "起点 %.0f km", resolvedOdo))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(TetePalette.accentSoft, in: Capsule())
-                        .foregroundStyle(TetePalette.accent)
-                }
-            }
-
-            recessedField(title: "FSD 正式启用日期 (YYYY-MM-DD)", placeholder: "例如 2026-11-21", text: $fsdActivatedDate)
-            recessedField(
-                title: "启用起点车机总表显 (km，留空自动按日期从数据库反查)",
-                placeholder: resolvedOdo.map { String(format: "已自动匹配 %.2f km", $0) } ?? "留空自动反查",
-                text: $fsdActivatedOdometer
+            collapsibleCardHeader(
+                icon: "flag.checkered",
+                iconColor: TetePalette.accent,
+                title: "FSD 启用起点校准",
+                subtitle: "自动剔除开通前历史里程，还原真实智驾占比",
+                badgeText: badgeText,
+                badgeColor: TetePalette.accent,
+                isExpanded: $expandBaseline
             )
 
-            if let resolvedOdo, let currentOdo {
-                Text(String(format: "当前车机总表显 %.2f km − 启用起点 %.2f km = 启用后总行驶 %.2f km", currentOdo, resolvedOdo, max(0, currentOdo - resolvedOdo)))
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
-            }
+            if expandBaseline {
+                Divider().overlay(TetePalette.hairline)
 
-            TeteActionButton(title: "保存 FSD 统计起点", variant: .secondary) {
-                try await saveCredentialsAction()
+                recessedField(title: "FSD 正式启用日期 (YYYY-MM-DD)", placeholder: "例如 2026-11-21", text: $fsdActivatedDate)
+                recessedField(
+                    title: "启用起点车机总表显 (km，留空自动按日期从数据库反查)",
+                    placeholder: resolvedOdo.map { String(format: "已自动匹配 %.2f km", $0) } ?? "留空自动反查",
+                    text: $fsdActivatedOdometer
+                )
+
+                if let resolvedOdo, let currentOdo {
+                    Text(String(format: "当前车机总表显 %.2f km − 启用起点 %.2f km = 启用后总行驶 %.2f km", currentOdo, resolvedOdo, max(0, currentOdo - resolvedOdo)))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+
+                TeteActionButton(title: "保存 FSD 统计起点", variant: .secondary) {
+                    try await saveCredentialsAction()
+                }
             }
         }
         .surfaceCard(padding: 18)
@@ -126,63 +132,64 @@ struct SettingsTabView: View {
         let savedBark = store.fleetStatus?.barkURL ?? ""
         let trimmedBark = barkURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let barkConfigured = !savedBark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let badgeText = barkConfigured ? "APNs 秒推已就绪" : (store.notificationsAuthorized ? "本地通知已开" : "未授权")
+        let badgeColor: Color = barkConfigured ? TetePalette.emerald : (store.notificationsAuthorized ? TetePalette.accent : Color.orange)
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("新行程 FSD 秒级推送")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text("挂 P 档驻车后自动刷新尾数、计算 FSD 占比并推送")
-                        .font(.system(size: 12))
-                        .foregroundStyle(TetePalette.textSecondary)
-                }
-                Spacer()
-                Text(barkConfigured ? "APNs 秒推已就绪" : (store.notificationsAuthorized ? "本地通知已开" : "未授权"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(barkConfigured ? TetePalette.emerald : (store.notificationsAuthorized ? TetePalette.accent : Color.orange))
-            }
+            collapsibleCardHeader(
+                icon: "bell.badge.fill",
+                iconColor: badgeColor,
+                title: "新行程 FSD 秒级推送",
+                subtitle: "挂 P 档驻车自动刷新尾数、结算占比并锁屏推送",
+                badgeText: badgeText,
+                badgeColor: badgeColor,
+                isExpanded: $expandNotification
+            )
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: "bolt.badge.clock.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TetePalette.accent)
-                        .padding(.top, 1)
-                    Text("为什么锁屏关闭 App 后需要 Bark 才能秒推：商业上架 App 拥有苹果官方 APNs 远程唤醒证书，而侧载签名的 IPA 在锁屏约 30 秒后会被 iOS 冻结后台长连接。绑定免费的 App Store「Bark」地址后，服务端挂 P 档即走苹果官方 APNs 通道 1 秒锁屏弹窗，点击通知直达 TeteFSD「行程」页。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(TetePalette.textSecondary)
-                        .lineSpacing(2.8)
-                }
+            if expandNotification {
+                Divider().overlay(TetePalette.hairline)
 
-                Button {
-                    if let url = URL(string: "https://apps.apple.com/cn/app/bark-customed-notifications/id1403753865") {
-                        openURL(url)
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.up.forward.app.fill")
-                            .font(.system(size: 12))
-                        Text("去 App Store 获取 Bark（免费开源 · 复制地址填入下方）")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "bolt.badge.clock.fill")
                             .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
+                            .padding(.top, 1)
+                        Text("为什么锁屏关闭 App 后需要 Bark 才能秒推：商业上架 App 拥有苹果官方 APNs 远程唤醒证书，而侧载签名的 IPA 在锁屏约 30 秒后会被 iOS 冻结后台长连接。绑定免费的 App Store「Bark」地址后，服务端挂 P 档即走苹果官方 APNs 通道 1 秒锁屏弹窗，点击通知直达 TeteFSD「行程」页。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(TetePalette.textSecondary)
+                            .lineSpacing(2.8)
                     }
-                    .foregroundStyle(TetePalette.accent)
+
+                    Button {
+                        if let url = URL(string: "https://apps.apple.com/cn/app/bark-customed-notifications/id1403753865") {
+                            openURL(url)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.forward.app.fill")
+                                .font(.system(size: 12))
+                            Text("去 App Store 获取 Bark（免费开源 · 复制地址填入下方）")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(12)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            recessedField(title: "Bark 锁屏秒推地址（强烈推荐）", placeholder: "https://api.day.app/你的Key", text: $barkURL)
+                recessedField(title: "Bark 锁屏秒推地址（强烈推荐）", placeholder: "https://api.day.app/你的Key", text: $barkURL)
 
-            if trimmedBark != savedBark {
-                TeteActionButton(title: "保存 Bark 秒推地址", variant: .primary) {
-                    try await saveCredentialsAction()
+                if trimmedBark != savedBark {
+                    TeteActionButton(title: "保存 Bark 秒推地址", variant: .primary) {
+                        try await saveCredentialsAction()
+                    }
                 }
-            }
 
-            TeteActionButton(title: "发送测试行程 FSD 通知", variant: .secondary) {
-                await store.sendTestNotification()
+                TeteActionButton(title: "发送测试行程 FSD 通知", variant: .secondary) {
+                    await store.sendTestNotification()
+                }
             }
         }
         .surfaceCard(padding: 18)
@@ -190,168 +197,200 @@ struct SettingsTabView: View {
 
     private var fleetWizardCard: some View {
         let flt = store.fleetStatus
+        let doneSteps = [
+            flt?.hasClientSecret == true,
+            flt?.partnerRegistered == true,
+            flt?.oauthConnected == true,
+            flt?.keyPaired == true
+        ].filter { $0 }.count
+        let fleetReady = (flt?.telemetryConfigured == true) || (doneSteps == 4)
+        let badgeText = (flt?.telemetryConfigured == true) ? "遥测已激活" : "\(doneSteps)/4 已就绪"
+        let badgeColor: Color = fleetReady ? TetePalette.emerald : TetePalette.accent
+
         return VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("国服 Fleet 实时遥测")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text("读取官方 SelfDrivingMilesSinceReset 字段")
-                        .font(.system(size: 12))
+            collapsibleCardHeader(
+                icon: "antenna.radiowaves.left.and.right",
+                iconColor: badgeColor,
+                title: "国服 Fleet 实时遥测",
+                subtitle: "虚拟钥匙与官方 SelfDrivingMilesSinceReset 订阅",
+                badgeText: badgeText,
+                badgeColor: badgeColor,
+                isExpanded: $expandFleet
+            )
+
+            if expandFleet {
+                Divider().overlay(TetePalette.hairline)
+
+                HStack {
+                    Text("接入状态清单")
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(TetePalette.textSecondary)
-                }
-                Spacer()
-                Button {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        showAdvancedCredentials.toggle()
+                    Spacer()
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            showAdvancedCredentials.toggle()
+                        }
+                    } label: {
+                        Text(showAdvancedCredentials ? "收起凭据" : "凭据参数")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
                     }
-                } label: {
-                    Text(showAdvancedCredentials ? "收起凭据" : "凭据参数")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TetePalette.accent)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-            }
 
-            VStack(spacing: 10) {
-                statusCheckRow(label: "1. 域名公钥与 7 项车队权限", ok: flt?.hasClientSecret == true, statusText: (flt?.hasClientSecret == true) ? "已就绪" : "待配置")
-                Divider().overlay(TetePalette.hairline)
-                statusCheckRow(label: "2. 国服 Partner 域名注册", ok: flt?.partnerRegistered == true, statusText: (flt?.partnerRegistered == true) ? "已注册" : "待注册")
-                Divider().overlay(TetePalette.hairline)
-                statusCheckRow(label: "3. 车主账号 OAuth 授权", ok: flt?.oauthConnected == true, statusText: (flt?.oauthConnected == true) ? "已授权" : "待授权")
-                Divider().overlay(TetePalette.hairline)
-                statusCheckRow(label: "4. 车机虚拟钥匙写入", ok: flt?.keyPaired == true, statusText: (flt?.keyPaired == true) ? "已配对" : "待车内配对")
-            }
-            .padding(14)
-            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-            if showAdvancedCredentials {
                 VStack(spacing: 10) {
-                    recessedField(title: "Client ID", placeholder: "developer.tesla.cn Client ID", text: $clientID)
-                    recessedSecureField(
-                        title: "Client Secret",
-                        placeholder: (flt?.hasClientSecret == true) ? "已保存在服务器，留空不修改" : "输入 Client Secret",
-                        text: $clientSecret
-                    )
-                    recessedField(title: "车辆 VIN", placeholder: "LRW...", text: $vin)
+                    statusCheckRow(label: "1. 域名公钥与 7 项车队权限", ok: flt?.hasClientSecret == true, statusText: (flt?.hasClientSecret == true) ? "已就绪" : "待配置")
+                    Divider().overlay(TetePalette.hairline)
+                    statusCheckRow(label: "2. 国服 Partner 域名注册", ok: flt?.partnerRegistered == true, statusText: (flt?.partnerRegistered == true) ? "已注册" : "待注册")
+                    Divider().overlay(TetePalette.hairline)
+                    statusCheckRow(label: "3. 车主账号 OAuth 授权", ok: flt?.oauthConnected == true, statusText: (flt?.oauthConnected == true) ? "已授权" : "待授权")
+                    Divider().overlay(TetePalette.hairline)
+                    statusCheckRow(label: "4. 车机虚拟钥匙写入", ok: flt?.keyPaired == true, statusText: (flt?.keyPaired == true) ? "已配对" : "待车内配对")
+                }
+                .padding(14)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                    TeteActionButton(title: "保存凭据并注册 Partner", variant: .secondary) {
-                        do {
-                            try await saveCredentialsAction()
-                            try await store.companion.registerPartner(config: store.config)
-                            await store.refreshAll()
-                            store.showToast("凭据已保存且国服域名注册成功")
-                        } catch {
-                            store.showToast(error.localizedDescription, isError: true)
-                            throw error
+                if showAdvancedCredentials {
+                    VStack(spacing: 10) {
+                        recessedField(title: "Client ID", placeholder: "developer.tesla.cn Client ID", text: $clientID)
+                        recessedSecureField(
+                            title: "Client Secret",
+                            placeholder: (flt?.hasClientSecret == true) ? "已保存在服务器，留空不修改" : "输入 Client Secret",
+                            text: $clientSecret
+                        )
+                        recessedField(title: "车辆 VIN", placeholder: "LRW...", text: $vin)
+
+                        TeteActionButton(title: "保存凭据并注册 Partner", variant: .secondary) {
+                            do {
+                                try await saveCredentialsAction()
+                                try await store.companion.registerPartner(config: store.config)
+                                await store.refreshAll()
+                                store.showToast("凭据已保存且国服域名注册成功")
+                            } catch {
+                                store.showToast(error.localizedDescription, isError: true)
+                                throw error
+                            }
                         }
                     }
-                }
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
-            VStack(spacing: 10) {
-                TeteActionButton(
-                    title: "授权特斯拉国服车主账号",
-                    doneBadge: flt?.oauthConnected == true,
-                    variant: .secondary
-                ) {
-                    do {
-                        let url = try await store.companion.fetchOAuthAuthorizeURL(config: store.config)
-                        openURL(url)
-                    } catch {
-                        store.showToast(error.localizedDescription, isError: true)
-                        throw error
-                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                HStack(spacing: 10) {
+                VStack(spacing: 10) {
                     TeteActionButton(
-                        title: "车内配对虚拟钥匙",
-                        doneBadge: flt?.keyPaired == true,
+                        title: "授权特斯拉国服车主账号",
+                        doneBadge: flt?.oauthConnected == true,
                         variant: .secondary
                     ) {
-                        let fallbackDomain: String = {
-                            let localDom = AppStore.bundledLocalDefault("DefaultDomain")
-                            if !localDom.isEmpty { return localDom }
-                            if let host = URL(string: store.config.companionURL)?.host, !host.isEmpty {
-                                return host
-                            }
-                            return ""
-                        }()
-                        let raw = flt?.virtualKeyURL ?? (fallbackDomain.isEmpty ? "" : "https://www.tesla.cn/_ak/\(fallbackDomain)")
-                        if !raw.isEmpty, let url = URL(string: raw) {
-                            openURL(url)
-                        } else {
-                            store.showToast("请先配置 FSD 遥测服务域名", isError: true)
-                        }
-                    }
-
-                    TeteActionButton(title: "刷新钥匙", variant: .secondary) {
-                        struct KeyNotPaired: Error {}
                         do {
-                            let paired = try await store.companion.checkKeyPaired(config: store.config)
-                            await store.refreshAll()
-                            store.showToast(
-                                paired ? "车机虚拟钥匙已配对成功" : "尚未检测到钥匙，请坐进车内连蓝牙配对",
-                                isError: !paired
-                            )
-                            if !paired {
-                                throw KeyNotPaired()
-                            }
-                        } catch is KeyNotPaired {
-                            throw KeyNotPaired()
+                            let url = try await store.companion.fetchOAuthAuthorizeURL(config: store.config)
+                            openURL(url)
                         } catch {
                             store.showToast(error.localizedDescription, isError: true)
                             throw error
                         }
                     }
-                    .frame(width: 112)
-                }
 
-                TeteActionButton(
-                    title: "一键开启车辆 FSD 实时遥测",
-                    doneBadge: flt?.telemetryConfigured == true,
-                    variant: .primary
-                ) {
-                    do {
-                        try await store.companion.enableVehicleTelemetry(config: store.config)
-                        await store.refreshAll()
-                        store.showToast("车辆 FSD 实时遥测已成功开启")
-                    } catch {
-                        store.showToast(error.localizedDescription, isError: true)
-                        throw error
+                    HStack(spacing: 10) {
+                        TeteActionButton(
+                            title: "车内配对虚拟钥匙",
+                            doneBadge: flt?.keyPaired == true,
+                            variant: .secondary
+                        ) {
+                            let fallbackDomain: String = {
+                                let localDom = AppStore.bundledLocalDefault("DefaultDomain")
+                                if !localDom.isEmpty { return localDom }
+                                if let host = URL(string: store.config.companionURL)?.host, !host.isEmpty {
+                                    return host
+                                }
+                                return ""
+                            }()
+                            let raw = flt?.virtualKeyURL ?? (fallbackDomain.isEmpty ? "" : "https://www.tesla.cn/_ak/\(fallbackDomain)")
+                            if !raw.isEmpty, let url = URL(string: raw) {
+                                openURL(url)
+                            } else {
+                                store.showToast("请先配置 FSD 遥测服务域名", isError: true)
+                            }
+                        }
+
+                        TeteActionButton(title: "刷新钥匙", variant: .secondary) {
+                            struct KeyNotPaired: Error {}
+                            do {
+                                let paired = try await store.companion.checkKeyPaired(config: store.config)
+                                await store.refreshAll()
+                                store.showToast(
+                                    paired ? "车机虚拟钥匙已配对成功" : "尚未检测到钥匙，请坐进车内连蓝牙配对",
+                                    isError: !paired
+                                )
+                                if !paired {
+                                    throw KeyNotPaired()
+                                }
+                            } catch is KeyNotPaired {
+                                throw KeyNotPaired()
+                            } catch {
+                                store.showToast(error.localizedDescription, isError: true)
+                                throw error
+                            }
+                        }
+                        .frame(width: 112)
+                    }
+
+                    TeteActionButton(
+                        title: "一键开启车辆 FSD 实时遥测",
+                        doneBadge: flt?.telemetryConfigured == true,
+                        variant: .primary
+                    ) {
+                        do {
+                            try await store.companion.enableVehicleTelemetry(config: store.config)
+                            await store.refreshAll()
+                            store.showToast("车辆 FSD 实时遥测已成功开启")
+                        } catch {
+                            store.showToast(error.localizedDescription, isError: true)
+                            throw error
+                        }
                     }
                 }
-            }
 
-            Text("配对虚拟钥匙时请坐在车内、关闭手机 VPN，并保持 Tesla App 手机钥匙蓝牙处于已连接状态；若车机连接了自定义 DNS/防火墙，请放行你的遥测服务域名。")
-                .font(.system(size: 12))
-                .foregroundStyle(TetePalette.textSecondary)
-                .lineSpacing(3)
+                Text("配对虚拟钥匙时请坐在车内、关闭手机 VPN，并保持 Tesla App 手机钥匙蓝牙处于已连接状态；若车机连接了自定义 DNS/防火墙，请放行你的遥测服务域名。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(3)
+            }
         }
         .surfaceCard(padding: 18)
     }
 
     private var grafanaCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Grafana 与服务器连接")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(TetePalette.textPrimary)
+        let configured = store.config.isConfigured
+        let badgeColor: Color = configured ? TetePalette.emerald : Color.orange
 
-            recessedField(title: "Grafana 地址", placeholder: "https://grafana.example.com", text: $store.config.grafanaURL)
-            recessedSecureField(title: "API Token", placeholder: "glsa_...", text: $store.config.grafanaToken)
-            recessedField(title: "FSD 遥测服务地址", placeholder: "https://telemetry.example.com/tesla-fsd", text: $store.config.companionURL)
+        return VStack(alignment: .leading, spacing: 14) {
+            collapsibleCardHeader(
+                icon: "server.rack",
+                iconColor: badgeColor,
+                title: "Grafana 与服务器连接",
+                subtitle: "TeslaMate 数据源与 FSD 遥测伴侣网关配置",
+                badgeText: configured ? "已连接" : "待配置",
+                badgeColor: badgeColor,
+                isExpanded: $expandGrafana
+            )
 
-            TeteActionButton(title: "测试连接并同步数据", variant: .secondary) {
-                do {
-                    let msg = try await store.grafana.testConnection(config: store.config)
-                    await store.refreshAll()
-                    store.startSSEListener()
-                    store.showToast(msg)
-                } catch {
-                    store.showToast(error.localizedDescription, isError: true)
-                    throw error
+            if expandGrafana {
+                Divider().overlay(TetePalette.hairline)
+
+                recessedField(title: "Grafana 地址", placeholder: "https://grafana.example.com", text: $store.config.grafanaURL)
+                recessedSecureField(title: "API Token", placeholder: "glsa_...", text: $store.config.grafanaToken)
+                recessedField(title: "FSD 遥测服务地址", placeholder: "https://telemetry.example.com/tesla-fsd", text: $store.config.companionURL)
+
+                TeteActionButton(title: "测试连接并同步数据", variant: .secondary) {
+                    do {
+                        let msg = try await store.grafana.testConnection(config: store.config)
+                        await store.refreshAll()
+                        store.startSSEListener()
+                        store.showToast(msg)
+                    } catch {
+                        store.showToast(error.localizedDescription, isError: true)
+                        throw error
+                    }
                 }
             }
         }
@@ -359,8 +398,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.6.2"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "12"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "16"
         return "v\(ver) (Build \(build))"
     }
 
@@ -452,7 +491,65 @@ struct SettingsTabView: View {
         }
     }
 
+    private func collapsibleCardHeader(
+        icon: String,
+        iconColor: Color,
+        title: String,
+        subtitle: String,
+        badgeText: String,
+        badgeColor: Color,
+        isExpanded: Binding<Bool>
+    ) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                isExpanded.wrappedValue.toggle()
+            }
+        } label: {
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(iconColor.opacity(0.14))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: icon)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(iconColor)
+                }
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(badgeText)
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(badgeColor.opacity(0.14), in: Capsule())
+                    .foregroundStyle(badgeColor)
+
+                Image(systemName: isExpanded.wrappedValue ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(TetePalette.textTertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func syncFromFleetStatus() {
+        if !didInitExpansion {
+            didInitExpansion = true
+            if !store.config.isConfigured {
+                expandGrafana = true
+            }
+        }
         guard let flt = store.fleetStatus else { return }
         if clientID.isEmpty { clientID = flt.clientID }
         if !flt.vin.isEmpty { vin = flt.vin }
