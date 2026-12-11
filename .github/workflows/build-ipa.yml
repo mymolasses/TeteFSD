@@ -128,7 +128,35 @@ jobs:
               echo "Release $TAG already exists; keeping existing release notes and assets."
             fi
           else
+            VERSION_NUM="${{ steps.package.outputs.version }}"
+            BUILD_NUM="${{ steps.package.outputs.build }}"
+            IPA_NAME="${{ steps.package.outputs.ipa_name }}"
+            python3 - "$VERSION_NUM" "$BUILD_NUM" "$IPA_NAME" > /tmp/release_notes_zh.md <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          ver, build, ipa_name = sys.argv[1], sys.argv[2], sys.argv[3]
+          readme = Path("README.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^- \*\*`v{re.escape(ver)}`[^:\n]*\*\*：\n((?:  - .*\n?)+)",
+              re.MULTILINE,
+          )
+          m = pattern.search(readme)
+          bullets = (
+              "\n".join(line[2:] if line.startswith("  ") else line for line in m.group(1).rstrip().splitlines())
+              if m
+              else f"- 详见 `README.md` 版本 `v{ver}` 更新说明。"
+          )
+          print(f"## TeteFSD v{ver} (Build {build})\n")
+          print("### ✨ 核心更新亮点\n")
+          print(bullets)
+          print("\n### 📦 安装说明")
+          print(
+              f"- 下载下方 **`{ipa_name}`**（纯净零私密配置构建包，兼容 **iOS 16.0+**），"
+              "可通过 **TrollStore / Asspp / AltStore / SideStore / Sideloadly / Feather** 等工具安装。"
+          )
+          PY
             gh release create "$TAG" "${{ steps.package.outputs.ipa_path }}" \
               --title "$TITLE" \
-              --generate-notes
+              --notes-file /tmp/release_notes_zh.md
           fi
