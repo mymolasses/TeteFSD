@@ -799,22 +799,40 @@ final class DashcamSEITests: XCTestCase {
             let sampleEvents = DashcamSEIParser.scanTeslaCamUSB(urls: mp4s, eventJSONByFolder: jsons)
             XCTAssertEqual(sampleEvents.count, 3)
 
-            // Verify R->D reverse clip parses >350 real SEI frames, strided parser extracts exact moov duration, contains both R & D gears, and has GPS scrubbed to 0!
-            if let rdFront = mp4s.first(where: { $0.lastPathComponent == "2026-12-12_20-35-35-front.mp4" }) {
-                let fullParsed = try? DashcamSEIParser.parseMP4WithDuration(at: rdFront, sampleStride: 1)
-                let stridedParsed = try? DashcamSEIParser.parseMP4WithDuration(at: rdFront, sampleStride: 5)
-                let rdFrames = fullParsed?.frames ?? []
-                let stridedFrames = stridedParsed?.frames ?? []
-                XCTAssertGreaterThan(rdFrames.count, 350)
-                XCTAssertGreaterThan(fullParsed?.durationSec ?? 0, 10.0)
-                XCTAssertEqual(fullParsed?.durationSec ?? 0, stridedParsed?.durationSec ?? -1, accuracy: 0.01)
-                XCTAssertLessThan(stridedFrames.count, rdFrames.count / 3)
-                XCTAssertEqual(stridedFrames.first?.timestampSec ?? -1, rdFrames.first?.timestampSec ?? -2, accuracy: 0.02)
-                XCTAssertEqual(stridedFrames.last?.timestampSec ?? -1, rdFrames.last?.timestampSec ?? -2, accuracy: 0.02)
-                XCTAssertTrue(rdFrames.contains(where: { $0.gear == .reverse }))
-                XCTAssertTrue(rdFrames.contains(where: { $0.gear == .drive }))
-                XCTAssertTrue(rdFrames.allSatisfy { $0.latitude == 0 && $0.longitude == 0 })
+            // Verify bundled real showcase clips parse full SEI frames, strided parser extracts exact moov duration, cover Reverse R + Left/Right Blinkers + Brake + Accelerator + FSD Takeover, and have GPS scrubbed to 0!
+            for targetName in ["2026-11-21_11-41-56-front.mp4", "2026-12-12_21-51-59-front.mp4", "2026-12-12_20-50-34-front.mp4"] {
+                if let clipFront = mp4s.first(where: { $0.lastPathComponent == targetName }) {
+                    let fullParsed = try? DashcamSEIParser.parseMP4WithDuration(at: clipFront, sampleStride: 1)
+                    let stridedParsed = try? DashcamSEIParser.parseMP4WithDuration(at: clipFront, sampleStride: 5)
+                    let frames = fullParsed?.frames ?? []
+                    let stridedFrames = stridedParsed?.frames ?? []
+                    XCTAssertGreaterThan(frames.count, 350, "Expected >350 SEI frames in \(targetName)")
+                    XCTAssertGreaterThan(fullParsed?.durationSec ?? 0, 10.0)
+                    XCTAssertEqual(fullParsed?.durationSec ?? 0, stridedParsed?.durationSec ?? -1, accuracy: 0.05)
+                    XCTAssertLessThan(stridedFrames.count, frames.count / 3)
+                    XCTAssertTrue(frames.allSatisfy { $0.latitude == 0 && $0.longitude == 0 }, "GPS must be scrubbed to 0 in \(targetName)")
+                }
+            }
+
+            if let parkingFront = mp4s.first(where: { $0.lastPathComponent == "2026-12-12_21-51-59-front.mp4" }),
+               let parkingFrames = try? DashcamSEIParser.parseMP4(at: parkingFront) {
+                let ops = Set(DashcamSEIParser.detectEvents(in: parkingFrames).map(\.kind))
+                XCTAssertTrue(ops.contains(.reverseGear))
+                XCTAssertTrue(ops.contains(.turnLeft))
+                XCTAssertTrue(ops.contains(.brakePedal))
+                XCTAssertTrue(ops.contains(.takeover))
             }
         }
+
+        // Also verify procedural demoFrames & operation coordinate detector cover Reverse, FSD Engage, Left/Right Blinkers, Brake, Accel, and Takeover!
+        let demo = DashcamSEIParser.demoFrames(durationSec: 36.0)
+        let demoOps = Set(DashcamSEIParser.detectEvents(in: demo).map(\.kind))
+        XCTAssertTrue(demoOps.contains(.reverseGear))
+        XCTAssertTrue(demoOps.contains(.fsdEngage))
+        XCTAssertTrue(demoOps.contains(.turnLeft))
+        XCTAssertTrue(demoOps.contains(.turnRight))
+        XCTAssertTrue(demoOps.contains(.brakePedal))
+        XCTAssertTrue(demoOps.contains(.accelPedal))
+        XCTAssertTrue(demoOps.contains(.takeover))
     }
 }

@@ -74,6 +74,7 @@ struct ChargeDetailView: View {
         .background(TetePalette.canvas.ignoresSafeArea())
         .navigationTitle("充电详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {

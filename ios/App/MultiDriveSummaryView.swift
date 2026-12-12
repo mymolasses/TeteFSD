@@ -179,6 +179,7 @@ struct MultiDriveSummaryView: View {
             }
         }
         .background(TetePalette.canvas.ignoresSafeArea())
+        .toolbar(.visible, for: .navigationBar)
         .navigationTitle("多段行程路线与智驾汇总")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

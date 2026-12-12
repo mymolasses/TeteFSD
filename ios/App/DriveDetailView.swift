@@ -59,6 +59,7 @@ struct DriveDetailView: View {
             }
         }
         .background(TetePalette.canvas.ignoresSafeArea())
+        .toolbar(.visible, for: .navigationBar)
         .navigationTitle("行程详情")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showTrafficSheet) {

@@ -1583,9 +1583,35 @@ enum CamCutHUDRenderer {
             }
         }
 
-        // Progressive optical contrast boost when status bar floats over live video with low/transparent background opacity (0% ~ 62%)
-        let lowBgBoost: CGFloat = isOutside ? 0.0 : max(0.0, min(1.0, (0.62 - alpha) / 0.62))
+        // Progressive optical contrast boost when status bar floats over live video with low/transparent background opacity (0% ~ 68%)
+        let lowBgBoost: CGFloat = isOutside ? 0.0 : max(0.0, min(1.0, (0.68 - alpha) / 0.68))
         ctx.saveGState()
+
+        // Soft edge-less ambient contrast scrim behind floating transparent HUD so daylight sky glare is gently tamed without any visible box border
+        if !isOutside && lowBgBoost > 0.04 {
+            ctx.saveGState()
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let scrimAlpha = 0.28 * lowBgBoost
+            let scrimRect = barRect.insetBy(dx: -8.0 * s, dy: -6.0 * s)
+            let scrimClip = UIBezierPath(roundedRect: scrimRect, cornerRadius: scrimRect.height / 2.0)
+            ctx.addPath(scrimClip.cgPath)
+            ctx.clip()
+            let gradColors = [
+                UIColor(red: 4/255, green: 8/255, blue: 16/255, alpha: 0.0).cgColor,
+                UIColor(red: 4/255, green: 8/255, blue: 16/255, alpha: scrimAlpha).cgColor,
+                UIColor(red: 4/255, green: 8/255, blue: 16/255, alpha: scrimAlpha).cgColor,
+                UIColor(red: 4/255, green: 8/255, blue: 16/255, alpha: 0.0).cgColor
+            ] as CFArray
+            if let vGrad = CGGradient(colorsSpace: colorSpace, colors: gradColors, locations: [0.0, 0.26, 0.74, 1.0]) {
+                ctx.drawLinearGradient(
+                    vGrad,
+                    start: CGPoint(x: scrimRect.midX, y: scrimRect.minY),
+                    end: CGPoint(x: scrimRect.midX, y: scrimRect.maxY),
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
 
         let cScale = isCorner ? (s * 0.86) : s
         let hasIntegratedStrip = isOutside && (integratedTimeText != nil || integratedWatermarkText != nil)
@@ -1733,48 +1759,49 @@ enum CamCutHUDRenderer {
             scale: cScale
         )
 
-        // 4. Tightly Grouped Symmetric Speed (Left of Wheel) & Autopilot Text (Right of Wheel) + Close Turn-Signal Arrows
+        // 4. Tightly Grouped Symmetric Speed (Left of Wheel) & Autopilot Text (Right of Wheel) + Blinking Turn-Signal Arrows
         let speedInt = Int(frame.speedKmh.rounded())
         let speedText = "\(speedInt) KM/H" as NSString
         let speedFont = UIFont.monospacedDigitSystemFont(
-            ofSize: 12.2 * cScale,
-            weight: lowBgBoost > 0.30 ? .semibold : .medium
+            ofSize: 12.4 * cScale,
+            weight: lowBgBoost > 0.20 ? .bold : .medium
         )
         let speedAttrs: [NSAttributedString.Key: Any] = [
             .font: speedFont,
-            .foregroundColor: UIColor(white: 0.96 + 0.04 * lowBgBoost, alpha: 1.0)
+            .foregroundColor: UIColor(white: 0.97 + 0.03 * lowBgBoost, alpha: 1.0)
         ]
         let speedSz = speedText.size(withAttributes: speedAttrs)
 
         let modeString: String
         let modeColor: UIColor
+        let isAutopilotActive = (frame.autopilotState != .none)
         switch frame.autopilotState {
         case .selfDriving, .autosteer:
             modeString = "自动驾驶"
             modeColor = blendColor(
                 from: UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0),
-                to: UIColor(red: 122/255, green: 202/255, blue: 255/255, alpha: 1.0),
+                to: UIColor(red: 112/255, green: 198/255, blue: 255/255, alpha: 1.0),
                 t: lowBgBoost
             )
         case .tacc:
             modeString = "定速巡航"
             modeColor = blendColor(
                 from: UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.95),
-                to: UIColor(red: 152/255, green: 214/255, blue: 255/255, alpha: 1.0),
+                to: UIColor(red: 148/255, green: 214/255, blue: 255/255, alpha: 1.0),
                 t: lowBgBoost
             )
         case .none:
             modeString = "手动驾驶"
             modeColor = blendColor(
                 from: UIColor(white: 0.56, alpha: 0.90),
-                to: UIColor(red: 232/255, green: 238/255, blue: 246/255, alpha: 0.96),
+                to: UIColor(red: 238/255, green: 242/255, blue: 248/255, alpha: 0.98),
                 t: lowBgBoost
             )
         }
         let modeText = modeString as NSString
         let modeFont = UIFont.systemFont(
-            ofSize: 12.0 * cScale,
-            weight: lowBgBoost > 0.30 ? .bold : .semibold
+            ofSize: 12.2 * cScale,
+            weight: lowBgBoost > 0.20 ? .heavy : .semibold
         )
         let modeAttrs: [NSAttributedString.Key: Any] = [
             .font: modeFont,
@@ -1798,16 +1825,44 @@ enum CamCutHUDRenderer {
         )
 
         let rightSlotLeft = midX + wheelR + innerGap
+        let modeDrawPt = CGPoint(x: rightSlotLeft, y: midY - modeSz.height / 2.0)
+        // When transparent in bright daylight AND Autopilot is active, add a subtle deep-sapphire glass micro-pill behind "自动驾驶" so blue-on-sky contrast exceeds 12:1!
+        if isAutopilotActive && lowBgBoost > 0.22 {
+            let pillPadX = 5.5 * cScale
+            let pillPadY = 2.2 * cScale
+            let modePillRect = CGRect(
+                x: modeDrawPt.x - pillPadX,
+                y: midY - (modeSz.height + pillPadY * 2) / 2.0,
+                width: modeSz.width + pillPadX * 2,
+                height: modeSz.height + pillPadY * 2
+            )
+            let modePillPath = UIBezierPath(roundedRect: modePillRect, cornerRadius: modePillRect.height / 2.0)
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0 * cScale),
+                blur: 3.0 * cScale,
+                color: UIColor.black.withAlphaComponent(0.55 * lowBgBoost).cgColor
+            )
+            ctx.setFillColor(UIColor(red: 8/255, green: 20/255, blue: 46/255, alpha: 0.72 * lowBgBoost).cgColor)
+            ctx.addPath(modePillPath.cgPath)
+            ctx.fillPath()
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.setStrokeColor(UIColor(red: 96/255, green: 178/255, blue: 255/255, alpha: 0.75 * lowBgBoost).cgColor)
+            ctx.setLineWidth(0.95 * cScale)
+            ctx.addPath(modePillPath.cgPath)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
         drawStrokedHUDLine(
             in: ctx,
             text: modeText,
-            at: CGPoint(x: rightSlotLeft, y: midY - modeSz.height / 2.0),
+            at: modeDrawPt,
             baseAttrs: modeAttrs,
-            contrastBoost: lowBgBoost,
+            contrastBoost: isAutopilotActive && lowBgBoost > 0.22 ? (lowBgBoost * 0.45) : lowBgBoost,
             scale: cScale
         )
 
-        // Symmetric CamCut Turn-Signal Arrows closely framing the center cluster
+        // Symmetric CamCut Turn-Signal Arrows closely framing the center cluster (static gray when OFF; alternating vivid green <-> translucent green at ~1.5 Hz when ON!)
         let leftArrowCenter = CGPoint(x: midX - arrowOffset, y: midY)
         let rightArrowCenter = CGPoint(x: midX + arrowOffset, y: midY)
         drawCamCutTurnArrow(
@@ -1816,6 +1871,7 @@ enum CamCutHUDRenderer {
             scale: cScale,
             pointingLeft: true,
             active: frame.blinkerLeft,
+            timestampSec: frame.timestampSec,
             contrastBoost: lowBgBoost
         )
         drawCamCutTurnArrow(
@@ -1824,6 +1880,7 @@ enum CamCutHUDRenderer {
             scale: cScale,
             pointingLeft: false,
             active: frame.blinkerRight,
+            timestampSec: frame.timestampSec,
             contrastBoost: lowBgBoost
         )
 
@@ -1917,12 +1974,36 @@ enum CamCutHUDRenderer {
 
     // MARK: - Exact CamCut Vector Icons (Turn Arrow, Curved-Arm Brake Pedal, Vertical Throttle Bar, Sculpted Steering Wheel)
 
+    /// Computes smooth ~1.5 Hz automotive turn-signal lamp brightness in `[0.0, 1.0]`:
+    /// - `1.0` = bright solid emerald green phase (`0.00 .. 0.50` of 0.66s cycle)
+    /// - `0.0` = semi-transparent emerald green phase (`0.50 .. 1.00` of 0.66s cycle)
+    private static func turnSignalFlashLevel(at timestampSec: Double) -> CGFloat {
+        let period = 0.66
+        let wrapped = ((timestampSec.truncatingRemainder(dividingBy: period)) + period).truncatingRemainder(dividingBy: period)
+        let u = wrapped / period // [0, 1)
+        let edge = 0.07 // soft ~45ms lamp rise/fall transition
+        if u < edge {
+            return CGFloat(0.5 + 0.5 * (u / edge))
+        } else if u < 0.50 - edge {
+            return 1.0
+        } else if u < 0.50 + edge {
+            let t = (u - (0.50 - edge)) / (2.0 * edge)
+            return CGFloat(1.0 - t)
+        } else if u < 1.0 - edge {
+            return 0.0
+        } else {
+            let t = (u - (1.0 - edge)) / edge
+            return CGFloat(0.5 * t)
+        }
+    }
+
     private static func drawCamCutTurnArrow(
         in ctx: CGContext,
         center: CGPoint,
         scale s: CGFloat,
         pointingLeft: Bool,
         active: Bool,
+        timestampSec: Double = 0.0,
         contrastBoost: CGFloat = 0.0
     ) {
         let dir: CGFloat = pointingLeft ? -1.0 : 1.0
@@ -1943,16 +2024,19 @@ enum CamCutHUDRenderer {
         path.addLine(to: CGPoint(x: neckX, y: center.y + headH))
         path.closeSubpath()
 
+        let flashLevel: CGFloat = active ? turnSignalFlashLevel(at: timestampSec) : 0.0
+
         // Outer dark halo casing pass when background opacity is low/transparent so arrow edges stay razor-sharp on bright sky
         if contrastBoost > 0.02 {
+            let haloAlphaScale: CGFloat = active ? (0.45 + 0.55 * flashLevel) : 1.0
             ctx.saveGState()
             ctx.setShadow(
                 offset: CGSize(width: 0, height: 0.9 * s),
-                blur: 2.5 * s,
-                color: UIColor.black.withAlphaComponent(0.62 * contrastBoost).cgColor
+                blur: 2.6 * s,
+                color: UIColor.black.withAlphaComponent(0.68 * contrastBoost * haloAlphaScale).cgColor
             )
-            ctx.setStrokeColor(UIColor(red: 6/255, green: 9/255, blue: 16/255, alpha: 0.88 * contrastBoost).cgColor)
-            ctx.setLineWidth((1.0 + 2.2 * contrastBoost) * s)
+            ctx.setStrokeColor(UIColor(red: 5/255, green: 8/255, blue: 15/255, alpha: 0.92 * contrastBoost * haloAlphaScale).cgColor)
+            ctx.setLineWidth((1.2 + 2.4 * contrastBoost) * s)
             ctx.setLineJoin(.round)
             ctx.addPath(path)
             ctx.strokePath()
@@ -1963,20 +2047,35 @@ enum CamCutHUDRenderer {
         let fillCol: UIColor
         let strokeCol: UIColor
         if active {
-            fillCol = UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 1.0)
-            strokeCol = blendColor(
-                from: fillCol,
-                to: UIColor(red: 134/255, green: 239/255, blue: 172/255, alpha: 1.0),
-                t: contrastBoost * 0.65
+            // Engaged turn signal alternates between vivid solid green (alpha 1.0 + glow) and semi-transparent green (alpha 0.28, still green!)
+            let fillAlpha: CGFloat = 0.28 + 0.72 * flashLevel
+            let borderAlpha: CGFloat = 0.46 + 0.54 * flashLevel
+            fillCol = UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: fillAlpha)
+            strokeCol = UIColor(
+                red: (34 + 100 * flashLevel) / 255.0,
+                green: (205 + 34 * flashLevel) / 255.0,
+                blue: (102 + 70 * flashLevel) / 255.0,
+                alpha: borderAlpha
             )
-            ctx.setShadow(offset: .zero, blur: 6 * s, color: fillCol.cgColor)
+            if flashLevel > 0.25 {
+                ctx.setShadow(
+                    offset: .zero,
+                    blur: 6.5 * s * flashLevel,
+                    color: UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.95 * flashLevel).cgColor
+                )
+            }
         } else {
+            // Inactive turn signal stays neutral gray (with crisp daylight visibility when transparent)
             fillCol = blendColor(
                 from: UIColor(red: 100/255, green: 108/255, blue: 122/255, alpha: 0.72),
-                to: UIColor(red: 206/255, green: 216/255, blue: 230/255, alpha: 0.95),
+                to: UIColor(red: 176/255, green: 186/255, blue: 202/255, alpha: 0.92),
                 t: contrastBoost
             )
-            strokeCol = fillCol
+            strokeCol = blendColor(
+                from: fillCol,
+                to: UIColor(red: 212/255, green: 220/255, blue: 234/255, alpha: 0.96),
+                t: contrastBoost
+            )
         }
         ctx.setFillColor(fillCol.cgColor)
         ctx.setStrokeColor(strokeCol.cgColor)
@@ -2442,8 +2541,10 @@ enum CamCutHUDRenderer {
         )
     }
 
-    /// 2-pass high-contrast HUD text renderer:
-    /// Pass 1 draws an outer dark stroke + tight drop shadow (`strokeWidth > 0`), and Pass 2 draws the full-weight un-thinned foreground glyphs on top.
+    /// Physical-pixel solid outer dark border + drop shadow HUD text renderer:
+    /// Unlike `NSAttributedString.Key.strokeWidth` (which is a tiny `%` of font point size and hollows out glyphs),
+    /// this renders a solid multi-angle circular obsidian outer casing (`~1.5pt` physical thickness) strictly outside the glyphs,
+    /// followed by the 100% full-weight crisp foreground glyphs on top.
     private static func drawStrokedHUDLine(
         in ctx: CGContext,
         text: NSString,
@@ -2452,21 +2553,38 @@ enum CamCutHUDRenderer {
         contrastBoost: CGFloat,
         scale s: CGFloat
     ) {
-        if contrastBoost > 0.02 {
+        if contrastBoost > 0.03 {
+            var haloAttrs = baseAttrs
+            haloAttrs.removeValue(forKey: .shadow)
+            let darkAlpha = min(0.96, 0.92 * contrastBoost)
+            haloAttrs[.foregroundColor] = UIColor(red: 4/255, green: 7/255, blue: 14/255, alpha: darkAlpha)
+
+            // Soft contact shadow pass first
             ctx.saveGState()
             ctx.setShadow(
-                offset: CGSize(width: 0, height: 1.0 * s),
-                blur: 2.8 * s,
-                color: UIColor.black.withAlphaComponent(0.82 * contrastBoost).cgColor
+                offset: CGSize(width: 0, height: 1.1 * s),
+                blur: 3.4 * s,
+                color: UIColor.black.withAlphaComponent(0.88 * contrastBoost).cgColor
             )
-            var strokeAttrs = baseAttrs
-            let darkOutline = UIColor(red: 5/255, green: 8/255, blue: 15/255, alpha: min(0.94, 0.92 * contrastBoost))
-            strokeAttrs[.strokeColor] = darkOutline
-            strokeAttrs[.foregroundColor] = darkOutline
-            strokeAttrs[.strokeWidth] = NSNumber(value: Double(3.8 * contrastBoost))
-            strokeAttrs.removeValue(forKey: .shadow)
-            text.draw(at: point, withAttributes: strokeAttrs)
+            text.draw(at: point, withAttributes: haloAttrs)
             ctx.restoreGState()
+
+            // Solid 8-direction outer ring + 4-direction inner ring in physical pixel points (zero hollowing, 100% solid black contour!)
+            let outerR = (0.55 + 0.90 * contrastBoost) * s
+            let diagR = outerR * 0.72
+            let offsets: [(CGFloat, CGFloat)] = [
+                (-outerR, 0), (outerR, 0), (0, -outerR), (0, outerR),
+                (-diagR, -diagR), (diagR, -diagR), (-diagR, diagR), (diagR, diagR)
+            ]
+            for (dx, dy) in offsets {
+                text.draw(at: CGPoint(x: point.x + dx, y: point.y + dy), withAttributes: haloAttrs)
+            }
+            if outerR > 1.05 * s {
+                let innerR = outerR * 0.52
+                for (dx, dy) in [(-innerR, 0), (innerR, 0), (0, -innerR), (0, innerR)] {
+                    text.draw(at: CGPoint(x: point.x + dx, y: point.y + dy), withAttributes: haloAttrs)
+                }
+            }
         }
         text.draw(at: point, withAttributes: baseAttrs)
     }

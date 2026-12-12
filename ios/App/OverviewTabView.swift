@@ -688,48 +688,67 @@ struct OverviewTabView: View {
                 NavigationLink {
                     DriveDetailView(drive: latest)
                 } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(TetePalette.accentSoft)
-                                .frame(width: 38, height: 38)
-                            Image(systemName: "location.north.line.fill")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(TetePalette.accent)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center, spacing: 8) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "location.north.line.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(TetePalette.accent)
+                                Text("\(latest.startDate.formatted(.dateTime.month().day().hour().minute())) · \(String(format: "%.1f km", latest.distanceKm)) · \(latest.durationMin) 分钟")
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+
+                            Spacer(minLength: 6)
+
+                            if let pct = latest.fsdPercentage {
+                                Text(String(format: "FSD %.0f%%", pct))
+                                    .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                                    .padding(.horizontal, 8.5)
+                                    .padding(.vertical, 3.5)
+                                    .background(TetePalette.accentSoft, in: Capsule())
+                                    .foregroundStyle(TetePalette.accent)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            } else if let s = latest.startSoc, let e = latest.endSoc {
+                                Text("\(s)%→\(e)%")
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(TetePalette.textTertiary)
                         }
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(latest.startAddress) → \(latest.endAddress)")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(TetePalette.textPrimary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Text("\(latest.startDate.formatted(.dateTime.month().day().hour().minute())) · \(String(format: "%.1f km", latest.distanceKm)) · \(latest.durationMin) 分钟")
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                                .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Circle()
+                                    .fill(TetePalette.emerald)
+                                    .frame(width: 6, height: 6)
+                                    .offset(y: -1)
+                                Text(latest.startAddress)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Circle()
+                                    .fill(TetePalette.accent)
+                                    .frame(width: 6, height: 6)
+                                    .offset(y: -1)
+                                Text(latest.endAddress)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
                         }
-
-                        Spacer(minLength: 6)
-
-                        if let pct = latest.fsdPercentage {
-                            Text(String(format: "FSD %.0f%%", pct))
-                                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(TetePalette.accentSoft, in: Capsule())
-                                .foregroundStyle(TetePalette.accent)
-                        } else if let s = latest.startSoc, let e = latest.endSoc {
-                            Text("\(s)%→\(e)%")
-                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                        }
-
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(TetePalette.textTertiary)
                     }
-                    .padding(12)
+                    .padding(13)
                     .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .contentShape(Rectangle())
                 }
@@ -748,10 +767,11 @@ struct OverviewTabView: View {
             }
 
             if let latestCharge = store.charges.first {
+                let costInfo = store.resolvedCost(for: latestCharge)
                 NavigationLink {
                     ChargeDetailView(charge: latestCharge)
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(alignment: .center, spacing: 10) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(TetePalette.emerald.opacity(0.14))
@@ -761,35 +781,43 @@ struct OverviewTabView: View {
                                 .foregroundStyle(TetePalette.emerald)
                         }
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(latestCharge.address.isEmpty ? "最近一次补能" : "最近一次补能 · \(latestCharge.address)")
-                                .font(.system(size: 12.5, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text("最近一次补能")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(TetePalette.emerald)
+                                Text(latestCharge.startDate.formatted(.dateTime.month().day().hour().minute()))
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                            }
+                            Text(latestCharge.address.isEmpty ? "充电站点" : latestCharge.address)
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(TetePalette.textPrimary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
-                            Text(latestCharge.startDate.formatted(.dateTime.month().day().hour().minute()))
-                                .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
                         }
 
                         Spacer(minLength: 6)
 
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(String(format: "+%.1f kWh · %d%%→%d%%", latestCharge.energyAddedKwh, latestCharge.startSoc, latestCharge.endSoc))
-                                .font(.system(size: 13, weight: .bold).monospacedDigit())
-                                .foregroundStyle(TetePalette.emerald)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                            if let costInfo = store.resolvedCost(for: latestCharge) {
+                        VStack(alignment: .trailing, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Text(String(format: "+%.1f kWh", latestCharge.energyAddedKwh))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(TetePalette.emerald)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textTertiary)
+                            }
+                            Text("\(latestCharge.startSoc)% → \(latestCharge.endSoc)%")
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                            if let costInfo {
                                 Text(String(format: "¥%.2f", costInfo.totalCost))
-                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textPrimary)
                             }
                         }
-
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(TetePalette.textTertiary)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .contentShape(Rectangle())
                     .surfaceCard(padding: 14)

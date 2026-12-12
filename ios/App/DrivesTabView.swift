@@ -37,6 +37,7 @@ struct DrivesTabView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    topHeaderRow
                     filterBar
                     eraLegendStrip
                     if filteredDrives.isEmpty {
@@ -55,29 +56,38 @@ struct DrivesTabView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 8)
+                .padding(.top, 10)
                 .padding(.bottom, 28)
             }
             .background(TetePalette.canvas.ignoresSafeArea())
-            .navigationTitle("行程记录")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink {
-                        MultiDriveSummaryView(initialPreset: .last7Days)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "map.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("多段汇总")
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(TetePalette.accent)
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .refreshable {
                 await store.refreshAll()
             }
+        }
+    }
+
+    private var topHeaderRow: some View {
+        HStack(alignment: .center) {
+            Text("行程记录")
+                .font(.system(size: 31, weight: .bold))
+                .foregroundStyle(TetePalette.textPrimary)
+            Spacer()
+            NavigationLink {
+                MultiDriveSummaryView(initialPreset: .last7Days)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "map.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("多段汇总")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(TetePalette.accent)
+                .padding(.horizontal, 12.5)
+                .padding(.vertical, 7.5)
+                .background(TetePalette.accentSoft, in: Capsule())
+            }
+            .buttonStyle(PressableScaleStyle())
         }
     }
 

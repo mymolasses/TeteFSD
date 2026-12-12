@@ -418,94 +418,88 @@ struct ChargesTabView: View {
         }()
         let tColor = tierTint(for: tier)
 
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 6) {
-                        Text(badgeLabel)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(tColor)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
-                            .background(tColor.opacity(0.14), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-
-                        if let costInfo {
-                            Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
-                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(TetePalette.textTertiary)
-                        }
-                    }
-
-                    Text(chg.address)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-
-                Spacer(minLength: 6)
-
-                HStack(alignment: .center, spacing: 5) {
-                    Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
-                        .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.emerald)
+        return HStack(alignment: .center, spacing: 10) {
+            // Left Column: Tariff Tier Badge + Full Detailed Address + Time Range
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(badgeLabel)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(tColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(tColor.opacity(0.14), in: Capsule())
                         .fixedSize(horizontal: true, vertical: false)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(TetePalette.textTertiary)
-                }
-            }
 
-            HStack(alignment: .center, spacing: 8) {
+                    if let costInfo {
+                        Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
+                    }
+                }
+
+                Text(chg.address)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
                 Text(formatChargeTimeRange(chg))
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .font(.system(size: 11.8, weight: .medium).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                    .layoutPriority(2)
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 6) {
-                    Text("\(chg.startSoc)%→\(chg.endSoc)%")
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(TetePalette.textSecondary)
-
-                    // Directly tappable cost pill: opens 2-way unit-price / total-cost editor sheet!
-                    Button {
-                        #if os(iOS)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        editingChargeForCost = chg
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(costInfo.map { String(format: "¥%.2f", $0.totalCost) } ?? "¥--")
-                                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
-                            Image(systemName: "square.and.pencil")
-                                .font(.system(size: 9.5, weight: .semibold))
-                        }
-                        .foregroundStyle(
-                            costInfo?.source == .customOverride
-                                ? Color.orange
-                                : (costInfo != nil ? TetePalette.accent : TetePalette.textSecondary)
-                        )
-                        .padding(.horizontal, 7.5)
-                        .padding(.vertical, 2.5)
-                        .background(
-                            (costInfo?.source == .customOverride
-                                ? Color.orange.opacity(0.14)
-                                : (costInfo != nil ? TetePalette.accentSoft : TetePalette.subtle)),
-                            in: Capsule()
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                .fixedSize(horizontal: true, vertical: false)
             }
+
+            Spacer(minLength: 6)
+
+            // Right Column: Top = +kWh, Middle = SOC %, Bottom = Prominent Larger Editable Cost!
+            VStack(alignment: .trailing, spacing: 5) {
+                HStack(alignment: .center, spacing: 4) {
+                    Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
+                        .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(TetePalette.emerald)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TetePalette.textTertiary)
+                }
+
+                Text("\(chg.startSoc)% → \(chg.endSoc)%")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+
+                // Prominent larger tappable cost badge: opens 2-way unit-price / total-cost editor sheet!
+                Button {
+                    #if os(iOS)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    editingChargeForCost = chg
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 3.5) {
+                        Text(costInfo.map { String(format: "¥%.2f", $0.totalCost) } ?? "¥--")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(
+                        costInfo?.source == .customOverride
+                            ? Color.orange
+                            : (costInfo != nil ? TetePalette.accent : TetePalette.textSecondary)
+                    )
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        (costInfo?.source == .customOverride
+                            ? Color.orange.opacity(0.14)
+                            : (costInfo != nil ? TetePalette.accentSoft : TetePalette.subtle)),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .contentShape(Rectangle())
-        .surfaceCard(padding: 16)
+        .surfaceCard(padding: 15)
     }
 
     private func formatChargeTimeRange(_ chg: ChargeRecord) -> String {

@@ -601,8 +601,10 @@ public enum DashcamSEIParser {
         guard frames.count >= 2 else { return [] }
         var markers: [DashcamEventMarker] = []
         var lastTakeoverTime = -100.0
-        var lastBrakeTime = -100.0
+        var lastEngageTime = -100.0
+        var lastHardBrakeTime = -100.0
 
+        // 1. Point Transitions: FSD Takeover, FSD Engage, Hard Deceleration
         for i in 1..<frames.count {
             let prev = frames[i - 1]
             let curr = frames[i]
@@ -619,15 +621,27 @@ public enum DashcamSEIParser {
                         )
                     )
                 }
+            } else if !prev.autopilotState.isAutonomous && curr.autopilotState.isAutonomous {
+                if curr.timestampSec - lastEngageTime >= 3.0 {
+                    lastEngageTime = curr.timestampSec
+                    markers.append(
+                        DashcamEventMarker(
+                            id: "engage-\(i)",
+                            timestampSec: curr.timestampSec,
+                            kind: .fsdEngage,
+                            summary: String(format: "%.1fs 处开启 %@ 辅助驾驶（%.0f km/h）", curr.timestampSec, curr.autopilotState.badgeText, curr.speedKmh)
+                        )
+                    )
+                }
             }
 
             let effectiveLongAccel = curr.longitudinalMotionMps2 ?? curr.accelXMps2
             let peakDecel = min(curr.accelXMps2, effectiveLongAccel)
-            if peakDecel <= -3.3 && (curr.timestampSec - lastBrakeTime >= 3.0) {
-                lastBrakeTime = curr.timestampSec
+            if peakDecel <= -3.3 && (curr.timestampSec - lastHardBrakeTime >= 3.0) {
+                lastHardBrakeTime = curr.timestampSec
                 markers.append(
                     DashcamEventMarker(
-                        id: "brake-\(i)",
+                        id: "hardbrake-\(i)",
                         timestampSec: curr.timestampSec,
                         kind: .hardBrake,
                         summary: String(format: "%.1fs 处重刹减速度 %.1f m/s²", curr.timestampSec, peakDecel)
@@ -636,7 +650,138 @@ public enum DashcamSEIParser {
             }
         }
 
-        return markers.sorted { $0.timestampSec < $1.timestampSec }
+        // 2. Continuous Driving Operation Spans along Timeline Coordinate Axis:
+        //    Reverse (R), Left Blinker (←), Right Blinker (→), Brake Pedal (●), Accelerator Pedal (▲)
+        let isSparseFrameSet = frames.count <= 12
+        let minSampleInterval: Double = {
+            guard frames.count >= 2 else { return 0.03 }
+            let span = max(0.03, frames[frames.count - 1].timestampSec - frames[0].timestampSec)
+            return span / Double(max(1, frames.count - 1))
+        }()
+
+        func appendSpans(
+            kind: DashcamEventMarker.Kind,
+            prefix: String,
+            mergeGapSec: Double,
+            minDurationSec: Double,
+            predicate: (DashcamSEIFrame) -> Bool,
+            summaryBuilder: (Double, Double, ArraySlice<DashcamSEIFrame>) -> String
+        ) {
+            var activeStartIdx: Int? = nil
+            var activeLastIdx: Int = 0
+
+            func flushSpan(startIdx: Int, endIdx: Int) {
+                let t0 = frames[startIdx].timestampSec
+                let t1 = max(t0, frames[endIdx].timestampSec)
+                let dur = t1 - t0
+                let minReq = isSparseFrameSet ? 0.0 : min(minDurationSec, max(0.08, minSampleInterval * 1.5))
+                guard dur >= minReq else { return }
+                let slice = frames[startIdx...endIdx]
+                markers.append(
+                    DashcamEventMarker(
+                        id: "\(prefix)-\(startIdx)",
+                        timestampSec: t0,
+                        endTimestampSec: max(t0 + min(0.25, minSampleInterval), t1),
+                        kind: kind,
+                        summary: summaryBuilder(t0, t1, slice)
+                    )
+                )
+            }
+
+            for idx in frames.indices {
+                if predicate(frames[idx]) {
+                    if let sIdx = activeStartIdx {
+                        let gap = frames[idx].timestampSec - frames[activeLastIdx].timestampSec
+                        if gap <= mergeGapSec {
+                            activeLastIdx = idx
+                        } else {
+                            flushSpan(startIdx: sIdx, endIdx: activeLastIdx)
+                            activeStartIdx = idx
+                            activeLastIdx = idx
+                        }
+                    } else {
+                        activeStartIdx = idx
+                        activeLastIdx = idx
+                    }
+                }
+            }
+            if let sIdx = activeStartIdx {
+                flushSpan(startIdx: sIdx, endIdx: activeLastIdx)
+            }
+        }
+
+        appendSpans(
+            kind: .reverseGear,
+            prefix: "rev",
+            mergeGapSec: 0.9,
+            minDurationSec: 0.45,
+            predicate: { $0.gear == .reverse },
+            summaryBuilder: { t0, t1, _ in
+                String(format: "%.1fs ~ %.1fs 挂 R 倒车档", t0, t1)
+            }
+        )
+
+        appendSpans(
+            kind: .turnLeft,
+            prefix: "blinkerL",
+            mergeGapSec: 1.1,
+            minDurationSec: 0.40,
+            predicate: { $0.blinkerLeft },
+            summaryBuilder: { t0, t1, _ in
+                String(format: "%.1fs ~ %.1fs 开启左转向灯", t0, t1)
+            }
+        )
+
+        appendSpans(
+            kind: .turnRight,
+            prefix: "blinkerR",
+            mergeGapSec: 1.1,
+            minDurationSec: 0.40,
+            predicate: { $0.blinkerRight },
+            summaryBuilder: { t0, t1, _ in
+                String(format: "%.1fs ~ %.1fs 开启右转向灯", t0, t1)
+            }
+        )
+
+        appendSpans(
+            kind: .brakePedal,
+            prefix: "pedalBrk",
+            mergeGapSec: 0.9,
+            minDurationSec: 0.28,
+            predicate: { $0.brakeApplied },
+            summaryBuilder: { t0, t1, _ in
+                String(format: "%.1fs ~ %.1fs 踩下刹车踏板", t0, t1)
+            }
+        )
+
+        appendSpans(
+            kind: .accelPedal,
+            prefix: "pedalAcc",
+            mergeGapSec: 1.1,
+            minDurationSec: 0.45,
+            predicate: { !$0.brakeApplied && $0.acceleratorPedal >= 0.14 },
+            summaryBuilder: { t0, t1, slice in
+                let peakPct = (slice.map(\.acceleratorPedal).max() ?? 0.15) * 100.0
+                return String(format: "%.1fs ~ %.1fs 踩下加速踏板（峰值 %.0f%%）", t0, t1, min(100, peakPct))
+            }
+        )
+
+        // Filter out micro accelPedal spans whose peak < 16% (unless sparse synthetic test)
+        if !isSparseFrameSet {
+            markers.removeAll { m in
+                guard m.kind == .accelPedal else { return false }
+                let sub = frames.filter { $0.timestampSec >= m.timestampSec - 0.02 && $0.timestampSec <= m.effectiveEndTimestampSec + 0.02 }
+                let peak = sub.map(\.acceleratorPedal).max() ?? 0
+                return peak < 0.16
+            }
+        }
+
+        return markers.sorted { lhs, rhs in
+            if abs(lhs.timestampSec - rhs.timestampSec) > 0.02 {
+                return lhs.timestampSec < rhs.timestampSec
+            }
+            return lhs.id < rhs.id
+        }
     }
 
     public static func nearestFrame(in frames: [DashcamSEIFrame], at timeSec: Double) -> DashcamSEIFrame? {
@@ -980,14 +1125,17 @@ public enum DashcamSEIParser {
 
         for i in 0..<total {
             let t = Double(i) / fps
-            // 0..18s: FSD cruising + smooth lane change left; 18..22s: FSD braking negotiation + human takeover at 20.5s!
-            let isFSD = (t < 20.5) || (t >= 29.0)
-            let blinkerL = (t >= 7.0 && t <= 12.5)
+            // 0..4.2s: Reverse (R) backing out of parking space; 4.5..20.5s: D + FSD cruising & left lane change; 18.8..21.4s: brake & takeover; 21..25s: right turn & throttle; 29..36s: FSD re-engaged!
+            let isReverse = (t < 4.2)
+            let isFSD = (!isReverse && t >= 4.8 && t < 20.5) || (t >= 29.0)
+            let blinkerL = (t >= 7.5 && t <= 12.5)
             let blinkerR = (t >= 21.0 && t <= 25.0)
-            let brake = (t >= 18.8 && t <= 21.4)
+            let brake = (t >= 3.8 && t <= 4.6) || (t >= 18.8 && t <= 21.4)
 
             let steering: Double
-            if t >= 8.0 && t < 11.5 {
+            if isReverse {
+                steering = -110.0 * sin(min(1.0, t / 4.2) * Double.pi)
+            } else if t >= 8.0 && t < 11.5 {
                 steering = -24.0 * sin((t - 8.0) / 3.5 * Double.pi)
             } else if t >= 20.5 && t < 24.5 {
                 steering = 34.0 * sin((t - 20.5) / 4.0 * Double.pi)
@@ -996,8 +1144,10 @@ public enum DashcamSEIParser {
             }
 
             let speedKmh: Double
-            if t < 6.0 {
-                speedKmh = 46.0 + t * 3.8
+            if isReverse {
+                speedKmh = 4.5 * sin(min(1.0, t / 4.2) * Double.pi)
+            } else if t < 8.0 {
+                speedKmh = 12.0 + (t - 4.2) * 14.5
             } else if t < 18.5 {
                 speedKmh = 68.8 + 3.0 * sin((t - 6.0) * 0.4)
             } else if t < 21.5 {
@@ -1012,15 +1162,18 @@ public enum DashcamSEIParser {
             let accelX: Double
             if brake {
                 pedal = 0.0
-                accelX = -3.9
-            } else if t < 6.0 {
+                accelX = isReverse ? 0.8 : -3.9
+            } else if isReverse {
+                pedal = 0.18
+                accelX = -0.55
+            } else if t < 8.0 {
                 pedal = 0.42
                 accelX = 1.65
             } else if t >= 21.6 && t < 28.2 {
                 pedal = 0.46
                 accelX = 1.85
             } else {
-                pedal = 0.18 + 0.08 * max(0, sin(t * 0.6))
+                pedal = 0.10 + 0.04 * max(0, sin(t * 0.6))
                 accelX = 0.25 * cos(t * 0.5)
             }
 
@@ -1028,7 +1181,7 @@ public enum DashcamSEIParser {
                 DashcamSEIFrame(
                     timestampSec: t,
                     frameSeqNo: UInt64(i + 1),
-                    gear: .drive,
+                    gear: isReverse ? .reverse : .drive,
                     speedMps: speedKmh / 3.6,
                     acceleratorPedal: pedal,
                     steeringAngleDeg: steering,

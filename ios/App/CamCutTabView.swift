@@ -209,7 +209,9 @@ final class CamCutStudioViewModel: ObservableObject {
                 eventJSONByFolder: scanned.eventJSONs
             )
             if let firstSample = realSampleEvents.first, !firstSample.segments.isEmpty {
-                let daytimePreferred = realSampleEvents.first(where: { $0.id.contains("2026-12-06") }) ?? firstSample
+                let daytimePreferred = realSampleEvents.first(where: { $0.id.contains("2026-11-21") })
+                    ?? realSampleEvents.first(where: { $0.id.contains("2026-12-06") })
+                    ?? firstSample
                 isDemoMode = false
                 isBuiltInRealSampleMode = true
                 usbEvents = realSampleEvents
@@ -2799,7 +2801,7 @@ struct CamCutTabView: View {
                     )
             }
 
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 GeometryReader { geo in
                     let dur = max(vm.durationSec, 0.1)
                     let startX = geo.size.width * CGFloat(vm.trimStartSec / dur)
@@ -2825,10 +2827,11 @@ struct CamCutTabView: View {
                                 .offset(x: max(0, min(geo.size.width - 2.2, seamX - 1.1)))
                         }
 
-                        ForEach(vm.eventMarkers) { marker in
+                        // Critical highlight pins right on scrubber bar; all driving operations are plotted on the coordinate axis directly below!
+                        ForEach(vm.eventMarkers.filter { $0.kind.isCriticalHighlight }) { marker in
                             let mX = geo.size.width * CGFloat(min(1.0, max(0.0, marker.timestampSec / dur)))
                             Circle()
-                                .fill(marker.kind == .takeover ? Color.orange : Color.red)
+                                .fill(eventMarkerTint(marker.kind))
                                 .frame(width: 9, height: 9)
                                 .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
                                 .offset(x: max(0, min(geo.size.width - 9, mX - 4.5)))
@@ -2851,40 +2854,14 @@ struct CamCutTabView: View {
                             }
                     )
                 }
-                .frame(height: 24)
+                .frame(height: 22)
 
                 if !vm.eventMarkers.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(vm.eventMarkers) { marker in
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    vm.focusOnEvent(marker)
-                                    store.showToast("已截取 \(marker.kind.label) 前后 15 秒片段")
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text("\(marker.kind.label) \(formatTime(marker.timestampSec))")
-                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                        Text("· 截取15s")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .opacity(0.85)
-                                    }
-                                    .foregroundStyle(marker.kind == .takeover ? Color.orange : Color.red)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        (marker.kind == .takeover ? Color.orange : Color.red).opacity(0.13),
-                                        in: Capsule()
-                                    )
-                                }
-                                .buttonStyle(PressableScaleStyle())
-                            }
-                        }
-                    }
+                    operationCoordinateAxisSection
                 }
             }
 
-            HStack(spacing: 10) {
+        HStack(spacing: 10) {
                 Button {
                     vm.trimStartSec = min(vm.currentTimeSec, vm.trimEndSec - 0.5)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -2925,6 +2902,226 @@ struct CamCutTabView: View {
             }
         }
         .surfaceCard(padding: 16)
+    }
+
+    private func eventMarkerTint(_ kind: DashcamEventMarker.Kind) -> Color {
+        switch kind {
+        case .takeover:
+            return Color.orange
+        case .fsdEngage:
+            return TetePalette.accent
+        case .reverseGear:
+            return Color(red: 239/255, green: 68/255, blue: 68/255)
+        case .turnLeft, .turnRight:
+            return TetePalette.emerald
+        case .brakePedal, .hardBrake:
+            return Color(red: 244/255, green: 88/255, blue: 68/255)
+        case .accelPedal:
+            return Color(red: 14/255, green: 165/255, blue: 233/255)
+        }
+    }
+
+    private struct PositionedCoordinateMarker: Identifiable {
+        let marker: DashcamEventMarker
+        let lane: Int
+        var id: String { marker.id }
+    }
+
+    private func layoutCoordinateMarkers(width: CGFloat, duration: Double) -> [PositionedCoordinateMarker] {
+        let safeDur = max(0.1, duration)
+        let minLabelSpacing: CGFloat = 46.0
+        var laneLastRightX: [CGFloat] = [-999, -999]
+        var result: [PositionedCoordinateMarker] = []
+        result.reserveCapacity(vm.eventMarkers.count)
+
+        for m in vm.eventMarkers {
+            let x = width * CGFloat(min(1.0, max(0.0, m.timestampSec / safeDur)))
+            let chosenLane: Int
+            if x - laneLastRightX[0] >= minLabelSpacing {
+                chosenLane = 0
+            } else if x - laneLastRightX[1] >= minLabelSpacing {
+                chosenLane = 1
+            } else {
+                chosenLane = (laneLastRightX[0] <= laneLastRightX[1]) ? 0 : 1
+            }
+            laneLastRightX[chosenLane] = x
+            result.append(PositionedCoordinateMarker(marker: m, lane: chosenLane))
+        }
+        return result
+    }
+
+    private var operationCoordinateAxisSection: some View {
+        let dur = max(vm.durationSec, 0.1)
+        return VStack(alignment: .leading, spacing: 8) {
+            // 1. Precision Coordinate Axis aligned 1:1 with the scrubber width above
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let positioned = layoutCoordinateMarkers(width: w, duration: dur)
+                let playX = w * CGFloat(min(1.0, max(0.0, vm.currentTimeSec / dur)))
+                let rulerY: CGFloat = 33.0
+
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(TetePalette.subtle.opacity(0.68))
+
+                    // Coordinate baseline ruler + 5 quarter time ticks
+                    Path { p in
+                        p.move(to: CGPoint(x: 0, y: rulerY))
+                        p.addLine(to: CGPoint(x: w, y: rulerY))
+                        for step in 0...4 {
+                            let tx = w * CGFloat(step) / 4.0
+                            p.move(to: CGPoint(x: tx, y: rulerY - 3))
+                            p.addLine(to: CGPoint(x: tx, y: rulerY + 2.5))
+                        }
+                    }
+                    .stroke(TetePalette.textTertiary.opacity(0.35), lineWidth: 1)
+
+                    // Time coordinate labels along bottom of ruler
+                    ForEach(0..<5, id: \.self) { step in
+                        let frac = Double(step) / 4.0
+                        let labelStr = formatCoordinateTick(frac * dur)
+                        let tx = w * CGFloat(frac)
+                        Text(labelStr)
+                            .font(.system(size: 8.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
+                            .position(
+                                x: step == 0 ? 15 : (step == 4 ? max(15, w - 16) : tx),
+                                y: 41.5
+                            )
+                    }
+
+                    // Plotted driving operation spans, vertical coordinate drop-pins, and staggered tags
+                    ForEach(positioned) { item in
+                        let m = item.marker
+                        let tint = eventMarkerTint(m.kind)
+                        let x0 = w * CGFloat(min(1.0, max(0.0, m.timestampSec / dur)))
+                        let x1 = w * CGFloat(min(1.0, max(0.0, m.effectiveEndTimestampSec / dur)))
+                        let spanW = max(3.5, x1 - x0)
+                        let laneY: CGFloat = (item.lane == 0) ? 9.5 : 22.0
+                        let isNowActive = vm.currentTimeSec >= m.timestampSec - 0.15
+                            && vm.currentTimeSec <= m.effectiveEndTimestampSec + 0.20
+
+                        Capsule()
+                            .fill(tint.opacity(isNowActive ? 0.85 : 0.45))
+                            .frame(width: min(w - x0, spanW), height: 3.2)
+                            .offset(x: min(w - 3.5, x0), y: rulerY - 1.6)
+
+                        Rectangle()
+                            .fill(tint.opacity(0.65))
+                            .frame(width: 1.2, height: max(3, rulerY - laneY))
+                            .offset(x: min(w - 1.5, x0), y: laneY)
+
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 5.5, height: 5.5)
+                            .offset(x: max(0, min(w - 5.5, x0 - 2.75)), y: rulerY - 2.75)
+
+                        Text(m.kind.shortCoordinateTag)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(isNowActive ? Color.white : tint)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.2)
+                            .background(
+                                isNowActive ? tint : TetePalette.card.opacity(0.92),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().stroke(tint.opacity(0.45), lineWidth: 0.7)
+                            )
+                            .position(
+                                x: min(max(18, x0 + 10), max(18, w - 18)),
+                                y: laneY
+                            )
+                    }
+
+                    // Live playhead cursor needle across coordinate ruler
+                    Rectangle()
+                        .fill(TetePalette.accent)
+                        .frame(width: 1.5, height: rulerY + 2)
+                        .offset(x: max(0, min(w - 1.5, playX - 0.75)), y: 0)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { loc in
+                    if vm.isPlaying { vm.stopPlayback() }
+                    let tappedSec = Double(min(1.0, max(0.0, loc.x / w))) * dur
+                    let snapTol = dur * 0.045
+                    if let nearest = vm.eventMarkers.min(by: { abs($0.timestampSec - tappedSec) < abs($1.timestampSec - tappedSec) }),
+                       abs(nearest.timestampSec - tappedSec) <= snapTol {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        vm.seek(to: nearest.timestampSec)
+                    } else {
+                        vm.seek(to: tappedSec)
+                    }
+                }
+            }
+            .frame(height: 49)
+
+            // 2. Chronological Tappable Operation Coordinate Chips
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(vm.eventMarkers) { marker in
+                        let tint = eventMarkerTint(marker.kind)
+                        let isActiveNow = vm.currentTimeSec >= marker.timestampSec - 0.15
+                            && vm.currentTimeSec <= marker.effectiveEndTimestampSec + 0.20
+
+                        HStack(spacing: 3) {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                if vm.isPlaying { vm.stopPlayback() }
+                                vm.seek(to: marker.timestampSec)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(isActiveNow ? Color.white : tint)
+                                        .frame(width: 5.5, height: 5.5)
+                                    Text(marker.kind.label)
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(formatTime(marker.timestampSec))
+                                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                        .opacity(0.92)
+                                }
+                                .foregroundStyle(isActiveNow ? Color.white : tint)
+                                .padding(.leading, 8.5)
+                                .padding(.trailing, marker.kind.isCriticalHighlight ? 5 : 8.5)
+                                .padding(.vertical, 5)
+                            }
+                            .buttonStyle(.plain)
+
+                            if marker.kind.isCriticalHighlight {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    vm.focusOnEvent(marker)
+                                    store.showToast("已截取 \(marker.kind.label) 前后 15 秒片段")
+                                } label: {
+                                    Text("截取15s")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(isActiveNow ? tint : Color.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2.5)
+                                        .background(isActiveNow ? Color.white : tint, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.trailing, 5)
+                            }
+                        }
+                        .background(
+                            isActiveNow ? tint : tint.opacity(0.13),
+                            in: Capsule()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func formatCoordinateTick(_ seconds: Double) -> String {
+        let clamped = max(0, seconds)
+        let mins = Int(clamped) / 60
+        let secs = clamped - Double(mins * 60)
+        if mins > 0 {
+            return String(format: "%02d:%02.0f", mins, secs)
+        }
+        return String(format: "%.0fs", secs)
     }
 
     // MARK: - 5. Multi-Camera Layout Presets & Slot-to-Video Mapping Card

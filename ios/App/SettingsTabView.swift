@@ -25,19 +25,21 @@ struct SettingsTabView: View {
     @State private var expandFleet = false
     @State private var expandGrafana = false
     @State private var didInitExpansion = false
+    @State private var showChangelogSheet = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    themeCard
-                    chargingPriceCard
-                    videoExportFormatCard
-                    fsdBaselineCard
-                    notificationCard
-                    fleetWizardCard
-                    grafanaCard
+                    // Reversed order as requested, with FSD 启用起点校准 placed at the very bottom:
                     aboutVersionCard
+                    grafanaCard
+                    fleetWizardCard
+                    notificationCard
+                    videoExportFormatCard
+                    chargingPriceCard
+                    themeCard
+                    fsdBaselineCard
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -45,6 +47,9 @@ struct SettingsTabView: View {
             }
             .background(TetePalette.canvas.ignoresSafeArea())
             .navigationTitle("设置")
+            .sheet(isPresented: $showChangelogSheet) {
+                AppChangelogSheet(currentVersionLabel: appVersionLabel)
+            }
             .onAppear(perform: syncFromFleetStatus)
             .onChange(of: store.fleetStatus) { _ in
                 syncFromFleetStatus()
@@ -815,47 +820,69 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.3"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "23"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.4"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "24"
         return "v\(ver) (Build \(build))"
     }
 
     private var aboutVersionCard: some View {
         let fsdVer = store.fsdSummary?.fsdVersion
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("关于 TeteFSD")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text("国服 Fleet Telemetry 智驾统计 · CamCut 行车影像套件")
-                        .font(.system(size: 12))
-                        .foregroundStyle(TetePalette.textSecondary)
+        return Button {
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+            showChangelogSheet = true
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("关于 TeteFSD")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Text("更新记录")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(TetePalette.emerald)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(TetePalette.emerald.opacity(0.14), in: Capsule())
+                        }
+                        Text("点击查看近期版本功能演进与修改记录整理")
+                            .font(.system(size: 12))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                    Spacer(minLength: 6)
+                    HStack(spacing: 5) {
+                        Text(appVersionLabel)
+                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(TetePalette.accentSoft, in: Capsule())
+                            .foregroundStyle(TetePalette.accent)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(TetePalette.textTertiary)
+                    }
                 }
-                Spacer()
-                Text(appVersionLabel)
-                    .font(.system(size: 12.5, weight: .bold).monospacedDigit())
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(TetePalette.accentSoft, in: Capsule())
-                    .foregroundStyle(TetePalette.accent)
-            }
 
-            if let fsdVer, !fsdVer.isEmpty {
-                let formatted = fsdVer.hasPrefix("202") ? "固件 \(fsdVer)" : (fsdVer.lowercased().hasPrefix("v") ? "FSD \(fsdVer)" : "FSD v\(fsdVer)")
-                Divider().overlay(TetePalette.hairline)
-                HStack {
-                    Text("当前绑定车辆智驾版本")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(TetePalette.textSecondary)
-                    Spacer()
-                    Text(formatted)
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(TetePalette.textPrimary)
+                if let fsdVer, !fsdVer.isEmpty {
+                    let formatted = fsdVer.hasPrefix("202") ? "固件 \(fsdVer)" : (fsdVer.lowercased().hasPrefix("v") ? "FSD \(fsdVer)" : "FSD v\(fsdVer)")
+                    Divider().overlay(TetePalette.hairline)
+                    HStack {
+                        Text("当前绑定车辆智驾版本")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Spacer()
+                        Text(formatted)
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                    }
                 }
             }
+            .contentShape(Rectangle())
+            .surfaceCard(padding: 18)
         }
-        .surfaceCard(padding: 18)
+        .buttonStyle(PressableScaleStyle())
     }
 
     private func statusCheckRow(label: String, ok: Bool, statusText: String) -> some View {
@@ -993,6 +1020,197 @@ struct SettingsTabView: View {
         } catch {
             store.showToast(error.localizedDescription, isError: true)
             throw error
+        }
+    }
+}
+
+private struct AppChangelogEntry: Identifiable {
+    let version: String
+    let build: String
+    let subtitle: String
+    let isLatest: Bool
+    let highlights: [String]
+    var id: String { version }
+}
+
+private struct AppChangelogSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let currentVersionLabel: String
+
+    private let entries: [AppChangelogEntry] = [
+        AppChangelogEntry(
+            version: "v1.8.4",
+            build: "Build 24",
+            subtitle: "昼间透明状态栏高对比增强 · 转向灯闪烁 · 进度条操作坐标轴 · 实车全动作案例",
+            isLatest: true,
+            highlights: [
+                "白昼透明状态栏强化：物理像素多向实心黑边 + 柔化暗影衬底 +「自动驾驶」深海蓝微胶囊衬托，强光天空下依然清晰锐利。",
+                "转向灯真实闪烁动效：未打灯保持静态灰；开启转向灯后按实车 ~1.5Hz 节律在「高亮翠绿」与「半透明绿」之间平滑交替闪烁。",
+                "进度条操作时间坐标轴：在视频预览进度条正下方绘制对齐时间标尺，精准标注 R 倒车、左右转向、踩刹车、踩电门、开启智驾与接管坐标点，点击直接跳帧定位。",
+                "精选 U 盘实车多机位案例：升级内置白昼左右转+刹停接管+踩电门、倒车入库 R↔D 切档、跨分钟 FSD 自动倒车掉头三大实车样例。",
+                "界面排版与设置页重构：充电页右侧纵向排布「度数 → 电量百分比 → 大字号金额」；修复总览页最近行程/补能截断与行程页「多段汇总」标题同行对齐；倒序重排设置页并将 FSD 起点置于底部，新增本版本记录页。"
+            ]
+        ),
+        AppChangelogEntry(
+            version: "v1.8.3",
+            build: "Build 23",
+            subtitle: "国网湖北家充分时电价自动积分 · 充电年月筛选 · 完整中文详细地址",
+            isLatest: false,
+            highlights: [
+                "内置国网湖北居民充电桩分时电价（谷 0.43 / 平 0.58 / 峰 0.68 / 尖 0.78 元/度）及快充 1.00、超充 1.50 默认电价，跨时段家充按重叠时长自动精确加权计费。",
+                "充电记录页新增「年份 + 月份」双排一键筛选条与家充/快充/超充分项统计。",
+                "行程与充电全面升级结构化中文详细地址（市区县 + 街道 + 路名门牌 + 商场/小区 POI 地标）。"
+            ]
+        ),
+        AppChangelogEntry(
+            version: "v1.8.2",
+            build: "Build 22",
+            subtitle: "单笔充电费用双向互算 · 悬浮状态栏贴边 · 分段双层序号卡",
+            isLatest: false,
+            highlights: [
+                "点击任意充电记录费用支持「改单价自动算总价 / 改总价自动反算单价」双向实时联动编辑。",
+                "优化悬浮状态栏贴边距离与顶中「时间在最上 → 状态栏在下」无遮挡层级。",
+                "百段视频多选网格升级为上层 #序号 + 下层大字号时间戳双层卡片，首页新增车机同款 FSD 蓝色方向盘图标。"
+            ]
+        ),
+        AppChangelogEntry(
+            version: "v1.8.1",
+            build: "Build 21",
+            subtitle: "画面外最上方时间顶栏 · 无上限多段视频连选 · 总览双口径切换",
+            isLatest: false,
+            highlights: [
+                "影像水印新增「画面外最上方」独立曜石黑时间/版本顶栏（0% 遮挡原画面），机位角标移至左上角。",
+                "解除多段视频拼接 8 段上限，新增按小时筛选、三列滚动网格与两步「区间连选」。",
+                "首页总览新增「车机 FSD 总里程 / 遥测后统计里程」一键切换开关。"
+            ]
+        ),
+        AppChangelogEntry(
+            version: "v1.8.0",
+            build: "Build 20",
+            subtitle: "多段行程路线与 FSD 区间汇总地图 · 跨分钟无缝拼接剪辑",
+            isLatest: false,
+            highlights: [
+                "新增「多段行程路线与 FSD 区间汇总」页，支持每日/近七天/近一月/当月与精确时分筛选，批量绘制合并轨迹与区间智驾统计。",
+                "支持跨分钟多段 1 分钟记录仪视频与逐帧 SEI 遥测流无缝拼接剪辑导出。"
+            ]
+        ),
+        AppChangelogEntry(
+            version: "v1.7.0 ~ v1.7.3",
+            build: "Build 16-19",
+            subtitle: "U 盘全目录智能归类 · FSD 加减速流光三角 · 倒车后视轨迹切换",
+            isLatest: false,
+            highlights: [
+                "直读特斯拉 U 盘自动识别手动保存、哨兵模式与最近连续行程，自动聚合 6 路 HW4 机位。",
+                "新增车机同款加减速正/倒三角动态流光（透明度随加减速强度自适应），挂 R 倒车档时轨迹自动切入后视镜头。",
+                "新增充电功率/电压/电流曲线详情页、18 项行程统计 Bento 面板与红绿灯「通行效率」评分分析。"
+            ]
+        ),
+        AppChangelogEntry(
+            version: "v1.6.0 ~ v1.6.5",
+            build: "Build 10-15",
+            subtitle: "1:1 CamCut 驾驶状态栏 · FSD 彩虹之路光毯 · 底部独立走势图",
+            isLatest: false,
+            highlights: [
+                "复刻 CamCut 中心方向盘、D/R 档位、转向灯及等高防滑纹制动/加速踏板状态栏。",
+                "新增 1:1 车机实际车身等宽 3D「FSD 彩虹之路」轨迹光毯与视频外下方多指标叠加/分栏遥测走势图。"
+            ]
+        ),
+        AppChangelogEntry(
+            version: "v1.4.0 ~ v1.5.2",
+            build: "Build 6-9",
+            subtitle: "三阶段 FSD 表显锚点校准 · 国服 Fleet 秒级推送 · 离线 SEI 视频合成",
+            isLatest: false,
+            highlights: [
+                "独创车机总表显锚点校准与三阶段 FSD 统计口径，自动剔除开通 FSD 前历史里程，停车秒推 FSD 占比通知。",
+                "内置纯 Swift H.264/HEVC BBBi SEI 遥测解析器与 AVVideoCompositing 多机位硬件视频合成器。"
+            ]
+        )
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("当前安装版本")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+                            Text(currentVersionLabel)
+                                .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(TetePalette.accent)
+                        }
+                        Spacer()
+                        Image(systemName: "sparkles.rectangle.stack.fill")
+                            .font(.system(size: 24))
+                            .foregroundStyle(TetePalette.accent)
+                    }
+                    .surfaceCard(padding: 16)
+
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .center, spacing: 8) {
+                                Text(entry.version)
+                                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(entry.isLatest ? TetePalette.accent : TetePalette.textPrimary)
+
+                                Text(entry.build)
+                                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(entry.isLatest ? TetePalette.accent : TetePalette.textSecondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(entry.isLatest ? TetePalette.accentSoft : TetePalette.subtle, in: Capsule())
+
+                                if entry.isLatest {
+                                    Text("当前最新")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(TetePalette.emerald)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(TetePalette.emerald.opacity(0.14), in: Capsule())
+                                }
+                                Spacer()
+                            }
+
+                            Text(entry.subtitle)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+
+                            Divider().overlay(TetePalette.hairline)
+
+                            VStack(alignment: .leading, spacing: 7) {
+                                ForEach(Array(entry.highlights.enumerated()), id: \.offset) { _, line in
+                                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                        Circle()
+                                            .fill(entry.isLatest ? TetePalette.accent : TetePalette.emerald)
+                                            .frame(width: 5, height: 5)
+                                            .offset(y: -1)
+                                        Text(line)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(TetePalette.textSecondary)
+                                            .lineSpacing(2.5)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                        }
+                        .surfaceCard(padding: 16)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+            .background(TetePalette.canvas.ignoresSafeArea())
+            .navigationTitle("版本更新记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                }
+            }
         }
     }
 }

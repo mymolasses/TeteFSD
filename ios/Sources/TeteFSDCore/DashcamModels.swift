@@ -1003,28 +1003,69 @@ public struct DashcamUSBEvent: Identifiable, Equatable, Sendable {
 }
 
 public struct DashcamEventMarker: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Equatable, Sendable {
+    public enum Kind: String, Equatable, CaseIterable, Sendable {
         case takeover = "takeover"
+        case fsdEngage = "fsdEngage"
+        case reverseGear = "reverseGear"
+        case turnLeft = "turnLeft"
+        case turnRight = "turnRight"
+        case brakePedal = "brakePedal"
+        case accelPedal = "accelPedal"
         case hardBrake = "hardBrake"
 
         public var label: String {
             switch self {
             case .takeover: return "⚡ FSD 接管"
+            case .fsdEngage: return "◉ 开启智驾"
+            case .reverseGear: return "R 倒车档"
+            case .turnLeft: return "← 左转向"
+            case .turnRight: return "→ 右转向"
+            case .brakePedal: return "● 踩刹车"
+            case .accelPedal: return "▲ 踩加速"
             case .hardBrake: return "⚠ 急刹博弈"
             }
+        }
+
+        public var shortCoordinateTag: String {
+            switch self {
+            case .takeover: return "⚡接管"
+            case .fsdEngage: return "◉智驾"
+            case .reverseGear: return "R倒车"
+            case .turnLeft: return "←左转"
+            case .turnRight: return "→右转"
+            case .brakePedal: return "刹车"
+            case .accelPedal: return "加速"
+            case .hardBrake: return "⚠急刹"
+            }
+        }
+
+        public var isCriticalHighlight: Bool {
+            self == .takeover || self == .hardBrake
         }
     }
 
     public let id: String
     public let timestampSec: Double
+    public let endTimestampSec: Double?
     public let kind: Kind
     public let summary: String
 
-    public init(id: String, timestampSec: Double, kind: Kind, summary: String) {
+    public init(
+        id: String,
+        timestampSec: Double,
+        endTimestampSec: Double? = nil,
+        kind: Kind,
+        summary: String
+    ) {
         self.id = id
         self.timestampSec = timestampSec
+        self.endTimestampSec = endTimestampSec
         self.kind = kind
         self.summary = summary
+    }
+
+    public var effectiveEndTimestampSec: Double {
+        max(timestampSec, endTimestampSec ?? timestampSec)
     }
 }
 
