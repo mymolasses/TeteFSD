@@ -84,6 +84,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
     let bindings: [CamCutTrackBinding]
     let layout: DashcamMultiCamLayout
     let aspectMode: DashcamAspectMode
+    let topHeaderHeight: CGFloat
     let videoStageHeight: CGFloat
     let statusBarFooterHeight: CGFloat
     let bottomChartHeight: CGFloat
@@ -111,6 +112,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         bindings: [CamCutTrackBinding],
         layout: DashcamMultiCamLayout,
         aspectMode: DashcamAspectMode,
+        topHeaderHeight: CGFloat = 0,
         videoStageHeight: CGFloat,
         statusBarFooterHeight: CGFloat,
         bottomChartHeight: CGFloat,
@@ -137,6 +139,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         self.bindings = bindings
         self.layout = layout
         self.aspectMode = aspectMode
+        self.topHeaderHeight = topHeaderHeight
         self.videoStageHeight = videoStageHeight
         self.statusBarFooterHeight = statusBarFooterHeight
         self.bottomChartHeight = bottomChartHeight
@@ -215,7 +218,13 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                 }
 
                 let totalSize = request.renderContext.size
-                let videoStageRect = CGRect(x: 0, y: 0, width: totalSize.width, height: instruction.videoStageHeight)
+                let topHeaderRect = CGRect(x: 0, y: 0, width: totalSize.width, height: instruction.topHeaderHeight)
+                let videoStageRect = CGRect(
+                    x: 0,
+                    y: instruction.topHeaderHeight,
+                    width: totalSize.width,
+                    height: instruction.videoStageHeight
+                )
 
                 // 1. Composite base (non-PiP) camera tiles in hardware CIImage space (bottom-left origin)
                 // Because stageAspectRatio preserves every camera tile's exact native aspect ratio, single camera uses aspectFit (0% crop)
@@ -361,13 +370,13 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
 
                     let barFooterRect = CGRect(
                         x: 0,
-                        y: instruction.videoStageHeight,
+                        y: instruction.topHeaderHeight + instruction.videoStageHeight,
                         width: totalSize.width,
                         height: instruction.statusBarFooterHeight
                     )
                     let bottomChartRect = CGRect(
                         x: 0,
-                        y: instruction.videoStageHeight + instruction.statusBarFooterHeight,
+                        y: instruction.topHeaderHeight + instruction.videoStageHeight + instruction.statusBarFooterHeight,
                         width: totalSize.width,
                         height: instruction.bottomChartHeight
                     )
@@ -375,6 +384,7 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                     CamCutHUDRenderer.drawOverlays(
                         in: cgCtx,
                         totalCanvasSize: totalSize,
+                        topHeaderRect: topHeaderRect,
                         videoStageRect: videoStageRect,
                         statusBarFooterRect: barFooterRect,
                         bottomChartRect: bottomChartRect,
@@ -716,9 +726,12 @@ enum CamCutVideoExporter {
         let rawStageH: Double = rawStageW / max(0.35, stageAspect)
 
         let cleanWM = watermarkText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let hasIntegratedMeta = statusBarPosition.isOutsideVideo
+        let hasAnyMeta = showRecordingTimestamp || !cleanWM.isEmpty
+        let hasOutsideTopMeta = watermarkPosition.isOutsideTop && hasAnyMeta
+        let hasIntegratedMeta = !hasOutsideTopMeta
+            && statusBarPosition.isOutsideVideo
             && watermarkPosition.isIntegratedInStatusBar
-            && (showRecordingTimestamp || !cleanWM.isEmpty)
+            && hasAnyMeta
 
         let bottomLaneCount = (showTimeSeriesChart && chartPlacement == .bottomDocked) ? chartMetrics.count : 0
         var canvasGeo = DashcamCanvasLayout.compute(
@@ -729,7 +742,8 @@ enum CamCutVideoExporter {
             bottomChartMode: bottomChartMode,
             layout: layout,
             aspectMode: aspectMode,
-            hasIntegratedMetadataStrip: hasIntegratedMeta
+            hasIntegratedMetadataStrip: hasIntegratedMeta,
+            hasOutsideTopHeader: hasOutsideTopMeta
         )
         // Constrain longest edge strictly to user-selected resolution (1280 / 1920 / 2560 px)
         let longestCanvasEdge = Double(max(canvasGeo.canvasWidth, canvasGeo.canvasHeight))
@@ -743,7 +757,8 @@ enum CamCutVideoExporter {
                 bottomChartMode: bottomChartMode,
                 layout: layout,
                 aspectMode: aspectMode,
-                hasIntegratedMetadataStrip: hasIntegratedMeta
+                hasIntegratedMetadataStrip: hasIntegratedMeta,
+                hasOutsideTopHeader: hasOutsideTopMeta
             )
         }
 
@@ -753,6 +768,7 @@ enum CamCutVideoExporter {
             bindings: bindings,
             layout: layout,
             aspectMode: aspectMode,
+            topHeaderHeight: CGFloat(canvasGeo.topHeaderHeight),
             videoStageHeight: CGFloat(canvasGeo.videoHeight),
             statusBarFooterHeight: CGFloat(canvasGeo.statusBarHeight),
             bottomChartHeight: CGFloat(canvasGeo.bottomChartHeight),

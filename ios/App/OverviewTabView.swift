@@ -4,17 +4,43 @@ import MapKit
 import TeteFSDCore
 #endif
 
+private enum OverviewFSDMileageMode: String, CaseIterable, Identifiable {
+    case vehicleTotal = "vehicleTotal"
+    case telemetryTracked = "telemetryTracked"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .vehicleTotal: return "车机 FSD 总里程"
+        case .telemetryTracked: return "遥测后统计里程"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .vehicleTotal: return "gauge.with.dots.needle.67percent"
+        case .telemetryTracked: return "antenna.radiowaves.left.and.right"
+        }
+    }
+}
+
 struct OverviewTabView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("tetefsd.themeMode") private var themeModeRaw: String = AppThemeMode.system.rawValue
+    @AppStorage("tetefsd.overview.fsdMileageMode") private var fsdMileageModeRaw: String = OverviewFSDMileageMode.vehicleTotal.rawValue
     @State private var showFSDBreakdownNote = false
     @State private var mapRecenterTrigger: Int = 0
+
+    private var activeFSDMode: OverviewFSDMileageMode {
+        OverviewFSDMileageMode(rawValue: fsdMileageModeRaw) ?? .vehicleTotal
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 13) {
                     headerBar
                     vehicleHeroCard
                     fsdOverviewSection
@@ -25,7 +51,7 @@ struct OverviewTabView: View {
                     vehicleMapCard
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 8)
+                .padding(.top, 6)
                 .padding(.bottom, 28)
             }
             .background(TetePalette.canvas.ignoresSafeArea())
@@ -108,33 +134,51 @@ struct OverviewTabView: View {
     private var vehicleHeroCard: some View {
         let ov = store.overview
         let soc = min(100, max(0, ov?.batteryLevel ?? 0))
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 12) {
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
                         Text("\(soc)")
-                            .font(.system(size: 48, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(TetePalette.textPrimary)
                         Text("%")
-                            .font(.system(size: 22, weight: .semibold, design: .rounded))
+                            .font(.system(size: 20, weight: .semibold, design: .rounded))
                             .foregroundStyle(TetePalette.textSecondary)
                     }
-                    Text(String(format: "%.0f km 续航", ov?.ratedRangeKm ?? 0))
-                        .font(.system(size: 15, weight: .medium).monospacedDigit())
-                        .foregroundStyle(TetePalette.textSecondary)
+
+                    Rectangle()
+                        .fill(TetePalette.hairline)
+                        .frame(width: 1, height: 28)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("表显额定续航")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Text(String(format: "%.0f km", ov?.ratedRangeKm ?? 0))
+                            .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                    }
                 }
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusDotColor(ov?.state))
-                        .frame(width: 7, height: 7)
-                    Text(stateWithDurationText(ov))
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+
+                Spacer(minLength: 6)
+
+                VStack(alignment: .trailing, spacing: 5) {
+                    HStack(spacing: 5.5) {
+                        Circle()
+                            .fill(statusDotColor(ov?.state))
+                            .frame(width: 6.5, height: 6.5)
+                        Text(stateWithDurationText(ov))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(statusDotColor(ov?.state).opacity(0.14), in: Capsule())
+                    .foregroundStyle(statusDotColor(ov?.state))
+
+                    Text("累计 \(store.drives.count) 段行程 · \(store.charges.count) 次补能")
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(TetePalette.textTertiary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(statusDotColor(ov?.state).opacity(0.14), in: Capsule())
-                .foregroundStyle(statusDotColor(ov?.state))
             }
 
             GeometryReader { geo in
@@ -146,131 +190,261 @@ struct OverviewTabView: View {
                         .animation(.easeOut(duration: 0.3), value: soc)
                 }
             }
-            .frame(height: 8)
+            .frame(height: 7.5)
 
-            HStack {
-                Text(String(format: "总里程 %.1f km", ov?.odometerKm ?? 0))
-                Spacer()
-                if let eff = ov?.efficiencyWhPerKm {
-                    Text(String(format: "基准能耗 %.0f Wh/km", eff))
-                }
+            // Integrated 4-column recessed cockpit quick-telemetry strip (eliminates top blank space!)
+            HStack(spacing: 0) {
+                heroMiniMetric(
+                    label: "车内 / 车外",
+                    value: compactTempText(inside: ov?.insideTemp, outside: ov?.outsideTemp),
+                    alignment: .leading
+                )
+                Spacer(minLength: 4)
+                Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 24)
+                Spacer(minLength: 4)
+                heroMiniMetric(
+                    label: "当前海拔",
+                    value: ov?.elevationMeters.map { "\($0) m" } ?? "-- m",
+                    alignment: .center
+                )
+                Spacer(minLength: 4)
+                Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 24)
+                Spacer(minLength: 4)
+                heroMiniMetric(
+                    label: "总里程",
+                    value: String(format: "%.0f km", ov?.odometerKm ?? 0),
+                    alignment: .center
+                )
+                Spacer(minLength: 4)
+                Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 24)
+                Spacer(minLength: 4)
+                heroMiniMetric(
+                    label: "基准能耗",
+                    value: ov?.efficiencyWhPerKm.map { String(format: "%.0f Wh", $0) } ?? "-- Wh",
+                    alignment: .trailing
+                )
             }
-            .font(.system(size: 12).monospacedDigit())
-            .foregroundStyle(TetePalette.textSecondary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8.5)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
-        .surfaceCard(padding: 20)
+        .surfaceCard(padding: 16)
+    }
+
+    private func heroMiniMetric(label: String, value: String, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2.5) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(TetePalette.textTertiary)
+            Text(value)
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(TetePalette.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
     }
 
     private var fsdOverviewSection: some View {
         let sum = store.fsdSummary
-        let pct = sum?.fsdPercentage ?? computedLocalFSDPercentage
-        let fsdKm = sum?.fsdKm ?? computedLocalFSDKm
-        let totalKm = sum?.totalKm ?? computedLocalTrackedTotalKm
-        let manualKm = max(0, totalKm - fsdKm)
-        let count = sum?.trackedDrives ?? store.drives.filter { $0.fsdPercentage != nil }.count
+        let vehiclePct = sum?.fsdPercentage ?? computedLocalFSDPercentage
+        let vehicleFsdKm = sum?.fsdKm ?? computedLocalFSDKm
+        let vehicleTotalKm = sum?.totalKm ?? computedLocalTrackedTotalKm
+        let vehicleManualKm = max(0, vehicleTotalKm - vehicleFsdKm)
+
+        let localTrackedDrives = store.drives.filter { $0.fsdKm != nil }
+        let count = max(sum?.trackedDrives ?? 0, localTrackedDrives.count)
         let actDate = store.fsdActivatedDateString
         let telTime = store.telemetryEnabledDisplayText
-        let trackedTotal = sum?.trackedTotalKm ?? 0
-        let trackedFsd = sum?.trackedFsdKm ?? 0
-        let untrackedTotal = sum?.untrackedTotalKm ?? max(0, totalKm - trackedTotal)
-        let untrackedFsd = sum?.untrackedFsdKm ?? max(0, fsdKm - trackedFsd)
+        let trackedTotal = (sum?.trackedTotalKm ?? 0) > 0.01 ? (sum?.trackedTotalKm ?? 0) : computedLocalTrackedTotalKm
+        let trackedFsd = (sum?.trackedFsdKm ?? 0) > 0.01 ? (sum?.trackedFsdKm ?? 0) : computedLocalFSDKm
+        let trackedManual = max(0, trackedTotal - trackedFsd)
+        let trackedPct = trackedTotal > 0.05 ? min(100.0, max(0.0, (trackedFsd / trackedTotal) * 100.0)) : 0.0
+
+        let untrackedTotal = sum?.untrackedTotalKm ?? max(0, vehicleTotalKm - trackedTotal)
+        let untrackedFsd = sum?.untrackedFsdKm ?? max(0, vehicleFsdKm - trackedFsd)
         let preExcluded = sum?.preFsdExcludedKm ?? 0
 
-        return VStack(alignment: .leading, spacing: 14) {
+        let isTelemetryMode = (activeFSDMode == .telemetryTracked)
+        let displayPct = isTelemetryMode ? trackedPct : vehiclePct
+        let displayFsdKm = isTelemetryMode ? trackedFsd : vehicleFsdKm
+        let displayTotalKm = isTelemetryMode ? trackedTotal : vehicleTotalKm
+        let displayManualKm = isTelemetryMode ? trackedManual : vehicleManualKm
+        let hasTelemetryData = (count > 0 || trackedTotal > 0.05)
+
+        return VStack(alignment: .leading, spacing: 11) {
+            // 1. Header Row (Title + FSD Version Badge + Analytics Link)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("FSD 智驾表现")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text(
+                        isTelemetryMode
+                            ? ("自 \(telTime ?? "开启实时遥测") 起 · 已逐段统计 \(count) 段行程")
+                            : (actDate.map { "自 \($0) 启用以来 · 已剔除开通前里程" } ?? "车机累计智驾总表统计")
+                    )
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                }
+
+                Spacer(minLength: 4)
+
+                if let ver = sum?.fsdVersion, !ver.isEmpty {
+                    let label = ver.hasPrefix("202") ? "固件 \(ver)" : (ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)")
+                    Text(label)
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                        .foregroundStyle(TetePalette.accent)
+                }
+
+                NavigationLink {
+                    FSDAnalyticsView()
+                } label: {
+                    HStack(spacing: 2.5) {
+                        Text("日/月/年/全量")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(TetePalette.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            // 2. 1-Tap Mode Switcher: [车机 FSD 总里程 | 遥测后统计里程]
+            HStack(spacing: 4) {
+                ForEach(OverviewFSDMileageMode.allCases) { mode in
+                    let selected = (activeFSDMode == mode)
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            fsdMileageModeRaw = mode.rawValue
+                        }
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            Image(systemName: mode.iconName)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(mode.title)
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundStyle(selected ? TetePalette.accent : TetePalette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            Group {
+                                if selected {
+                                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                        .fill(TetePalette.card)
+                                        .shadow(color: Color.black.opacity(0.05), radius: 2, x: 0, y: 1)
+                                }
+                            }
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3.5)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            // 3. Tappable Core FSD Ratio + Progress + 3-Column Bento Summary Strip
             NavigationLink {
                 FSDAnalyticsView()
             } label: {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("FSD 智驾表现")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(TetePalette.textPrimary)
-                            if let actDate {
-                                Text("自 \(actDate) 启用以来 · 已剔除开通前里程")
-                                    .font(.system(size: 11).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textSecondary)
-                            }
-                        }
-                        Spacer()
-                        if let ver = sum?.fsdVersion, !ver.isEmpty {
-                            let label = ver.hasPrefix("202") ? "固件 \(ver)" : (ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)")
-                            Text(label)
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(TetePalette.accentSoft, in: Capsule())
-                                .foregroundStyle(TetePalette.accent)
-                        }
-                        HStack(spacing: 3) {
-                            Text("日/月/年/全量")
-                                .font(.system(size: 12, weight: .medium))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .foregroundStyle(TetePalette.textSecondary)
-                    }
-
+                VStack(alignment: .leading, spacing: 11) {
                     HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(String(format: "%.1f", pct))
-                                    .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
-                                Text("%")
-                                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        VStack(alignment: .leading, spacing: 3) {
+                            if isTelemetryMode && !hasTelemetryData {
+                                Text("--")
+                                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                                    .foregroundStyle(TetePalette.textTertiary)
+                            } else {
+                                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                                    Text(String(format: "%.1f", displayPct))
+                                        .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
+                                    Text("%")
+                                        .font(.system(size: 19, weight: .semibold, design: .rounded))
+                                }
+                                .foregroundStyle(TetePalette.accent)
                             }
-                            .foregroundStyle(TetePalette.accent)
-                            Text(actDate != nil ? "FSD 启用以来真实总占比" : "累计智驾里程占比")
-                                .font(.system(size: 12))
-                                .foregroundStyle(TetePalette.textSecondary)
+                            Text(
+                                isTelemetryMode
+                                    ? "开启遥测后统计 FSD 占比"
+                                    : (actDate != nil ? "FSD 启用以来车机真实总占比" : "车机累计智驾里程占比")
+                            )
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(TetePalette.textSecondary)
                         }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 4) {
+
+                        Spacer(minLength: 8)
+
+                        VStack(alignment: .trailing, spacing: 3) {
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(String(format: "FSD %.1f km", fsdKm))
+                                Text(String(format: "FSD %.1f km", displayFsdKm))
                                     .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(TetePalette.accent)
-                                Text(String(format: "/ %.1f km", totalKm))
+                                Text(String(format: "/ %.1f km", displayTotalKm))
                                     .font(.system(size: 13.5, weight: .medium, design: .rounded).monospacedDigit())
                                     .foregroundStyle(TetePalette.textSecondary)
                             }
                             Text(
-                                actDate != nil
-                                    ? "智驾里程 / 启用后总行驶"
-                                    : String(format: "已记录 %d 段智驾行程", count)
+                                isTelemetryMode
+                                    ? "遥测 FSD 总里程 / 遥测总行驶"
+                                    : (actDate != nil ? "车机智驾总里程 / 启用后总行驶" : "智驾里程 / 累计总行驶")
                             )
-                            .font(.system(size: 11.5).monospacedDigit())
+                            .font(.system(size: 11).monospacedDigit())
                             .foregroundStyle(TetePalette.textTertiary)
                         }
                     }
 
-                    VStack(spacing: 8) {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(TetePalette.subtle)
-                                Capsule()
-                                    .fill(TetePalette.accent)
-                                    .frame(width: geo.size.width * CGFloat(min(100, max(0, pct))) / 100.0)
-                            }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(TetePalette.subtle)
+                            Capsule()
+                                .fill(TetePalette.accent)
+                                .frame(width: geo.size.width * CGFloat(min(100, max(0, displayPct))) / 100.0)
+                                .animation(.easeOut(duration: 0.25), value: displayPct)
                         }
-                        .frame(height: 8)
-
-                        HStack {
-                            Text(String(format: "FSD 智驾 %.1f km", fsdKm))
-                            Spacer()
-                            Text(String(format: "人工驾驶 %.1f km", manualKm))
-                        }
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(TetePalette.textSecondary)
-
-                        HStack {
-                            Text(String(format: "开启遥测后总里程 %.1f km", trackedTotal > 0 ? trackedTotal : computedLocalTrackedTotalKm))
-                            Spacer()
-                            Text(String(format: "启用后实际总里程 %.1f km", totalKm))
-                        }
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(TetePalette.textTertiary)
                     }
+                    .frame(height: 7.5)
+
+                    // Compact 3-column Bento metric bar (replaces loose floating caption lines!)
+                    HStack(spacing: 0) {
+                        fsdBentoColumn(
+                            label: isTelemetryMode ? "遥测 FSD 总程" : "车机 FSD 总程",
+                            value: String(format: "%.1f km", displayFsdKm),
+                            tint: TetePalette.accent,
+                            alignment: .leading
+                        )
+                        Spacer(minLength: 4)
+                        Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 24)
+                        Spacer(minLength: 4)
+                        fsdBentoColumn(
+                            label: "人工驾驶",
+                            value: String(format: "%.1f km", displayManualKm),
+                            tint: TetePalette.textPrimary,
+                            alignment: .center
+                        )
+                        Spacer(minLength: 4)
+                        Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 24)
+                        Spacer(minLength: 4)
+                        fsdBentoColumn(
+                            label: isTelemetryMode ? "车机 FSD 总表" : "遥测后已统计",
+                            value: isTelemetryMode
+                                ? String(format: "%.1f km", vehicleFsdKm)
+                                : String(format: "%.1f km · %d段", trackedFsd, count),
+                            tint: isTelemetryMode ? TetePalette.textPrimary : TetePalette.emerald,
+                            alignment: .trailing
+                        )
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8.5)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .contentShape(Rectangle())
             }
@@ -347,11 +521,11 @@ struct OverviewTabView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.vertical, 8.5)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
 
-            if !(store.fleetStatus?.telemetryConfigured ?? false) && count == 0 && fsdKm < 0.1 {
+            if !(store.fleetStatus?.telemetryConfigured ?? false) && count == 0 && vehicleFsdKm < 0.1 {
                 Text("前往「设置」完成车内虚拟钥匙配对并开启实时遥测后，每次停车将自动计算并推送本次 FSD 占比。")
                     .font(.system(size: 12))
                     .foregroundStyle(TetePalette.textSecondary)
@@ -361,7 +535,20 @@ struct OverviewTabView: View {
                     .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
-        .surfaceCard(padding: 20)
+        .surfaceCard(padding: 16)
+    }
+
+    private func fsdBentoColumn(label: String, value: String, tint: Color, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2.5) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(TetePalette.textTertiary)
+            Text(value)
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+        }
     }
 
     private var todayAndLatestDriveCard: some View {
@@ -453,67 +640,59 @@ struct OverviewTabView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableScaleStyle())
-
-                NavigationLink {
-                    MultiDriveSummaryView(initialPreset: todayDrives.isEmpty ? .last7Days : .daily)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "map.fill")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text("多段行程合并路线与区间 FSD 汇总（每日 / 近七天 / 近一月 / 当月）")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .bold))
-                    }
-                    .foregroundStyle(TetePalette.accent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8.5)
-                    .background(TetePalette.accentSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                }
-                .buttonStyle(.plain)
             }
         }
-        .surfaceCard(padding: 16)
+        .surfaceCard(padding: 15)
     }
 
     private var telemetryGridCard: some View {
         let ov = store.overview
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            metricTile(title: "车内 / 车外温度", value: tempText(inside: ov?.insideTemp, outside: ov?.outsideTemp))
-            metricTile(title: "当前海拔 / 历史行程", value: elevationAndDrivesText(ov))
-            metricTile(title: "前轮胎压 (左 / 右)", value: tpmsPair(ov?.tpmsFL, ov?.tpmsFR))
-            metricTile(title: "后轮胎压 (左 / 右)", value: tpmsPair(ov?.tpmsRL, ov?.tpmsRR))
-            metricTile(title: "基准能耗 / 额定续航", value: efficiencyAndRangeText(ov))
+        return VStack(spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                metricTile(title: "前轮胎压 (左 / 右)", value: tpmsPair(ov?.tpmsFL, ov?.tpmsFR))
+                metricTile(title: "后轮胎压 (左 / 右)", value: tpmsPair(ov?.tpmsRL, ov?.tpmsRR))
+            }
+
             if let latestCharge = store.charges.first {
                 NavigationLink {
                     ChargeDetailView(charge: latestCharge)
                 } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 4) {
-                            Text("最近一次补能")
-                                .font(.system(size: 12))
-                                .foregroundStyle(TetePalette.textSecondary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(TetePalette.textTertiary)
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(TetePalette.emerald.opacity(0.14))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(TetePalette.emerald)
                         }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(latestCharge.address.isEmpty ? "最近一次补能" : "最近一次补能 · \(latestCharge.address)")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                                .lineLimit(1)
+                            Text(latestCharge.startDate.formatted(.dateTime.month().day().hour().minute()))
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+
+                        Spacer(minLength: 6)
+
                         Text(String(format: "+%.1f kWh · %d%%→%d%%", latestCharge.energyAddedKwh, latestCharge.startSoc, latestCharge.endSoc))
-                            .font(.system(size: 15.5, weight: .bold).monospacedDigit())
+                            .font(.system(size: 13, weight: .bold).monospacedDigit())
                             .foregroundStyle(TetePalette.emerald)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.8)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(TetePalette.textTertiary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .surfaceCard(padding: 16)
+                    .surfaceCard(padding: 14)
                 }
                 .buttonStyle(PressableScaleStyle())
-            } else {
-                metricTile(title: "最近一次补能", value: "暂无记录")
             }
         }
     }
@@ -604,10 +783,10 @@ struct OverviewTabView: View {
         .surfaceCard(padding: 16)
     }
 
-    private func tempText(inside: Double?, outside: Double?) -> String {
+    private func compactTempText(inside: Double?, outside: Double?) -> String {
         let iStr = inside.map { String(format: "%.1f°", $0) } ?? "--"
-        let oStr = outside.map { String(format: "%.1f°C", $0) } ?? "--"
-        return "\(iStr) / \(oStr)"
+        let oStr = outside.map { String(format: "%.1f°", $0) } ?? "--"
+        return "\(iStr)/\(oStr)"
     }
 
     private func tpmsPair(_ a: Double?, _ b: Double?) -> String {

@@ -16,6 +16,8 @@ final class CamCutStudioViewModel: ObservableObject {
     @Published var clipGroups: [DashcamEventClipGroup] = []
     @Published var selectedGroupID: String?
     @Published var isMultiSegmentMode: Bool = false
+    @Published var isRangeSelectMode: Bool = false
+    @Published var rangeAnchorSegmentID: String?
     @Published var selectedSegmentIDs: [String] = []
     @Published var segmentTimelines: [DashcamSEIParser.StitchedSegmentTimeline] = []
     @Published var multiCamLayout: DashcamMultiCamLayout = .single
@@ -50,6 +52,7 @@ final class CamCutStudioViewModel: ObservableObject {
     private var demoTimer: Timer?
     private var activeSecurityScopedURL: URL?
     private var parseTask: Task<Void, Never>?
+    private var compositionLoadTask: Task<Void, Never>?
     private var folderScanTask: Task<Void, Never>?
 
     init() {
@@ -77,7 +80,7 @@ final class CamCutStudioViewModel: ObservableObject {
         return clipGroups.first(where: { $0.id == id }) ?? clipGroups.first
     }
 
-    /// Chronologically ordered segments currently active in the timeline (1 segment in normal mode, 2..8 segments in multi-stitch mode).
+    /// Chronologically ordered segments currently active in the timeline (1 segment in normal mode, unlimited segments in multi-stitch mode).
     var activeStitchedSegments: [DashcamEventClipGroup] {
         let matched = clipGroups
             .filter { selectedSegmentIDs.contains($0.id) }
@@ -89,6 +92,17 @@ final class CamCutStudioViewModel: ObservableObject {
             return [grp]
         }
         return []
+    }
+
+    var previousAdjacentSegmentToStitch: DashcamEventClipGroup? {
+        let current = activeStitchedSegments
+        guard let firstSeg = current.first else { return nil }
+        let chronological = clipGroups.sorted { $0.timestampKey < $1.timestampKey }
+        guard let idx = chronological.firstIndex(where: { $0.id == firstSeg.id }),
+              idx > 0 else {
+            return nil
+        }
+        return chronological[idx - 1]
     }
 
     var nextAdjacentSegmentToStitch: DashcamEventClipGroup? {
@@ -180,6 +194,7 @@ final class CamCutStudioViewModel: ObservableObject {
 
     func loadBuiltInDemo() {
         parseTask?.cancel()
+        compositionLoadTask?.cancel()
         folderScanTask?.cancel()
         stopPlayback()
         releaseSecurityScope()
@@ -216,6 +231,8 @@ final class CamCutStudioViewModel: ObservableObject {
         clipGroups = []
         selectedGroupID = nil
         isMultiSegmentMode = false
+        isRangeSelectMode = false
+        rangeAnchorSegmentID = nil
         selectedSegmentIDs = []
         multiCamLayout = .single
         slotAngles = multiCamLayout.defaultAssignments(availableAngles: DashcamCameraAngle.allCases)
@@ -250,6 +267,7 @@ final class CamCutStudioViewModel: ObservableObject {
         configurePlayers()
         seek(to: savedTime)
         if wasPlaying { togglePlayPause() }
+        ensureMissingStitchedCompositionsIfNeeded(savedTime: savedTime, resumePlaying: wasPlaying)
     }
 
     func setSlotAngle(_ angle: DashcamCameraAngle, forSlot slotIndex: Int) {
@@ -264,10 +282,52 @@ final class CamCutStudioViewModel: ObservableObject {
         configurePlayers()
         seek(to: savedTime)
         if wasPlaying { togglePlayPause() }
+        ensureMissingStitchedCompositionsIfNeeded(savedTime: savedTime, resumePlaying: wasPlaying)
+    }
+
+    private func ensureMissingStitchedCompositionsIfNeeded(savedTime: Double, resumePlaying: Bool) {
+        guard !isDemoMode else { return }
+        let segs = activeStitchedSegments
+        guard segs.count >= 2 else { return }
+        let timelines = segmentTimelines
+        let activeAngles = Set(slotAngles.prefix(multiCamLayout.slots.count))
+        let union = Set(availableAnglesForPicker)
+        let missing = activeAngles.filter { union.contains($0) && stitchedCompositionsByAngle[$0] == nil }
+        guard !missing.isEmpty else { return }
+
+        let expectedSig = segs.map(\.id).joined(separator: "|")
+        compositionLoadTask?.cancel()
+        compositionLoadTask = Task {
+            var newlyBuilt: [DashcamCameraAngle: AVAsset] = [:]
+            for angle in missing {
+                if Task.isCancelled { return }
+                if let comp = await Self.buildSeamlessComposition(
+                    for: angle,
+                    segments: segs,
+                    timelines: timelines
+                ) {
+                    newlyBuilt[angle] = comp
+                }
+            }
+            let currentSig = self.activeStitchedSegments.map(\.id).joined(separator: "|")
+            guard !Task.isCancelled, !newlyBuilt.isEmpty, currentSig == expectedSig else { return }
+            let liveTime = self.isPlaying ? self.currentTimeSec : savedTime
+            let shouldResume = self.isPlaying || resumePlaying
+            self.stopPlayback()
+            for (k, v) in newlyBuilt {
+                self.stitchedCompositionsByAngle[k] = v
+            }
+            self.configurePlayers()
+            self.seek(to: liveTime)
+            if shouldResume {
+                self.togglePlayPause()
+            }
+        }
     }
 
     func importUSBFolder(folderURL: URL, onToast: @escaping (String, Bool) -> Void) {
         parseTask?.cancel()
+        compositionLoadTask?.cancel()
         folderScanTask?.cancel()
         stopPlayback()
         releaseSecurityScope()
@@ -330,6 +390,8 @@ final class CamCutStudioViewModel: ObservableObject {
         selectedEventID = event.id
         clipGroups = event.segments
         isMultiSegmentMode = false
+        isRangeSelectMode = event.segments.count > 6
+        rangeAnchorSegmentID = nil
         guard let targetSeg = event.defaultSegment ?? event.segments.last else { return }
 
         // If this event's metadata indicates R->D reverse demo or multi-segment demo, set helpful initial layout/stitching!
@@ -369,6 +431,7 @@ final class CamCutStudioViewModel: ObservableObject {
         }
 
         parseTask?.cancel()
+        compositionLoadTask?.cancel()
         folderScanTask?.cancel()
         stopPlayback()
         releaseSecurityScope()
@@ -403,16 +466,21 @@ final class CamCutStudioViewModel: ObservableObject {
 
         if groups.count >= 2 {
             isMultiSegmentMode = true
-            selectedSegmentIDs = Array(groups.prefix(8).map(\.id))
+            isRangeSelectMode = groups.count > 6
+            rangeAnchorSegmentID = nil
+            selectedSegmentIDs = groups.map(\.id)
             loadActiveStitchedSegments(onToast: onToast)
         } else {
             isMultiSegmentMode = false
+            isRangeSelectMode = false
+            rangeAnchorSegmentID = nil
             selectClipGroup(first, onToast: onToast)
         }
     }
 
     func importSingleVideo(fileURL: URL, isSecurityScoped: Bool, onToast: @escaping (String, Bool) -> Void) {
         parseTask?.cancel()
+        compositionLoadTask?.cancel()
         folderScanTask?.cancel()
         stopPlayback()
         releaseSecurityScope()
@@ -440,34 +508,152 @@ final class CamCutStudioViewModel: ObservableObject {
     func toggleMultiSegmentMode(onToast: ((String, Bool) -> Void)? = nil) {
         isMultiSegmentMode.toggle()
         if !isMultiSegmentMode {
+            rangeAnchorSegmentID = nil
             // Collapse back to the first/current segment cleanly
             if let primary = activeStitchedSegments.first ?? activeGroup {
                 selectClipGroup(primary, onToast: onToast)
             }
         } else if let cur = activeGroup {
             selectedSegmentIDs = [cur.id]
-            onToast?("已开启多段拼接：点击下方多个 1 分钟分段即可无缝连成一条时间轴剪辑", false)
+            isRangeSelectMode = clipGroups.count > 6
+            rangeAnchorSegmentID = isRangeSelectMode ? cur.id : nil
+            let hint = isRangeSelectMode
+                ? "已开启区间连选：当前段已设为起点，点击任意终点分段即可一键连选中间全部片段"
+                : "已开启多段拼接：点击多个 1 分钟分段即可无上限连成一条时间轴剪辑"
+            onToast?(hint, false)
+        }
+    }
+
+    func setRangeSelectSubMode(_ enabled: Bool) {
+        isRangeSelectMode = enabled
+        if enabled {
+            if activeStitchedSegments.count == 1, let only = activeStitchedSegments.first {
+                rangeAnchorSegmentID = only.id
+            } else {
+                rangeAnchorSegmentID = nil
+            }
+        } else {
+            rangeAnchorSegmentID = nil
         }
     }
 
     func stitchNextAdjacentSegment(onToast: ((String, Bool) -> Void)? = nil) {
         guard let nextSeg = nextAdjacentSegmentToStitch else { return }
         var ids = activeStitchedSegments.map(\.id)
-        guard ids.count < 8 else {
-            onToast?("单次最多连续拼接 8 段视频", true)
-            return
-        }
         if !ids.contains(nextSeg.id) {
             ids.append(nextSeg.id)
         }
         isMultiSegmentMode = true
+        rangeAnchorSegmentID = nil
         selectedSegmentIDs = ids
         loadActiveStitchedSegments(onToast: onToast)
     }
 
+    func extendAdjacentSegments(count: Int = 5, forward: Bool, onToast: ((String, Bool) -> Void)? = nil) {
+        let chronological = clipGroups.sorted { $0.timestampKey < $1.timestampKey }
+        let current = activeStitchedSegments
+        guard !chronological.isEmpty, let firstSeg = current.first, let lastSeg = current.last else { return }
+        guard let startIdx = chronological.firstIndex(where: { $0.id == firstSeg.id }),
+              let endIdx = chronological.firstIndex(where: { $0.id == lastSeg.id }) else {
+            return
+        }
+
+        var idSet = Set(current.map(\.id))
+        let step = max(1, count)
+        if forward {
+            let upper = min(chronological.count - 1, endIdx + step)
+            guard upper > endIdx else { return }
+            for i in (endIdx + 1)...upper {
+                idSet.insert(chronological[i].id)
+            }
+        } else {
+            let lower = max(0, startIdx - step)
+            guard lower < startIdx else { return }
+            for i in lower..<startIdx {
+                idSet.insert(chronological[i].id)
+            }
+        }
+
+        let ordered = chronological.filter { idSet.contains($0.id) }.map(\.id)
+        isMultiSegmentMode = true
+        rangeAnchorSegmentID = nil
+        selectedSegmentIDs = ordered
+        if let firstID = ordered.first {
+            selectedGroupID = firstID
+        }
+        loadActiveStitchedSegments(onToast: onToast)
+    }
+
+    func selectBatchSegments(
+        _ batch: [DashcamEventClipGroup],
+        label: String,
+        onToast: ((String, Bool) -> Void)? = nil
+    ) {
+        let ordered = batch.sorted { $0.timestampKey < $1.timestampKey }.map(\.id)
+        guard !ordered.isEmpty else { return }
+        isMultiSegmentMode = ordered.count > 1 || isMultiSegmentMode
+        rangeAnchorSegmentID = (ordered.count == 1 && isRangeSelectMode) ? ordered.first : nil
+        selectedSegmentIDs = ordered
+        selectedGroupID = ordered.first
+        loadActiveStitchedSegments { msg, isErr in
+            if !isErr && ordered.count >= 2 {
+                onToast?("已选定\(label)（共 \(ordered.count) 段）· \(msg)", false)
+            } else {
+                onToast?(msg, isErr)
+            }
+        }
+    }
+
+    func resetMultiSelectionToSingle(onToast: ((String, Bool) -> Void)? = nil) {
+        guard let primary = activeStitchedSegments.first ?? activeGroup else { return }
+        selectedGroupID = primary.id
+        selectedSegmentIDs = [primary.id]
+        rangeAnchorSegmentID = isRangeSelectMode ? primary.id : nil
+        loadActiveStitchedSegments { _, isErr in
+            if !isErr {
+                let msg = self.isRangeSelectMode
+                    ? "已重置为单段起点 \(primary.shortTimeLabel)，点击另一终点分段即可重新区间连选"
+                    : "已重置为当前 1 段视频"
+                onToast?(msg, false)
+            }
+        }
+    }
+
     func handleSegmentTap(_ segment: DashcamEventClipGroup, onToast: ((String, Bool) -> Void)? = nil) {
         if !isMultiSegmentMode {
+            rangeAnchorSegmentID = nil
             selectClipGroup(segment, onToast: onToast)
+            return
+        }
+
+        if isRangeSelectMode {
+            let chronological = clipGroups.sorted { $0.timestampKey < $1.timestampKey }
+            if let anchorID = rangeAnchorSegmentID {
+                if anchorID == segment.id {
+                    onToast?("当前分段已是连选起点（\(segment.shortTimeLabel)），请点击另一分段作为终点", false)
+                    return
+                }
+                if let i0 = chronological.firstIndex(where: { $0.id == anchorID }),
+                   let i1 = chronological.firstIndex(where: { $0.id == segment.id }) {
+                    let lo = min(i0, i1)
+                    let hi = max(i0, i1)
+                    let slice = Array(chronological[lo...hi])
+                    selectedSegmentIDs = slice.map(\.id)
+                    selectedGroupID = slice.first?.id
+                    rangeAnchorSegmentID = nil
+                    loadActiveStitchedSegments(onToast: onToast)
+                    return
+                }
+            }
+            // Start a fresh 2-tap range selection anchor
+            rangeAnchorSegmentID = segment.id
+            selectedGroupID = segment.id
+            selectedSegmentIDs = [segment.id]
+            loadActiveStitchedSegments { _, isErr in
+                if !isErr {
+                    onToast?("已设连选起点 \(segment.shortTimeLabel)，再点击任意终点分段即可一键连选", false)
+                }
+            }
             return
         }
 
@@ -479,10 +665,6 @@ final class CamCutStudioViewModel: ObservableObject {
             }
             currentSet.remove(segment.id)
         } else {
-            guard currentSet.count < 8 else {
-                onToast?("单次最多支持同时拼接 8 段（8 分钟）高清视频", true)
-                return
-            }
             currentSet.insert(segment.id)
         }
 
@@ -500,6 +682,7 @@ final class CamCutStudioViewModel: ObservableObject {
     func selectClipGroup(_ group: DashcamEventClipGroup, onToast: ((String, Bool) -> Void)? = nil) {
         selectedGroupID = group.id
         selectedSegmentIDs = [group.id]
+        rangeAnchorSegmentID = nil
         loadActiveStitchedSegments(onToast: onToast)
     }
 
@@ -508,6 +691,7 @@ final class CamCutStudioViewModel: ObservableObject {
         guard let firstGroup = segments.first else { return }
 
         parseTask?.cancel()
+        compositionLoadTask?.cancel()
         stopPlayback()
         stitchedCompositionsByAngle = [:]
         selectedGroupID = firstGroup.id
@@ -541,34 +725,53 @@ final class CamCutStudioViewModel: ObservableObject {
                 }
             }
 
+            let segCount = segments.count
+            let adaptiveStride: Int = {
+                if segCount <= 8 { return 1 }
+                if segCount <= 24 { return 3 }
+                if segCount <= 60 { return 6 }
+                return max(8, segCount / 8)
+            }()
+
             var extractedSW: String?
             var perSegmentInputs: [(segmentID: String, durationSec: Double, clipStartDate: Date?, frames: [DashcamSEIFrame])] = []
+            perSegmentInputs.reserveCapacity(segCount)
 
             for (idx, seg) in segments.enumerated() {
                 if Task.isCancelled { return }
                 guard let seiURL = seg.cameraURLs[.front] ?? seg.primaryURL else { continue }
-                let seiAsset = AVURLAsset(url: seiURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-                let dur = (try? await seiAsset.load(.duration)).map(CMTimeGetSeconds) ?? 60.0
-                let validDur = (dur.isFinite && dur > 0.2) ? dur : 60.0
 
-                let fileCreation = (try? seiURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
-                let segDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(seg.timestampKey)
-                    ?? TeslaFirmwareFSDMapper.parseDashcamTimestamp(seiURL.lastPathComponent)
-                    ?? fileCreation
-
-                if idx == 0, let metaItems = try? await seiAsset.load(.metadata) {
-                    for item in metaItems {
-                        if let str = try? await item.load(.stringValue),
-                           str.range(of: #"^202\d\.\d+(\.\d+)*"#, options: .regularExpression) != nil {
-                            extractedSW = TeslaFirmwareFSDMapper.cleanFirmwareToken(str)
-                            break
+                if idx == 0 {
+                    let firstMetaAsset = AVURLAsset(url: seiURL)
+                    if let metaItems = try? await firstMetaAsset.load(.metadata) {
+                        for item in metaItems {
+                            if let str = try? await item.load(.stringValue),
+                               str.range(of: #"^202\d\.\d+(\.\d+)*"#, options: .regularExpression) != nil {
+                                extractedSW = TeslaFirmwareFSDMapper.cleanFirmwareToken(str)
+                                break
+                            }
                         }
                     }
                 }
 
-                let segFrames = await Task.detached(priority: .userInitiated) {
-                    (try? DashcamSEIParser.parseMP4(at: seiURL)) ?? []
+                let parsed = await Task.detached(priority: .userInitiated) {
+                    try? DashcamSEIParser.parseMP4WithDuration(at: seiURL, sampleStride: adaptiveStride)
                 }.value
+
+                let segFrames = parsed?.frames ?? []
+                var validDur: Double = 60.0
+                if let moovDur = parsed?.durationSec, moovDur.isFinite, moovDur > 0.2 {
+                    validDur = moovDur
+                } else {
+                    let fallbackAsset = AVURLAsset(url: seiURL)
+                    if let d = (try? await fallbackAsset.load(.duration)).map(CMTimeGetSeconds), d.isFinite, d > 0.2 {
+                        validDur = d
+                    }
+                }
+
+                let segDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(seg.timestampKey)
+                    ?? TeslaFirmwareFSDMapper.parseDashcamTimestamp(seiURL.lastPathComponent)
+                    ?? (try? seiURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
 
                 perSegmentInputs.append((
                     segmentID: seg.id,
@@ -580,10 +783,11 @@ final class CamCutStudioViewModel: ObservableObject {
 
             let stitched = DashcamSEIParser.stitchSegmentSEI(segments: perSegmentInputs)
 
-            // When >= 2 segments are selected, build seamless AVMutableCompositions for every available camera angle!
+            // Build seamless AVMutableCompositions lazily for currently displayed layout angles (other angles build on-demand when switched!)
+            let activeAnglesNeeded = Set(self.slotAngles.prefix(self.multiCamLayout.slots.count))
             var builtCompositions: [DashcamCameraAngle: AVAsset] = [:]
             if segments.count >= 2 {
-                for angle in unionAngles {
+                for angle in unionAngles where activeAnglesNeeded.contains(angle) {
                     if Task.isCancelled { return }
                     if let comp = await Self.buildSeamlessComposition(
                         for: angle,
@@ -653,13 +857,15 @@ final class CamCutStudioViewModel: ObservableObject {
         var cursor: CMTime = .zero
         var didInsert = false
         var appliedTransform = false
+        let durationByID = Dictionary(uniqueKeysWithValues: timelines.map { ($0.segmentID, $0.durationSec) })
 
         for seg in segments {
+            if Task.isCancelled { return nil }
             guard let url = seg.cameraURLs[angle] ?? seg.primaryURL else { continue }
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let asset = AVURLAsset(url: url)
             guard let vTrack = (try? await asset.loadTracks(withMediaType: .video))?.first else { continue }
 
-            let expectedDur = timelines.first(where: { $0.segmentID == seg.id })?.durationSec ?? 60.0
+            let expectedDur = durationByID[seg.id] ?? 60.0
             let assetDurSec = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? expectedDur
             let safeSec = max(0.1, min(expectedDur, (assetDurSec.isFinite && assetDurSec > 0.1) ? assetDurSec : expectedDur))
             let range = CMTimeRange(start: .zero, duration: CMTime(seconds: safeSec, preferredTimescale: 600))
@@ -856,7 +1062,7 @@ final class CamCutStudioViewModel: ObservableObject {
         for idx in 0..<slotPlayers.count {
             let chosenAngle = angle(forSlot: idx)
             let stitchedAsset: AVAsset? = isMultiStitched
-                ? (stitchedCompositionsByAngle[chosenAngle] ?? stitchedCompositionsByAngle[.front] ?? stitchedCompositionsByAngle.values.first)
+                ? stitchedCompositionsByAngle[chosenAngle]
                 : nil
 
             if idx < activeSlots.count, (stitchedAsset != nil || videoURL(forSlot: idx) != nil) {
@@ -1090,6 +1296,10 @@ struct CamCutTabView: View {
     @AppStorage(DashcamExportFormatSpec.resolutionStorageKey) private var exportResolutionRaw: String = DashcamExportResolution.hd1080p.rawValue
     @State private var showInlineFormatPicker = false
     @State private var expandUSBEventList = false
+    @State private var expandSegmentGrid = false
+    @State private var selectedSegmentHourKey: String? = nil
+    @State private var segmentSortNewestFirst = false
+    @State private var showFullScreenSegmentPicker = false
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -1166,8 +1376,15 @@ struct CamCutTabView: View {
         return autoDetectedWatermarkText
     }
 
+    private var hasOutsideTopHeader: Bool {
+        watermarkPosition.isOutsideTop
+            && showVersionWatermark
+            && (liveRecordingTimestampText != nil || (effectiveWatermarkText?.isEmpty == false))
+    }
+
     private var hasIntegratedMetadataStrip: Bool {
-        statusBarPosition.isOutsideVideo
+        !hasOutsideTopHeader
+            && statusBarPosition.isOutsideVideo
             && watermarkPosition.isIntegratedInStatusBar
             && showVersionWatermark
             && (liveRecordingTimestampText != nil || (effectiveWatermarkText?.isEmpty == false))
@@ -1186,7 +1403,8 @@ struct CamCutTabView: View {
             bottomChartMode: bottomChartMode,
             layout: vm.multiCamLayout,
             aspectMode: .autoMobile,
-            hasIntegratedMetadataStrip: hasIntegratedMetadataStrip
+            hasIntegratedMetadataStrip: hasIntegratedMetadataStrip,
+            hasOutsideTopHeader: hasOutsideTopHeader
         )
     }
 
@@ -1241,7 +1459,7 @@ struct CamCutTabView: View {
                         }
                     }
                 case .photoPicker:
-                    RawVideoPhotoPickerSheet(selectionLimit: 6) { result in
+                    RawVideoPhotoPickerSheet(selectionLimit: 0) { result in
                         switch result {
                         case .success(let urls):
                             vm.importPickedVideos(fileURLs: urls, isSecurityScoped: false) { msg, isErr in
@@ -1251,6 +1469,11 @@ struct CamCutTabView: View {
                             store.showToast(err.localizedDescription, isError: true)
                         }
                     }
+                }
+            }
+            .sheet(isPresented: $showFullScreenSegmentPicker) {
+                if let ev = vm.activeUSBEvent, ev.segments.count > 1 {
+                    fullScreenSegmentPickerSheet(for: ev)
                 }
             }
             .onDisappear {
@@ -1439,145 +1662,695 @@ struct CamCutTabView: View {
                 }
             }
 
-            // 4. Per-Event 1-Minute Segment Selector + Cross-Minute Multi-Select Stitching!
+            // 4. Per-Event 1-Minute Segment Selector + Unlimited Multi-Segment Grid & 2-Tap Range Selector!
             if let ev = currentEvent, ev.segments.count > 1 {
                 Divider().overlay(TetePalette.hairline)
+                usbEventSegmentBrowserSection(for: ev)
+                    .onChange(of: ev.id) { _ in
+                        selectedSegmentHourKey = nil
+                    }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        HStack(spacing: 0) {
-                            Text("分段（共 \(ev.segments.count) 段")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(TetePalette.textSecondary)
-                            Text(ev.category != .recent ? " · ★触发段）" : "）")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(TetePalette.textTertiary)
+    private struct IndexedDashcamSegment: Identifiable {
+        let number1Based: Int
+        let segment: DashcamEventClipGroup
+        let hourKey: String
+        let hourTitle: String
+        var id: String { segment.id }
+    }
+
+    private struct SegmentHourBucket: Identifiable {
+        let key: String
+        let title: String
+        let count: Int
+        var id: String { key }
+    }
+
+    private func buildIndexedSegmentsAndHours(
+        for segments: [DashcamEventClipGroup]
+    ) -> (items: [IndexedDashcamSegment], hours: [SegmentHourBucket]) {
+        var distinctDates = Set<String>()
+        var rawParts: [(dateToken: String, hourToken: String)] = []
+        rawParts.reserveCapacity(segments.count)
+
+        for seg in segments {
+            let ts = seg.timestampKey
+            let splitDate = ts.split(separator: "_")
+            if splitDate.count == 2 {
+                let dStr = String(splitDate[0])
+                let hStr = String(splitDate[1].prefix(2))
+                distinctDates.insert(dStr)
+                rawParts.append((dStr, hStr))
+            } else {
+                let hStr = String(seg.shortTimeLabel.prefix(2))
+                rawParts.append(("", hStr))
+            }
+        }
+
+        let spansMultipleDays = distinctDates.count > 1
+        var items: [IndexedDashcamSegment] = []
+        items.reserveCapacity(segments.count)
+        var orderedKeys: [String] = []
+        var titlesByKey: [String: String] = [:]
+        var countsByKey: [String: Int] = [:]
+
+        for (idx, seg) in segments.enumerated() {
+            let p = rawParts[idx]
+            let key = "\(p.dateToken)#\(p.hourToken)"
+            let title: String = {
+                guard !p.hourToken.isEmpty, Int(p.hourToken) != nil else { return "其他" }
+                if spansMultipleDays, p.dateToken.count >= 10 {
+                    let dayStr = String(p.dateToken.suffix(2))
+                    return "\(dayStr)日\(p.hourToken)时"
+                }
+                return "\(p.hourToken)时"
+            }()
+            items.append(
+                IndexedDashcamSegment(
+                    number1Based: idx + 1,
+                    segment: seg,
+                    hourKey: key,
+                    hourTitle: title
+                )
+            )
+            if countsByKey[key] == nil {
+                orderedKeys.append(key)
+                titlesByKey[key] = title
+            }
+            countsByKey[key, default: 0] += 1
+        }
+
+        let buckets = orderedKeys.map { k in
+            SegmentHourBucket(key: k, title: titlesByKey[k] ?? k, count: countsByKey[k] ?? 0)
+        }
+        return (items, buckets)
+    }
+
+    @ViewBuilder
+    private func usbEventSegmentBrowserSection(for ev: DashcamUSBEvent) -> some View {
+        let tint = categoryTint(ev.category)
+        let indexed = buildIndexedSegmentsAndHours(for: ev.segments)
+        let hourBuckets = indexed.hours
+        let validHourFilter = hourBuckets.contains(where: { $0.key == selectedSegmentHourKey }) ? selectedSegmentHourKey : nil
+        let hourFiltered = validHourFilter == nil
+            ? indexed.items
+            : indexed.items.filter { $0.hourKey == validHourFilter }
+        let displayedItems = segmentSortNewestFirst ? Array(hourFiltered.reversed()) : hourFiltered
+        let useGrid = expandSegmentGrid || ev.segments.count > 8 || vm.isMultiSegmentMode
+        let stitchedIDs = vm.activeStitchedSegments.map(\.id)
+        let stitchedSet = Set(stitchedIDs)
+
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Text("分段 \(ev.segments.count) 段")
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                    if ev.category != .recent {
+                        Text("· ★触发")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(TetePalette.textTertiary)
+                    }
+                }
+
+                if ev.segments.count > 4 && !vm.isMultiSegmentMode && ev.segments.count <= 8 {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            expandSegmentGrid.toggle()
                         }
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: useGrid ? "rectangle.compress.vertical" : "square.grid.3x2")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(useGrid ? "单行" : "网格")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(TetePalette.subtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
 
-                        Spacer(minLength: 4)
+                if ev.segments.count >= 12 {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showFullScreenSegmentPicker = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("全屏选段")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
 
-                        if vm.nextAdjacentSegmentToStitch != nil {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                vm.stitchNextAdjacentSegment { msg, err in
-                                    store.showToast(msg, isError: err)
+                Spacer(minLength: 4)
+
+                if vm.nextAdjacentSegmentToStitch != nil && !vm.isMultiSegmentMode {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        vm.stitchNextAdjacentSegment { msg, err in
+                            store.showToast(msg, isError: err)
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("拼下一段")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.emerald)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(TetePalette.emerald.opacity(0.13), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    vm.toggleMultiSegmentMode { msg, err in
+                        store.showToast(msg, isError: err)
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: vm.isMultiSegmentMode ? "checkmark.rectangle.stack.fill" : "rectangle.stack.badge.plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(vm.isMultiSegmentMode ? "退出多选" : "多段拼接")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(vm.isMultiSegmentMode ? Color.white : TetePalette.accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        vm.isMultiSegmentMode ? TetePalette.accent : TetePalette.accentSoft,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if vm.isMultiSegmentMode {
+                VStack(alignment: .leading, spacing: 7) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 2) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    vm.setRangeSelectSubMode(true)
+                                } label: {
+                                    Text("区间连选")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(vm.isRangeSelectMode ? Color.white : TetePalette.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(vm.isRangeSelectMode ? TetePalette.accent : Color.clear, in: Capsule())
                                 }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "plus.circle.fill")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                    Text("拼下一段")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                                .foregroundStyle(TetePalette.emerald)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(TetePalette.emerald.opacity(0.13), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                                .buttonStyle(.plain)
 
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            vm.toggleMultiSegmentMode { msg, err in
-                                store.showToast(msg, isError: err)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    vm.setRangeSelectSubMode(false)
+                                } label: {
+                                    Text("逐段点选")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(!vm.isRangeSelectMode ? Color.white : TetePalette.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(!vm.isRangeSelectMode ? TetePalette.accent : Color.clear, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: vm.isMultiSegmentMode ? "checkmark.rectangle.stack.fill" : "rectangle.stack.badge.plus")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(vm.isMultiSegmentMode ? "退出多选" : "多段拼接")
-                                    .font(.system(size: 11, weight: .semibold))
+                            .padding(2)
+                            .background(TetePalette.subtle, in: Capsule())
+
+                            if vm.previousAdjacentSegmentToStitch != nil {
+                                quickBatchSegmentChip(title: "+前5段", icon: "arrow.uturn.backward") {
+                                    vm.extendAdjacentSegments(count: 5, forward: false) { msg, err in
+                                        store.showToast(msg, isError: err)
+                                    }
+                                }
                             }
-                            .foregroundStyle(vm.isMultiSegmentMode ? Color.white : TetePalette.accent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                vm.isMultiSegmentMode ? TetePalette.accent : TetePalette.accentSoft,
-                                in: Capsule()
-                            )
+
+                            if vm.nextAdjacentSegmentToStitch != nil {
+                                quickBatchSegmentChip(title: "+后5段", icon: "plus") {
+                                    vm.extendAdjacentSegments(count: 5, forward: true) { msg, err in
+                                        store.showToast(msg, isError: err)
+                                    }
+                                }
+                            }
+
+                            if hourFiltered.count >= 2 && hourFiltered.count != vm.activeStitchedSegments.count {
+                                let scopeLabel = validHourFilter != nil
+                                    ? (hourBuckets.first(where: { $0.key == validHourFilter })?.title ?? "本时段")
+                                    : "全部"
+                                quickBatchSegmentChip(
+                                    title: "全选\(scopeLabel)(\(hourFiltered.count))",
+                                    icon: "checkmark.circle"
+                                ) {
+                                    vm.selectBatchSegments(hourFiltered.map(\.segment), label: scopeLabel) { msg, err in
+                                        store.showToast(msg, isError: err)
+                                    }
+                                }
+                            }
+
+                            if vm.activeStitchedSegments.count > 1 {
+                                quickBatchSegmentChip(title: "重选起点", icon: "arrow.counterclockwise") {
+                                    vm.resetMultiSelectionToSingle { msg, err in
+                                        store.showToast(msg, isError: err)
+                                    }
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
 
-                    if vm.isMultiSegmentMode {
-                        HStack(spacing: 5) {
-                            Image(systemName: "link")
-                                .font(.system(size: 10, weight: .bold))
+                    HStack(spacing: 5) {
+                        Image(systemName: vm.isRangeSelectMode && vm.rangeAnchorSegmentID != nil ? "scope" : "link")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(TetePalette.accent)
+                        if vm.isRangeSelectMode,
+                           let anchorID = vm.rangeAnchorSegmentID,
+                           let anchorItem = indexed.items.first(where: { $0.id == anchorID }) {
+                            Text("已设起点 #\(anchorItem.number1Based) (\(anchorItem.segment.shortTimeLabel)) · 点击任意终点分段一键连选中间全部片段")
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(TetePalette.accent)
-                            Text("已无缝拼接 \(vm.activeStitchedSegments.count) 段（总长 \(formatTime(vm.durationSec))）· 点击下方分段可自由增减跨分钟剪辑")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        } else {
+                            Text("已无缝拼接 \(vm.activeStitchedSegments.count) 段（总长 \(formatTime(vm.durationSec))）· 无段数上限，可自由连选")
                                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                                 .foregroundStyle(TetePalette.textSecondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
                     }
+                }
+            }
 
-                    ScrollViewReader { segProxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                let stitchedOrderIDs = vm.activeStitchedSegments.map(\.id)
-                                ForEach(Array(ev.segments.enumerated()), id: \.element.id) { idx, seg in
-                                    let stitchOrderIndex = stitchedOrderIDs.firstIndex(of: seg.id)
-                                    let isSegSelected = vm.isMultiSegmentMode
-                                        ? (stitchOrderIndex != nil)
-                                        : (seg.id == vm.activeGroup?.id)
-                                    let isTriggerSeg = (ev.category != .recent && seg.id == ev.defaultSegmentID)
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        vm.handleSegmentTap(seg) { msg, err in
-                                            store.showToast(msg, isError: err)
-                                        }
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            if vm.isMultiSegmentMode, let ord = stitchOrderIndex {
-                                                Text("\(ord + 1)")
-                                                    .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
-                                                    .foregroundStyle(categoryTint(ev.category))
-                                                    .frame(width: 15, height: 15)
-                                                    .background(Color.white, in: Circle())
-                                            } else if isTriggerSeg {
-                                                Image(systemName: "star.fill")
-                                                    .font(.system(size: 9.5, weight: .bold))
-                                                    .foregroundStyle(isSegSelected ? Color.yellow : categoryTint(ev.category))
-                                            }
-                                            Text("\(idx + 1). \(seg.shortTimeLabel)")
-                                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                        }
-                                        .foregroundStyle(isSegSelected ? Color.white : TetePalette.textPrimary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(
-                                            isSegSelected ? categoryTint(ev.category) : TetePalette.subtle,
-                                            in: Capsule()
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .id(seg.id)
+            if useGrid && (hourBuckets.count >= 2 || ev.segments.count > 10) {
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            hourBucketFilterChip(
+                                title: "全部 \(ev.segments.count)",
+                                isSelected: validHourFilter == nil,
+                                tint: tint
+                            ) {
+                                selectedSegmentHourKey = nil
+                            }
+
+                            ForEach(hourBuckets) { hb in
+                                hourBucketFilterChip(
+                                    title: "\(hb.title) \(hb.count)",
+                                    isSelected: validHourFilter == hb.key,
+                                    tint: tint
+                                ) {
+                                    selectedSegmentHourKey = (validHourFilter == hb.key) ? nil : hb.key
                                 }
                             }
                         }
-                        .onAppear {
-                            if let activeID = vm.activeGroup?.id {
-                                DispatchQueue.main.async {
-                                    segProxy.scrollTo(activeID, anchor: .center)
-                                }
+                    }
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        segmentSortNewestFirst.toggle()
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(segmentSortNewestFirst ? "最新" : "正序")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(TetePalette.subtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if useGrid {
+                let gridColumns = [
+                    GridItem(.flexible(), spacing: 6),
+                    GridItem(.flexible(), spacing: 6),
+                    GridItem(.flexible(), spacing: 6)
+                ]
+                ScrollViewReader { gridProxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVGrid(columns: gridColumns, spacing: 6) {
+                            ForEach(displayedItems) { item in
+                                segmentCellButton(
+                                    item: item,
+                                    event: ev,
+                                    tint: tint,
+                                    stitchedIDs: stitchedIDs,
+                                    stitchedSet: stitchedSet,
+                                    compactGrid: true
+                                )
+                                .id(item.id)
                             }
                         }
-                        .onChange(of: ev.id) { _ in
-                            if let activeID = vm.activeGroup?.id {
-                                DispatchQueue.main.async {
-                                    withAnimation(.easeOut(duration: 0.2)) {
-                                        segProxy.scrollTo(activeID, anchor: .center)
-                                    }
-                                }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(maxHeight: displayedItems.count > 9 ? 206 : (displayedItems.count > 6 ? 142 : 104))
+                    .onAppear {
+                        if let activeID = vm.activeStitchedSegments.last?.id ?? vm.activeGroup?.id {
+                            DispatchQueue.main.async {
+                                gridProxy.scrollTo(activeID, anchor: .center)
+                            }
+                        }
+                    }
+                }
+            } else {
+                ScrollViewReader { segProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(displayedItems) { item in
+                                segmentCellButton(
+                                    item: item,
+                                    event: ev,
+                                    tint: tint,
+                                    stitchedIDs: stitchedIDs,
+                                    stitchedSet: stitchedSet,
+                                    compactGrid: false
+                                )
+                                .id(item.id)
+                            }
+                        }
+                    }
+                    .onAppear {
+                        if let activeID = vm.activeGroup?.id {
+                            DispatchQueue.main.async {
+                                segProxy.scrollTo(activeID, anchor: .center)
                             }
                         }
                     }
                 }
             }
         }
-        .surfaceCard(padding: 16)
+    }
+
+    private func segmentCellButton(
+        item: IndexedDashcamSegment,
+        event: DashcamUSBEvent,
+        tint: Color,
+        stitchedIDs: [String],
+        stitchedSet: Set<String>,
+        compactGrid: Bool
+    ) -> some View {
+        let seg = item.segment
+        let isSegSelected = vm.isMultiSegmentMode
+            ? stitchedSet.contains(seg.id)
+            : (seg.id == vm.activeGroup?.id)
+        let isRangeAnchor = vm.isMultiSegmentMode && vm.isRangeSelectMode && (vm.rangeAnchorSegmentID == seg.id)
+        let isFirstStitched = vm.isMultiSegmentMode && stitchedIDs.count > 1 && (stitchedIDs.first == seg.id)
+        let isLastStitched = vm.isMultiSegmentMode && stitchedIDs.count > 1 && (stitchedIDs.last == seg.id)
+        let isTriggerSeg = (event.category != .recent && seg.id == event.defaultSegmentID)
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            vm.handleSegmentTap(seg) { msg, err in
+                store.showToast(msg, isError: err)
+            }
+        } label: {
+            HStack(spacing: 3.5) {
+                if isRangeAnchor || isFirstStitched {
+                    Text("起")
+                        .font(.system(size: 8.5, weight: .heavy))
+                        .foregroundStyle(tint)
+                        .frame(width: 14, height: 14)
+                        .background(Color.white, in: Circle())
+                } else if isLastStitched {
+                    Text("终")
+                        .font(.system(size: 8.5, weight: .heavy))
+                        .foregroundStyle(tint)
+                        .frame(width: 14, height: 14)
+                        .background(Color.white, in: Circle())
+                } else if vm.isMultiSegmentMode, isSegSelected, let ord = stitchedIDs.firstIndex(of: seg.id), stitchedIDs.count <= 99 {
+                    Text("\(ord + 1)")
+                        .font(.system(size: 8.5, weight: .heavy).monospacedDigit())
+                        .foregroundStyle(tint)
+                        .frame(minWidth: 14, minHeight: 14)
+                        .padding(.horizontal, ord >= 9 ? 2 : 0)
+                        .background(Color.white, in: Capsule())
+                } else if isTriggerSeg {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(isSegSelected ? Color.yellow : tint)
+                }
+
+                Text("\(item.number1Based).\(seg.shortTimeLabel)")
+                    .font(.system(size: compactGrid ? 10.8 : 11.5, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(isSegSelected ? Color.white : TetePalette.textPrimary)
+            .frame(maxWidth: compactGrid ? .infinity : nil)
+            .padding(.horizontal, compactGrid ? 6 : 10)
+            .padding(.vertical, compactGrid ? 7 : 6)
+            .background(
+                isSegSelected ? tint : TetePalette.subtle,
+                in: RoundedRectangle(cornerRadius: compactGrid ? 9 : 14, style: .continuous)
+            )
+            .overlay(
+                Group {
+                    if isRangeAnchor {
+                        RoundedRectangle(cornerRadius: compactGrid ? 9 : 14, style: .continuous)
+                            .stroke(Color.white.opacity(0.9), lineWidth: 1.5)
+                    }
+                }
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickBatchSegmentChip(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(TetePalette.accent)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 5)
+            .background(TetePalette.accentSoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func hourBucketFilterChip(title: String, isSelected: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(isSelected ? Color.white : TetePalette.textSecondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(isSelected ? tint : TetePalette.subtle, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func fullScreenSegmentPickerSheet(for ev: DashcamUSBEvent) -> some View {
+        let tint = categoryTint(ev.category)
+        let indexed = buildIndexedSegmentsAndHours(for: ev.segments)
+        let hourBuckets = indexed.hours
+        let validHourFilter = hourBuckets.contains(where: { $0.key == selectedSegmentHourKey }) ? selectedSegmentHourKey : nil
+        let hourFiltered = validHourFilter == nil
+            ? indexed.items
+            : indexed.items.filter { $0.hourKey == validHourFilter }
+        let displayedItems = segmentSortNewestFirst ? Array(hourFiltered.reversed()) : hourFiltered
+        let stitchedIDs = vm.activeStitchedSegments.map(\.id)
+        let stitchedSet = Set(stitchedIDs)
+        let columns = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8)
+        ]
+
+        return NavigationStack {
+            VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ev.displayTitle)
+                                .font(.system(size: 15, weight: .bold).monospacedDigit())
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Text(vm.isMultiSegmentMode
+                                 ? "已选 \(vm.activeStitchedSegments.count) 段（共 \(formatTime(vm.durationSec))）· 无段数上限"
+                                 : "单段预览模式 · 开启右上角「多段拼接」可跨分钟连选")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(vm.isMultiSegmentMode ? TetePalette.accent : TetePalette.textSecondary)
+                        }
+                        Spacer()
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            vm.toggleMultiSegmentMode { msg, err in
+                                store.showToast(msg, isError: err)
+                            }
+                        } label: {
+                            Text(vm.isMultiSegmentMode ? "退出多选" : "开启多段拼接")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(vm.isMultiSegmentMode ? Color.white : TetePalette.accent)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(vm.isMultiSegmentMode ? TetePalette.accent : TetePalette.accentSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if vm.isMultiSegmentMode {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                HStack(spacing: 2) {
+                                    Button("区间连选") { vm.setRangeSelectSubMode(true) }
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(vm.isRangeSelectMode ? Color.white : TetePalette.textSecondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(vm.isRangeSelectMode ? TetePalette.accent : Color.clear, in: Capsule())
+                                        .buttonStyle(.plain)
+
+                                    Button("逐段点选") { vm.setRangeSelectSubMode(false) }
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(!vm.isRangeSelectMode ? Color.white : TetePalette.textSecondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(!vm.isRangeSelectMode ? TetePalette.accent : Color.clear, in: Capsule())
+                                        .buttonStyle(.plain)
+                                }
+                                .padding(2)
+                                .background(TetePalette.subtle, in: Capsule())
+
+                                if vm.previousAdjacentSegmentToStitch != nil {
+                                    quickBatchSegmentChip(title: "+前5段", icon: "arrow.uturn.backward") {
+                                        vm.extendAdjacentSegments(count: 5, forward: false)
+                                    }
+                                }
+                                if vm.nextAdjacentSegmentToStitch != nil {
+                                    quickBatchSegmentChip(title: "+后5段", icon: "plus") {
+                                        vm.extendAdjacentSegments(count: 5, forward: true)
+                                    }
+                                }
+                                if hourFiltered.count >= 2 && hourFiltered.count != vm.activeStitchedSegments.count {
+                                    let scopeLabel = validHourFilter != nil
+                                        ? (hourBuckets.first(where: { $0.key == validHourFilter })?.title ?? "本时段")
+                                        : "全部"
+                                    quickBatchSegmentChip(title: "全选\(scopeLabel)(\(hourFiltered.count))", icon: "checkmark.circle") {
+                                        vm.selectBatchSegments(hourFiltered.map(\.segment), label: scopeLabel)
+                                    }
+                                }
+                                if vm.activeStitchedSegments.count > 1 {
+                                    quickBatchSegmentChip(title: "重选起点", icon: "arrow.counterclockwise") {
+                                        vm.resetMultiSelectionToSingle()
+                                    }
+                                }
+                            }
+                        }
+
+                        if vm.isRangeSelectMode,
+                           let anchorID = vm.rangeAnchorSegmentID,
+                           let anchorItem = indexed.items.first(where: { $0.id == anchorID }) {
+                            Text("已设起点 #\(anchorItem.number1Based) (\(anchorItem.segment.shortTimeLabel)) → 请点击任意终点分段完成区间连选")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(TetePalette.accent)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                hourBucketFilterChip(title: "全部 \(ev.segments.count)", isSelected: validHourFilter == nil, tint: tint) {
+                                    selectedSegmentHourKey = nil
+                                }
+                                ForEach(hourBuckets) { hb in
+                                    hourBucketFilterChip(title: "\(hb.title) \(hb.count)", isSelected: validHourFilter == hb.key, tint: tint) {
+                                        selectedSegmentHourKey = (validHourFilter == hb.key) ? nil : hb.key
+                                    }
+                                }
+                            }
+                        }
+
+                        Button {
+                            segmentSortNewestFirst.toggle()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text(segmentSortNewestFirst ? "最新在前" : "时间正序")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(TetePalette.textPrimary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5.5)
+                            .background(TetePalette.subtle, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+
+                Divider().overlay(TetePalette.hairline)
+
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVGrid(columns: columns, spacing: 8) {
+                            ForEach(displayedItems) { item in
+                                segmentCellButton(
+                                    item: item,
+                                    event: ev,
+                                    tint: tint,
+                                    stitchedIDs: stitchedIDs,
+                                    stitchedSet: stitchedSet,
+                                    compactGrid: true
+                                )
+                                .id(item.id)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                    }
+                    .onAppear {
+                        if let activeID = vm.activeStitchedSegments.first?.id ?? vm.activeGroup?.id {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(activeID, anchor: .center)
+                            }
+                        }
+                    }
+                }
+            }
+            .background(TetePalette.canvas.ignoresSafeArea())
+            .navigationTitle("分段快速浏览与连选")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        showFullScreenSegmentPicker = false
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                }
+            }
+        }
     }
 
     private func usbCategoryChip(
@@ -1658,11 +2431,13 @@ struct CamCutTabView: View {
     }
 
     private var clipGroupStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let chronologicalGroups = vm.clipGroups.sorted { $0.timestampKey < $1.timestampKey }
+        let useGrid = chronologicalGroups.count > 6 || vm.isMultiSegmentMode
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(vm.isMultiSegmentMode
                      ? "已拼接 \(vm.activeStitchedSegments.count) 段所选视频（共 \(formatTime(vm.durationSec))）"
-                     : "已导入 \(vm.clipGroups.count) 段视频")
+                     : "已导入 \(chronologicalGroups.count) 段视频")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(TetePalette.textPrimary)
                 Spacer()
@@ -1682,40 +2457,113 @@ struct CamCutTabView: View {
                 .buttonStyle(.plain)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 8) {
-                    let stitchedIDs = vm.activeStitchedSegments.map(\.id)
-                    ForEach(vm.clipGroups) { grp in
-                        let ord = stitchedIDs.firstIndex(of: grp.id)
-                        let selected = vm.isMultiSegmentMode ? (ord != nil) : (grp.id == vm.activeGroup?.id)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            vm.handleSegmentTap(grp) { msg, isErr in
-                                store.showToast(msg, isError: isErr)
+            if vm.isMultiSegmentMode && chronologicalGroups.count > 4 {
+                HStack(spacing: 6) {
+                    Button(vm.isRangeSelectMode ? "区间连选中" : "切换区间连选") {
+                        vm.setRangeSelectSubMode(!vm.isRangeSelectMode)
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(vm.isRangeSelectMode ? Color.white : TetePalette.accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(vm.isRangeSelectMode ? TetePalette.accent : TetePalette.accentSoft, in: Capsule())
+                    .buttonStyle(.plain)
+
+                    if chronologicalGroups.count != vm.activeStitchedSegments.count {
+                        quickBatchSegmentChip(title: "全选(\(chronologicalGroups.count))", icon: "checkmark.circle") {
+                            vm.selectBatchSegments(chronologicalGroups, label: "全部导入视频") { msg, err in
+                                store.showToast(msg, isError: err)
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if vm.isMultiSegmentMode, let ord {
-                                    Text("\(ord + 1)")
-                                        .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
-                                        .foregroundStyle(TetePalette.accent)
-                                        .frame(width: 15, height: 15)
-                                        .background(Color.white, in: Circle())
-                                }
-                                Text(grp.displayTitle)
-                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                if grp.availableAngles.count > 1 {
-                                    Text("\(grp.availableAngles.count)机位")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .opacity(0.85)
-                                }
-                            }
-                            .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(selected ? TetePalette.accent : TetePalette.subtle, in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                    }
+
+                    if vm.activeStitchedSegments.count > 1 {
+                        quickBatchSegmentChip(title: "重选起点", icon: "arrow.counterclockwise") {
+                            vm.resetMultiSelectionToSingle { msg, err in
+                                store.showToast(msg, isError: err)
+                            }
+                        }
+                    }
+                }
+            }
+
+            let stitchedIDs = vm.activeStitchedSegments.map(\.id)
+            if useGrid {
+                let cols = [
+                    GridItem(.flexible(), spacing: 6),
+                    GridItem(.flexible(), spacing: 6),
+                    GridItem(.flexible(), spacing: 6)
+                ]
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(columns: cols, spacing: 6) {
+                        ForEach(Array(chronologicalGroups.enumerated()), id: \.element.id) { idx, grp in
+                            let ord = stitchedIDs.firstIndex(of: grp.id)
+                            let selected = vm.isMultiSegmentMode ? (ord != nil) : (grp.id == vm.activeGroup?.id)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                vm.handleSegmentTap(grp) { msg, isErr in
+                                    store.showToast(msg, isError: isErr)
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if vm.isMultiSegmentMode, let ord {
+                                        Text("\(ord + 1)")
+                                            .font(.system(size: 9, weight: .heavy).monospacedDigit())
+                                            .foregroundStyle(TetePalette.accent)
+                                            .frame(minWidth: 14, minHeight: 14)
+                                            .background(Color.white, in: Capsule())
+                                    }
+                                    Text("\(idx + 1).\(grp.shortTimeLabel)")
+                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                }
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 7)
+                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 196)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(chronologicalGroups) { grp in
+                            let ord = stitchedIDs.firstIndex(of: grp.id)
+                            let selected = vm.isMultiSegmentMode ? (ord != nil) : (grp.id == vm.activeGroup?.id)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                vm.handleSegmentTap(grp) { msg, isErr in
+                                    store.showToast(msg, isError: isErr)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if vm.isMultiSegmentMode, let ord {
+                                        Text("\(ord + 1)")
+                                            .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
+                                            .foregroundStyle(TetePalette.accent)
+                                            .frame(width: 15, height: 15)
+                                            .background(Color.white, in: Circle())
+                                    }
+                                    Text(grp.displayTitle)
+                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                    if grp.availableAngles.count > 1 {
+                                        Text("\(grp.availableAngles.count)机位")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .opacity(0.85)
+                                    }
+                                }
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -1728,6 +2576,7 @@ struct CamCutTabView: View {
     private var previewCanvasCard: some View {
         let canvasGeo = currentCanvasGeometry
         let totalH = CGFloat(max(1, canvasGeo.canvasHeight))
+        let topHeaderHeightFraction = CGFloat(canvasGeo.topHeaderHeight) / totalH
         let videoHeightFraction = CGFloat(canvasGeo.videoHeight) / totalH
         let statusBarHeightFraction = CGFloat(canvasGeo.statusBarHeight) / totalH
         let bottomChartHeightFraction = CGFloat(canvasGeo.bottomChartHeight) / totalH
@@ -1746,7 +2595,13 @@ struct CamCutTabView: View {
             : []
 
         return GeometryReader { geo in
-            let videoStageRect = CGRect(x: 0, y: 0, width: geo.size.width, height: geo.size.height * videoHeightFraction)
+            let topHeaderH = geo.size.height * topHeaderHeightFraction
+            let videoStageRect = CGRect(
+                x: 0,
+                y: topHeaderH,
+                width: geo.size.width,
+                height: geo.size.height * videoHeightFraction
+            )
 
             ZStack(alignment: .topLeading) {
                 Color.black
@@ -1790,8 +2645,9 @@ struct CamCutTabView: View {
                     .position(x: rect.midX, y: rect.midY)
                 }
 
-                // Shared CoreGraphics CamCut Overlays (3D Blue/Rainbow Trajectory + Bottom/Floating Charts + PRND/Pedal Status Bar)
+                // Shared CoreGraphics CamCut Overlays (Outside-Top Header + 3D Blue/Rainbow Trajectory + Bottom/Floating Charts + PRND/Pedal Status Bar)
                 CamCutLiveOverlayRepresentable(
+                    topHeaderHeightFraction: topHeaderHeightFraction,
                     videoHeightFraction: videoHeightFraction,
                     statusBarHeightFraction: statusBarHeightFraction,
                     bottomChartHeightFraction: bottomChartHeightFraction,
@@ -2401,18 +3257,54 @@ struct CamCutTabView: View {
                 .tint(TetePalette.accent)
 
                 if showVersionWatermark {
-                    // 1. Placement Grid (3x2): 底栏一体化 (Recommended Default) / 画面顶中 / 右上角 / 左上角 / 右下角 / 左下角
+                    // 1. Placement Selector: 2 Outside-Video Zero-Occlusion Presets (Top Row) + 5 Inside-Video Floating Positions
+                    let outsidePositions: [DashcamWatermarkPosition] = [.outsideTop, .statusBarIntegrated]
+                    let insidePositions: [DashcamWatermarkPosition] = [.topCenter, .topRight, .topLeft, .bottomRight, .bottomLeft]
+
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("展示位置")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(TetePalette.textSecondary)
                             Spacer()
-                            Text(watermarkPosition.isIntegratedInStatusBar && statusBarPosition.isOutsideVideo
-                                 ? "左时间 · 右车型/版本 · 零画面遮挡"
-                                 : watermarkPosition.title)
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(TetePalette.accent)
+                            Text(
+                                watermarkPosition.isOutsideTop
+                                    ? "画面外独立最上方顶栏 · 零画面遮挡"
+                                    : (watermarkPosition.isIntegratedInStatusBar && statusBarPosition.isOutsideVideo
+                                        ? "左时间 · 右车型/版本 · 零画面遮挡"
+                                        : watermarkPosition.title)
+                            )
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(TetePalette.accent)
+                        }
+
+                        HStack(spacing: 6) {
+                            ForEach(outsidePositions) { wPos in
+                                let selected = (watermarkPosition == wPos)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        watermarkPosRaw = wPos.rawValue
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: wPos.isOutsideTop ? "menubar.dock.rectangle" : "dock.rectangle")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text(wPos.title)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                    }
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        selected ? TetePalette.accent : TetePalette.subtle,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
 
                         LazyVGrid(
@@ -2423,11 +3315,13 @@ struct CamCutTabView: View {
                             ],
                             spacing: 6
                         ) {
-                            ForEach(DashcamWatermarkPosition.allCases) { wPos in
+                            ForEach(insidePositions) { wPos in
                                 let selected = (watermarkPosition == wPos)
                                 Button {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    watermarkPosRaw = wPos.rawValue
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        watermarkPosRaw = wPos.rawValue
+                                    }
                                 } label: {
                                     Text(wPos.title)
                                         .font(.system(size: 11.5, weight: .semibold))
@@ -2447,7 +3341,7 @@ struct CamCutTabView: View {
                     }
 
                     // 2. Watermark Background Style (applicable when placed inside video)
-                    if !watermarkPosition.isIntegratedInStatusBar || !statusBarPosition.isOutsideVideo {
+                    if !watermarkPosition.isOutsideTop && (!watermarkPosition.isIntegratedInStatusBar || !statusBarPosition.isOutsideVideo) {
                         HStack(spacing: 6) {
                             ForEach(DashcamWatermarkStyle.allCases) { wStyle in
                                 let selected = (watermarkStyle == wStyle)
@@ -2800,6 +3694,7 @@ private struct PlayerLayerRepresentable: UIViewRepresentable {
 }
 
 private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
+    let topHeaderHeightFraction: CGFloat
     let videoHeightFraction: CGFloat
     let statusBarHeightFraction: CGFloat
     let bottomChartHeightFraction: CGFloat
@@ -2830,6 +3725,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: OverlayCanvasUIView, context: Context) {
+        uiView.topHeaderHeightFraction = topHeaderHeightFraction
         uiView.videoHeightFraction = videoHeightFraction
         uiView.statusBarHeightFraction = statusBarHeightFraction
         uiView.bottomChartHeightFraction = bottomChartHeightFraction
@@ -2853,6 +3749,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
     }
 
     final class OverlayCanvasUIView: UIView {
+        var topHeaderHeightFraction: CGFloat = 0.0
         var videoHeightFraction: CGFloat = 1.0
         var statusBarHeightFraction: CGFloat = 0.0
         var bottomChartHeightFraction: CGFloat = 0.0
@@ -2880,13 +3777,15 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
 
         override func draw(_ rect: CGRect) {
             guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 10, bounds.height > 10 else { return }
+            let topH = bounds.height * topHeaderHeightFraction
             let videoH = bounds.height * videoHeightFraction
             let barH = bounds.height * statusBarHeightFraction
             let chartH = bounds.height * bottomChartHeightFraction
 
-            let stage = CGRect(x: 0, y: 0, width: bounds.width, height: videoH)
-            let barFooterRect = CGRect(x: 0, y: videoH, width: bounds.width, height: barH)
-            let bottomChartRect = CGRect(x: 0, y: videoH + barH, width: bounds.width, height: chartH)
+            let topHeaderRect = CGRect(x: 0, y: 0, width: bounds.width, height: topH)
+            let stage = CGRect(x: 0, y: topH, width: bounds.width, height: videoH)
+            let barFooterRect = CGRect(x: 0, y: topH + videoH, width: bounds.width, height: barH)
+            let bottomChartRect = CGRect(x: 0, y: topH + videoH + barH, width: bounds.width, height: chartH)
 
             var badges: [CamCutSlotBadgeInfo] = []
             for slot in slots {
@@ -2906,6 +3805,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
             CamCutHUDRenderer.drawOverlays(
                 in: ctx,
                 totalCanvasSize: bounds.size,
+                topHeaderRect: topHeaderRect,
                 videoStageRect: stage,
                 statusBarFooterRect: barFooterRect,
                 bottomChartRect: bottomChartRect,

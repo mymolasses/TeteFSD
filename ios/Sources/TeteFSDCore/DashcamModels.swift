@@ -183,6 +183,7 @@ public enum DashcamAspectMode: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum DashcamWatermarkPosition: String, CaseIterable, Identifiable, Sendable {
+    case outsideTop = "outsideTop"
     case statusBarIntegrated = "statusBarIntegrated"
     case topCenter = "topCenter"
     case topRight = "topRight"
@@ -194,6 +195,7 @@ public enum DashcamWatermarkPosition: String, CaseIterable, Identifiable, Sendab
 
     public var title: String {
         switch self {
+        case .outsideTop: return "画面外最上方"
         case .statusBarIntegrated: return "底栏一体化"
         case .topCenter: return "画面顶中"
         case .topRight: return "右上角"
@@ -201,6 +203,10 @@ public enum DashcamWatermarkPosition: String, CaseIterable, Identifiable, Sendab
         case .bottomRight: return "右下角"
         case .bottomLeft: return "左下角"
         }
+    }
+
+    public var isOutsideTop: Bool {
+        self == .outsideTop
     }
 
     public var isIntegratedInStatusBar: Bool {
@@ -341,14 +347,29 @@ public struct DashcamExportFormatSpec: Equatable, Sendable {
 }
 
 public struct DashcamCanvasLayout: Equatable, Sendable {
+    public let topHeaderHeight: Int
     public let videoWidth: Int
     public let videoHeight: Int
     public let statusBarHeight: Int
     public let bottomChartHeight: Int
 
+    public init(
+        topHeaderHeight: Int = 0,
+        videoWidth: Int,
+        videoHeight: Int,
+        statusBarHeight: Int,
+        bottomChartHeight: Int
+    ) {
+        self.topHeaderHeight = topHeaderHeight
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.statusBarHeight = statusBarHeight
+        self.bottomChartHeight = bottomChartHeight
+    }
+
     public var footerHeight: Int { statusBarHeight + bottomChartHeight }
     public var canvasWidth: Int { videoWidth }
-    public var canvasHeight: Int { videoHeight + statusBarHeight + bottomChartHeight }
+    public var canvasHeight: Int { topHeaderHeight + videoHeight + statusBarHeight + bottomChartHeight }
 
     public static func compute(
         videoWidth rawW: Int,
@@ -358,10 +379,19 @@ public struct DashcamCanvasLayout: Equatable, Sendable {
         bottomChartMode: DashcamBottomChartMode = .stackedLanes,
         layout: DashcamMultiCamLayout = .single,
         aspectMode: DashcamAspectMode = .autoMobile,
-        hasIntegratedMetadataStrip: Bool = false
+        hasIntegratedMetadataStrip: Bool = false,
+        hasOutsideTopHeader: Bool = false
     ) -> DashcamCanvasLayout {
         let evenW = max(320, rawW & ~1)
         let scale = max(0.55, Double(evenW) / 460.0)
+
+        let evenTopH: Int
+        if hasOutsideTopHeader {
+            let rawTop = Int((26.0 * scale).rounded())
+            evenTopH = max(22, (rawTop + 1) & ~1)
+        } else {
+            evenTopH = 0
+        }
 
         let evenBarH: Int
         if position.isOutsideVideo {
@@ -385,9 +415,10 @@ public struct DashcamCanvasLayout: Equatable, Sendable {
             ? 0
             : ((bottomChartMode == .overlaidSingle) ? 1 : bottomChartLaneCount)
 
-        // Normal case without bottom-docked chart: keep exact original video stage height + optional outside status bar
+        // Normal case without bottom-docked chart: keep exact original video stage height + optional outside top/bottom bars
         guard effectiveLanes > 0 else {
             return DashcamCanvasLayout(
+                topHeaderHeight: evenTopH,
                 videoWidth: evenW,
                 videoHeight: baseEvenH,
                 statusBarHeight: evenBarH,
@@ -407,10 +438,11 @@ public struct DashcamCanvasLayout: Equatable, Sendable {
         let desiredTotalH = (Int((Double(evenW) / targetAspect).rounded()) + 1) & ~1
         let minPerLane = Int((88.0 * scale).rounded())
         let minChartH = max(84, (effectiveLanes * minPerLane + 1) & ~1)
-        let rawChartH = max(minChartH, desiredTotalH - baseEvenH - evenBarH)
+        let rawChartH = max(minChartH, desiredTotalH - evenTopH - baseEvenH - evenBarH)
         let evenChartH = (rawChartH + 1) & ~1
 
         return DashcamCanvasLayout(
+            topHeaderHeight: evenTopH,
             videoWidth: evenW,
             videoHeight: baseEvenH,
             statusBarHeight: evenBarH,

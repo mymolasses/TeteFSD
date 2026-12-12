@@ -755,7 +755,31 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertGreaterThan(metaGeo.statusBarHeight, baseGeo.statusBarHeight + 40)
         XCTAssertEqual(metaGeo.canvasHeight % 2, 0)
 
-        // If local real DemoClips exist (local development workspace), verify end-to-end USB scan, SEI parsing, R->D shift, takeover & zero-GPS scrubbing!
+        // Outside-Top dedicated header bar (.outsideTop) adds even topHeaderHeight with 0% video crop and preserves 9:16 portrait ratio with bottom charts
+        XCTAssertTrue(DashcamWatermarkPosition.outsideTop.isOutsideTop)
+        let topHdrGeo = DashcamCanvasLayout.compute(
+            videoWidth: 1448,
+            videoHeight: 938,
+            position: .bottomCenter,
+            hasOutsideTopHeader: true
+        )
+        XCTAssertGreaterThan(topHdrGeo.topHeaderHeight, 40)
+        XCTAssertEqual(topHdrGeo.topHeaderHeight % 2, 0)
+        XCTAssertEqual(topHdrGeo.videoHeight, 938)
+        XCTAssertEqual(topHdrGeo.statusBarHeight, 0)
+        XCTAssertEqual(topHdrGeo.canvasHeight, topHdrGeo.topHeaderHeight + 938)
+
+        let topHdrPortraitGeo = DashcamCanvasLayout.compute(
+            videoWidth: 1080,
+            videoHeight: 700,
+            position: .bottomCenter,
+            bottomChartLaneCount: 2,
+            hasOutsideTopHeader: true
+        )
+        XCTAssertEqual(topHdrPortraitGeo.canvasHeight, 1920)
+        XCTAssertEqual(topHdrPortraitGeo.topHeaderHeight + topHdrPortraitGeo.videoHeight + topHdrPortraitGeo.bottomChartHeight, 1920)
+
+        // If local real DemoClips exist (local development workspace), verify end-to-end USB scan, strided SEI parsing, R->D shift, takeover & zero-GPS scrubbing!
         let localDemoDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -775,10 +799,18 @@ final class DashcamSEITests: XCTestCase {
             let sampleEvents = DashcamSEIParser.scanTeslaCamUSB(urls: mp4s, eventJSONByFolder: jsons)
             XCTAssertEqual(sampleEvents.count, 3)
 
-            // Verify R->D reverse clip parses >350 real SEI frames, contains both R & D gears, and has GPS scrubbed to 0!
+            // Verify R->D reverse clip parses >350 real SEI frames, strided parser extracts exact moov duration, contains both R & D gears, and has GPS scrubbed to 0!
             if let rdFront = mp4s.first(where: { $0.lastPathComponent == "2026-12-12_20-35-35-front.mp4" }) {
-                let rdFrames = (try? DashcamSEIParser.parseMP4(at: rdFront)) ?? []
+                let fullParsed = try? DashcamSEIParser.parseMP4WithDuration(at: rdFront, sampleStride: 1)
+                let stridedParsed = try? DashcamSEIParser.parseMP4WithDuration(at: rdFront, sampleStride: 5)
+                let rdFrames = fullParsed?.frames ?? []
+                let stridedFrames = stridedParsed?.frames ?? []
                 XCTAssertGreaterThan(rdFrames.count, 350)
+                XCTAssertGreaterThan(fullParsed?.durationSec ?? 0, 10.0)
+                XCTAssertEqual(fullParsed?.durationSec ?? 0, stridedParsed?.durationSec ?? -1, accuracy: 0.01)
+                XCTAssertLessThan(stridedFrames.count, rdFrames.count / 3)
+                XCTAssertEqual(stridedFrames.first?.timestampSec ?? -1, rdFrames.first?.timestampSec ?? -2, accuracy: 0.02)
+                XCTAssertEqual(stridedFrames.last?.timestampSec ?? -1, rdFrames.last?.timestampSec ?? -2, accuracy: 0.02)
                 XCTAssertTrue(rdFrames.contains(where: { $0.gear == .reverse }))
                 XCTAssertTrue(rdFrames.contains(where: { $0.gear == .drive }))
                 XCTAssertTrue(rdFrames.allSatisfy { $0.latitude == 0 && $0.longitude == 0 })

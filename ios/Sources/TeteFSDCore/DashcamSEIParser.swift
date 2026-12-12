@@ -236,14 +236,21 @@ public enum DashcamSEIParser {
 
     // MARK: - Memory-Safe ISO-BMFF MP4 Sample Scanner
 
-    public static func parseMP4(at url: URL) throws -> [DashcamSEIFrame] {
+    public static func parseMP4(at url: URL, sampleStride: Int = 1) throws -> [DashcamSEIFrame] {
+        try parseMP4WithDuration(at: url, sampleStride: sampleStride).frames
+    }
+
+    public static func parseMP4WithDuration(
+        at url: URL,
+        sampleStride: Int = 1
+    ) throws -> (frames: [DashcamSEIFrame], durationSec: Double?) {
         guard let fh = try? FileHandle(forReadingFrom: url) else {
             throw DashcamSEIParseError.unreadableFile
         }
         defer { try? fh.close() }
 
         let fileSize = (try? fh.seekToEnd()) ?? 0
-        guard fileSize >= 16 else { return [] }
+        guard fileSize >= 16 else { return ([], nil) }
 
         // Locate top-level 'moov' box without loading 'mdat' into RAM
         var moovData: Data?
@@ -273,14 +280,46 @@ public enum DashcamSEIParser {
         }
 
         guard let moov = moovData, let trackIndex = parseVideoTrackSampleTable(moov: moov) else {
-            return []
+            return ([], nil)
+        }
+
+        let validDuration: Double? = (trackIndex.durationSec.isFinite && trackIndex.durationSec > 0.1)
+            ? trackIndex.durationSec
+            : nil
+
+        let step = max(1, sampleStride)
+        let totalSamples = trackIndex.samples.count
+        let sampleIndices: [Int]
+        if step == 1 || totalSamples <= 2 {
+            sampleIndices = Array(0..<totalSamples)
+        } else {
+            var indices: [Int] = []
+            indices.reserveCapacity((totalSamples / step) + 2)
+            var idx = 0
+            while idx < totalSamples {
+                indices.append(idx)
+                idx += step
+            }
+            // Include the highest-PTS sample in the B-frame GOP tail so strided timeline end matches full-parse end 1:1
+            let tailStart = max(0, totalSamples - 6)
+            var maxTailIdx = totalSamples - 1
+            for tIdx in tailStart..<totalSamples {
+                if trackIndex.samples[tIdx].timestampSec > trackIndex.samples[maxTailIdx].timestampSec {
+                    maxTailIdx = tIdx
+                }
+            }
+            if !indices.contains(maxTailIdx) {
+                indices.append(maxTailIdx)
+            }
+            sampleIndices = indices
         }
 
         var frames: [DashcamSEIFrame] = []
-        frames.reserveCapacity(trackIndex.samples.count)
+        frames.reserveCapacity(sampleIndices.count)
         let nalLenSize = trackIndex.nalLengthSize
 
-        for sample in trackIndex.samples {
+        for sIdx in sampleIndices {
+            let sample = trackIndex.samples[sIdx]
             guard sample.size > nalLenSize + 4,
                   sample.offset + UInt64(sample.size) <= fileSize else {
                 continue
@@ -373,7 +412,7 @@ public enum DashcamSEIParser {
         }
 
         populateSmoothedLongitudinalMotion(&frames)
-        return frames
+        return (frames, validDuration)
     }
 
     /// Auto-calibrates the longitudinal IMU axis against ground-truth `dv/dt` (handling both Tesla HW4 camera-frame `-accelYMps2` and ISO-8855 `+accelXMps2`) and applies asymmetric EMA smoothing (`τ_attack = 0.15s`, `τ_release = 0.40s`).
@@ -389,14 +428,17 @@ public enum DashcamSEIParser {
         let hasX = frames.contains { abs($0.accelXMps2) > 0.03 }
         let hasY = frames.contains { abs($0.accelYMps2) > 0.03 }
 
-        // Central-difference kinematic longitudinal acceleration (dv/dt in m/s²)
-        let halfWin = min(5, max(1, frames.count / 8))
+        // Central-difference kinematic longitudinal acceleration (dv/dt in m/s²), adapting window size to sample rate
+        let spanDt = max(0.0, (frames.last?.timestampSec ?? 0) - (frames.first?.timestampSec ?? 0))
+        let avgDt = spanDt / Double(max(1, frames.count - 1))
+        let adaptiveHalf = avgDt > 0.005 ? max(1, min(5, Int((0.25 / avgDt).rounded()))) : 5
+        let halfWin = min(adaptiveHalf, max(1, frames.count / 8))
         var kinematic = [Double](repeating: 0.0, count: frames.count)
         for i in frames.indices {
             let lo = max(0, i - halfWin)
             let hi = min(frames.count - 1, i + halfWin)
             let dt = frames[hi].timestampSec - frames[lo].timestampSec
-            if dt > 0.04 && dt < 4.0 {
+            if dt > 0.04 && dt < 6.0 {
                 kinematic[i] = (frames[hi].speedMps - frames[lo].speedMps) / dt
             }
         }
@@ -456,7 +498,7 @@ public enum DashcamSEIParser {
         var ema = rawAccel[0]
         frames[0].longitudinalMotionMps2 = ema
         for i in 1..<frames.count {
-            let dt = max(0.005, min(0.5, frames[i].timestampSec - frames[i - 1].timestampSec))
+            let dt = max(0.005, min(1.5, frames[i].timestampSec - frames[i - 1].timestampSec))
             let x = rawAccel[i]
             let isIncreasingMagnitude = (abs(x) > abs(ema)) && (x * ema >= 0)
             let tau = isIncreasingMagnitude ? 0.15 : 0.40
@@ -1018,6 +1060,7 @@ public enum DashcamSEIParser {
     private struct VideoTrackSampleTable {
         let codec: VideoCodec
         let nalLengthSize: Int
+        let durationSec: Double
         let samples: [SampleEntry]
     }
 
@@ -1245,7 +1288,13 @@ public enum DashcamSEIParser {
             if sampleIdx >= sampleCount { break }
         }
 
-        return VideoTrackSampleTable(codec: codec, nalLengthSize: nalLengthSize, samples: samples)
+        let totalDurationSec = Double(max(0, tick)) / Double(max(1, timescale))
+        return VideoTrackSampleTable(
+            codec: codec,
+            nalLengthSize: nalLengthSize,
+            durationSec: totalDurationSec,
+            samples: samples
+        )
     }
 
     private static func iterateBoxes(in data: Data) -> [(String, Data)] {
