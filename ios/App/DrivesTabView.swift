@@ -13,6 +13,13 @@ struct DrivesTabView: View {
     @EnvironmentObject var store: AppStore
     @State private var filterMode: DrivesFilterMode = .all
     @State private var showEraExplanation = false
+    @State private var safeTopGlobalY: CGFloat = 0
+    @State private var contentTopGlobalY: CGFloat = 0
+
+    private var scrolledDistance: CGFloat {
+        guard safeTopGlobalY > 0 || contentTopGlobalY != 0 else { return 0 }
+        return max(0, (safeTopGlobalY + 10.0) - contentTopGlobalY)
+    }
 
     private var postActivationDrives: [DriveRecord] {
         FSDAnalyticsAggregator.filterPostActivationDrives(store.drives, activatedAt: store.fsdActivatedAt).active
@@ -35,35 +42,74 @@ struct DrivesTabView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    topHeaderRow
-                    filterBar
-                    eraLegendStrip
-                    if filteredDrives.isEmpty {
-                        emptyState
-                    } else {
-                        LazyVStack(spacing: 12) {
-                            ForEach(filteredDrives) { drive in
-                                NavigationLink {
-                                    DriveDetailView(drive: drive)
-                                } label: {
-                                    DriveRowCard(drive: drive)
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        topHeaderRow
+                            .background(alignment: .top) {
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: ScrollContentTopGlobalYKey.self,
+                                        value: geo.frame(in: .global).minY
+                                    )
                                 }
-                                .buttonStyle(PressableScaleStyle())
+                                .frame(height: 0)
+                            }
+                        filterBar
+                        eraLegendStrip
+                        if filteredDrives.isEmpty {
+                            emptyState
+                        } else {
+                            LazyVStack(spacing: 12) {
+                                ForEach(filteredDrives) { drive in
+                                    NavigationLink {
+                                        DriveDetailView(drive: drive)
+                                    } label: {
+                                        DriveRowCard(drive: drive)
+                                    }
+                                    .buttonStyle(PressableScaleStyle())
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-                .padding(.bottom, 28)
+                .background(TetePalette.canvas.ignoresSafeArea())
+                .refreshable {
+                    await store.refreshAll()
+                }
+
+                GeometryReader { anchor in
+                    Color.clear.preference(
+                        key: SafeAreaTopGlobalYKey.self,
+                        value: anchor.frame(in: .global).minY
+                    )
+                }
+                .frame(height: 0)
+
+                PinnedCollapsedTabBar(title: "行程记录", scrolledDistance: scrolledDistance) {
+                    NavigationLink {
+                        MultiDriveSummaryView(initialPreset: .last7Days)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "map.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("多段汇总")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        .padding(.horizontal, 9.5)
+                        .padding(.vertical, 5)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .background(TetePalette.canvas.ignoresSafeArea())
+            .onPreferenceChange(SafeAreaTopGlobalYKey.self) { safeTopGlobalY = $0 }
+            .onPreferenceChange(ScrollContentTopGlobalYKey.self) { contentTopGlobalY = $0 }
             .toolbar(.hidden, for: .navigationBar)
-            .refreshable {
-                await store.refreshAll()
-            }
         }
     }
 

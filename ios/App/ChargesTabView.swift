@@ -452,11 +452,11 @@ struct ChargesTabView: View {
 
             Spacer(minLength: 6)
 
-            // Right Column: Top = +kWh, Middle = SOC %, Bottom = Prominent Larger Editable Cost!
+            // Right Column: Top = +kWh, Middle = SOC %, Bottom = Prominent Editable Cost (exact same 16.5pt font size as +kWh!)
             VStack(alignment: .trailing, spacing: 5) {
                 HStack(alignment: .center, spacing: 4) {
                     Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
-                        .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(TetePalette.emerald)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))

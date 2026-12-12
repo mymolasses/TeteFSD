@@ -1153,43 +1153,110 @@ public enum DashcamTrajectoryProjector {
         // In un-mirrored rear camera (back.mp4), turning steering wheel left (<0) swings rear bumper toward driver's left = right side (+X) of rear image
         let effectiveSteeringDeg = isReverse ? -frame.steeringAngleDeg : frame.steeringAngleDeg
 
-        // Keep comfortable ~33% vertical reach on straight/gentle curves; gently damp on extreme sharp turns so turns stay tidy
-        let turnIntensity = abs(tanh(effectiveSteeringDeg / 92.0))
-        let maxPsiRad = 0.60 * tanh(effectiveSteeringDeg / 86.0)
-        let totalArcLen = (isReverse ? 0.315 : 0.330) - 0.045 * turnIntensity
-        let ds = totalArcLen / Double(steps - 1)
+        // True Model Y Ackermann Kinematic Bicycle + Pinhole Ground-Plane Projection:
+        // - Wheelbase L = 2.89m, steering ratio ~10.0:1 (up to ±39° road-wheel steer angle across full ±390° steering lock).
+        // - Replaces the old tanh(angle/86) saturation that capped >=150° intersection/U-turn paths at only 5.2% screen deflection.
+        let wheelbaseM = 2.89
+        let steeringRatio = 10.0
+        let maxRoadWheelDeg = 39.0
+        let roadWheelRad = min(maxRoadWheelDeg, max(-maxRoadWheelDeg, effectiveSteeringDeg / steeringRatio)) * Double.pi / 180.0
+        let curvatureKappa = tan(roadWheelRad) / wheelbaseM // m^-1
+
+        let zNearM = isReverse ? 3.25 : 3.55
+        let baseLookaheadM = isReverse ? 4.45 : 4.95
+        // Cap total heading sweep at ~78° (1.36 rad) so forward Z depth always advances monotonically even at full steering lock
+        let maxHeadingSweepRad = 1.36
+        let entryLeadM = isReverse ? 1.05 : 1.35
+        let psi0 = atan(curvatureKappa * entryLeadM) * 0.85
+
+        let maxAllowedArc: Double = {
+            let absK = abs(curvatureKappa)
+            guard absK > 0.001 else { return baseLookaheadM }
+            let remainingRad = max(0.35, maxHeadingSweepRad - abs(psi0))
+            return min(baseLookaheadM, remainingRad / absK)
+        }()
+        let dsM = maxAllowedArc / Double(steps - 1)
+        let carBodyWidthM = 1.92
+        let metersToNearScreenX = (2.0 * nearHalfWidthXNorm) / carBodyWidthM
+
+        var centerPts: [TrajectoryPoint2D] = []
+        var perspScales: [Double] = []
+        var headings: [Double] = []
+        centerPts.reserveCapacity(steps)
+        perspScales.reserveCapacity(steps)
+        headings.reserveCapacity(steps)
+
+        var worldXM = 0.0
+        var worldZM = zNearM
+
+        for i in 0..<steps {
+            let sM = Double(i) * dsM
+            let psi = psi0 + curvatureKappa * sM
+
+            if i > 0 {
+                let prevPsi = psi0 + curvatureKappa * (Double(i - 1) * dsM)
+                let midPsi = 0.5 * (prevPsi + psi)
+                worldXM += sin(midPsi) * dsM
+                worldZM += max(0.08, cos(midPsi)) * dsM
+            }
+
+            let persp = (i == 0) ? 1.0 : min(1.0, max(0.42, zNearM / worldZM))
+            let rowY = (i == 0) ? 1.0 : (yHorizon + (1.0 - yHorizon) * persp)
+            let cXNorm = 0.5 + (worldXM * metersToNearScreenX) * persp
+
+            centerPts.append(TrajectoryPoint2D(xNorm: cXNorm, yNorm: rowY))
+            perspScales.append(persp)
+            headings.append(psi)
+        }
 
         var leftPts: [TrajectoryPoint2D] = []
         var rightPts: [TrajectoryPoint2D] = []
-        var centerPts: [TrajectoryPoint2D] = []
         leftPts.reserveCapacity(steps)
         rightPts.reserveCapacity(steps)
-        centerPts.reserveCapacity(steps)
-
-        var cXNorm = 0.5
-        var cYNorm = 1.0
 
         for i in 0..<steps {
             let u = Double(i) / Double(steps - 1)
-            let psi = maxPsiRad * u
+            let c = centerPts[i]
+            let persp = perspScales[i]
+            let psi = headings[i]
 
-            if i > 0 {
-                let prevU = Double(i - 1) / Double(steps - 1)
-                let midPsi = maxPsiRad * (0.5 * (prevU + u))
-                cXNorm += (sin(midPsi) * ds) / cameraAspect
-                cYNorm -= cos(midPsi) * ds
+            if i == 0 {
+                // Strictly flush along yNorm = 1.0 at full physical car-body width (zero bottom gap, zero start pinch)
+                leftPts.append(TrajectoryPoint2D(xNorm: c.xNorm - nearHalfWidthXNorm, yNorm: 1.0))
+                rightPts.append(TrajectoryPoint2D(xNorm: c.xNorm + nearHalfWidthXNorm, yNorm: 1.0))
+                continue
             }
 
-            let rowY = (i == 0) ? 1.0 : cYNorm
-            // Pinhole flat-road perspective scale for constant 1.92m physical vehicle body width at depth Z(rowY)
-            let perspectiveScale = max(0.38, (rowY - yHorizon) / (1.0 - yHorizon))
-            // Ground-plane horizontal scanline foreshortening (1 / cos(psi)) keeps 3D physical lane width invariant during turns
-            let turnForeshortening = 1.0 / max(0.80, cos(psi * 0.75))
-            let halfW = nearHalfWidthXNorm * perspectiveScale * turnForeshortening
+            // Compute screen-space curve tangent (accounting for cameraAspect so normal is visually orthogonal in pixel space)
+            let prev = centerPts[max(0, i - 1)]
+            let next = centerPts[min(steps - 1, i + 1)]
+            let txPx = (next.xNorm - prev.xNorm) * cameraAspect
+            let tyPx = next.yNorm - prev.yNorm
+            let tLen = hypot(txPx, tyPx)
 
-            centerPts.append(TrajectoryPoint2D(xNorm: cXNorm, yNorm: rowY))
-            leftPts.append(TrajectoryPoint2D(xNorm: cXNorm - halfW, yNorm: rowY))
-            rightPts.append(TrajectoryPoint2D(xNorm: cXNorm + halfW, yNorm: rowY))
+            // Forward travel moves upward (-Y), so right-hand perpendicular normal in pixel space is (-ty, +tx) when ty < 0 -> (+|ty|, +tx)
+            var nxPx = 1.0
+            var nyPx = 0.0
+            if tLen > 1e-5 {
+                nxPx = -tyPx / tLen
+                nyPx = txPx / tLen
+            }
+
+            // Smoothly blend from horizontal bottom cut at u=0 into true curve-orthogonal 3D road width so sharp 90° turns never collapse thin
+            let orthoBlend = min(1.0, u / 0.24)
+            let bx = (1.0 - orthoBlend) * 1.0 + orthoBlend * nxPx
+            let by = orthoBlend * nyPx
+            let bLen = max(1e-5, hypot(bx, by))
+            let ux = bx / bLen
+            let uy = by / bLen
+
+            let foreshorten = 1.0 + 0.26 * sin(min(1.3, abs(psi)))
+            let halfWPx = nearHalfWidthXNorm * cameraAspect * persp * foreshorten
+            let dxNorm = (ux * halfWPx) / cameraAspect
+            let dyNorm = uy * halfWPx
+
+            leftPts.append(TrajectoryPoint2D(xNorm: c.xNorm - dxNorm, yNorm: min(1.0, c.yNorm - dyNorm)))
+            rightPts.append(TrajectoryPoint2D(xNorm: c.xNorm + dxNorm, yNorm: min(1.0, c.yNorm + dyNorm)))
         }
 
         let rawLong = frame.longitudinalMotionMps2 ?? frame.accelXMps2

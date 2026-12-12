@@ -85,6 +85,68 @@ private enum OverviewFSDMileageMode: String, CaseIterable, Identifiable {
     }
 }
 
+struct SafeAreaTopGlobalYKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+struct ScrollContentTopGlobalYKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+/// Native-matched frosted sticky inline navigation bar + status-bar safe-area blur shield for tabs with custom top headers.
+struct PinnedCollapsedTabBar<Trailing: View>: View {
+    let title: String
+    let scrolledDistance: CGFloat
+    @ViewBuilder var trailing: () -> Trailing
+
+    private var statusShieldOpacity: Double {
+        min(1.0, max(0.0, Double((scrolledDistance - 2.0) / 14.0)))
+    }
+
+    private var barCollapseProgress: Double {
+        min(1.0, max(0.0, Double((scrolledDistance - 24.0) / 24.0)))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .lineLimit(1)
+
+                HStack {
+                    Spacer(minLength: 0)
+                    trailing()
+                }
+                .padding(.horizontal, 16)
+            }
+            .frame(height: 44 * barCollapseProgress)
+            .clipped()
+            .opacity(barCollapseProgress)
+
+            Rectangle()
+                .fill(TetePalette.hairline)
+                .frame(height: 0.6)
+                .opacity(barCollapseProgress)
+        }
+        .frame(maxWidth: .infinity)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .opacity(max(statusShieldOpacity, barCollapseProgress))
+                .ignoresSafeArea(edges: .top)
+        }
+        .allowsHitTesting(barCollapseProgress > 0.55)
+    }
+}
+
 struct OverviewTabView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
@@ -92,6 +154,13 @@ struct OverviewTabView: View {
     @AppStorage("tetefsd.overview.fsdMileageMode") private var fsdMileageModeRaw: String = OverviewFSDMileageMode.vehicleTotal.rawValue
     @State private var showFSDBreakdownNote = false
     @State private var mapRecenterTrigger: Int = 0
+    @State private var safeTopGlobalY: CGFloat = 0
+    @State private var contentTopGlobalY: CGFloat = 0
+
+    private var scrolledDistance: CGFloat {
+        guard safeTopGlobalY > 0 || contentTopGlobalY != 0 else { return 0 }
+        return max(0, (safeTopGlobalY + 6.0) - contentTopGlobalY)
+    }
 
     private var activeFSDMode: OverviewFSDMileageMode {
         OverviewFSDMileageMode(rawValue: fsdMileageModeRaw) ?? .vehicleTotal
@@ -99,26 +168,66 @@ struct OverviewTabView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 13) {
-                    headerBar
-                    vehicleHeroCard
-                    fsdOverviewSection
-                    if !store.drives.isEmpty {
-                        todayAndLatestDriveCard
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(spacing: 13) {
+                        headerBar
+                            .background(alignment: .top) {
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: ScrollContentTopGlobalYKey.self,
+                                        value: geo.frame(in: .global).minY
+                                    )
+                                }
+                                .frame(height: 0)
+                            }
+                        vehicleHeroCard
+                        fsdOverviewSection
+                        if !store.drives.isEmpty {
+                            todayAndLatestDriveCard
+                        }
+                        telemetryGridCard
+                        vehicleMapCard
                     }
-                    telemetryGridCard
-                    vehicleMapCard
+                    .padding(.horizontal, 20)
+                    .padding(.top, 6)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 6)
-                .padding(.bottom, 28)
+                .background(TetePalette.canvas.ignoresSafeArea())
+                .refreshable {
+                    await store.refreshAll()
+                }
+
+                GeometryReader { anchor in
+                    Color.clear.preference(
+                        key: SafeAreaTopGlobalYKey.self,
+                        value: anchor.frame(in: .global).minY
+                    )
+                }
+                .frame(height: 0)
+
+                PinnedCollapsedTabBar(title: "总览", scrolledDistance: scrolledDistance) {
+                    Button {
+                        Task { await store.refreshAll() }
+                    } label: {
+                        Group {
+                            if store.isLoading {
+                                ProgressView().scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            }
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        .frame(width: 30, height: 30)
+                        .background(TetePalette.accentSoft, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .background(TetePalette.canvas.ignoresSafeArea())
+            .onPreferenceChange(SafeAreaTopGlobalYKey.self) { safeTopGlobalY = $0 }
+            .onPreferenceChange(ScrollContentTopGlobalYKey.self) { contentTopGlobalY = $0 }
             .toolbar(.hidden, for: .navigationBar)
-            .refreshable {
-                await store.refreshAll()
-            }
         }
     }
 
@@ -685,17 +794,23 @@ struct OverviewTabView: View {
             }
 
             if let latest = store.drives.first {
+                let avgSpeedKmh: Int? = {
+                    guard latest.durationMin > 0, latest.distanceKm > 0.1 else { return nil }
+                    return Int((latest.distanceKm / (Double(latest.durationMin) / 60.0)).rounded())
+                }()
+
                 NavigationLink {
                     DriveDetailView(drive: latest)
                 } label: {
                     VStack(alignment: .leading, spacing: 10) {
+                        // Top metadata bar: Start time · duration · avg/max speed on left, FSD ratio capsule on right
                         HStack(alignment: .center, spacing: 8) {
                             HStack(spacing: 5) {
                                 Image(systemName: "location.north.line.fill")
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(TetePalette.accent)
-                                Text("\(latest.startDate.formatted(.dateTime.month().day().hour().minute())) · \(String(format: "%.1f km", latest.distanceKm)) · \(latest.durationMin) 分钟")
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                Text(latestDriveMetaSubtitle(latest, avgSpeedKmh: avgSpeedKmh))
+                                    .font(.system(size: 11.8, weight: .medium).monospacedDigit())
                                     .foregroundStyle(TetePalette.textSecondary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
@@ -704,17 +819,20 @@ struct OverviewTabView: View {
                             Spacer(minLength: 6)
 
                             if let pct = latest.fsdPercentage {
-                                Text(String(format: "FSD %.0f%%", pct))
+                                Text(String(format: "FSD %.1f%%", pct))
                                     .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                                     .padding(.horizontal, 8.5)
                                     .padding(.vertical, 3.5)
                                     .background(TetePalette.accentSoft, in: Capsule())
                                     .foregroundStyle(TetePalette.accent)
                                     .fixedSize(horizontal: true, vertical: false)
-                            } else if let s = latest.startSoc, let e = latest.endSoc {
-                                Text("\(s)%→\(e)%")
-                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textSecondary)
+                            } else {
+                                Text("未开遥测")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 3)
+                                    .background(TetePalette.emerald.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(TetePalette.emerald)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
 
@@ -723,29 +841,82 @@ struct OverviewTabView: View {
                                 .foregroundStyle(TetePalette.textTertiary)
                         }
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                Circle()
-                                    .fill(TetePalette.emerald)
-                                    .frame(width: 6, height: 6)
-                                    .offset(y: -1)
-                                Text(latest.startAddress)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(TetePalette.textPrimary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
+                        // Balanced 2-column body: Detailed Start/End Addresses on Left + FSD/Total Mileage & SOC Delta on Right
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                    Circle()
+                                        .fill(TetePalette.emerald)
+                                        .frame(width: 6, height: 6)
+                                        .offset(y: -1)
+                                    Text(latest.startAddress)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(TetePalette.textPrimary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                    Circle()
+                                        .fill(TetePalette.accent)
+                                        .frame(width: 6, height: 6)
+                                        .offset(y: -1)
+                                    Text(latest.endAddress)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(TetePalette.textPrimary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
                             }
-                            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                Circle()
-                                    .fill(TetePalette.accent)
-                                    .frame(width: 6, height: 6)
-                                    .offset(y: -1)
-                                Text(latest.endAddress)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(TetePalette.textPrimary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
+
+                            Spacer(minLength: 6)
+
+                            VStack(alignment: .trailing, spacing: 5) {
+                                if let fsdKm = latest.fsdKm {
+                                    HStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                                        Text(String(format: "FSD %.1f", fsdKm))
+                                            .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(TetePalette.accent)
+                                        Text(String(format: "/ %.1f km", latest.distanceKm))
+                                            .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(TetePalette.textSecondary)
+                                    }
+                                } else {
+                                    Text(String(format: "%.1f km", latest.distanceKm))
+                                        .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(TetePalette.textPrimary)
+                                }
+
+                                if let s = latest.startSoc, let e = latest.endSoc {
+                                    let delta = e - s
+                                    HStack(spacing: 4) {
+                                        Text("\(s)% → \(e)%")
+                                            .font(.system(size: 11.8, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(TetePalette.textSecondary)
+                                        if delta != 0 {
+                                            Text(String(format: "(%+d%%)", delta))
+                                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                                .foregroundStyle(TetePalette.textTertiary)
+                                        }
+                                    }
+                                } else if let maxSpd = latest.speedMaxKmh, maxSpd > 0 {
+                                    Text("极速 \(maxSpd) km/h")
+                                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(TetePalette.textSecondary)
+                                }
                             }
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        if let pct = latest.fsdPercentage {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(TetePalette.card)
+                                    Capsule()
+                                        .fill(TetePalette.accent)
+                                        .frame(width: geo.size.width * CGFloat(min(100.0, max(0.0, pct))) / 100.0)
+                                }
+                            }
+                            .frame(height: 4.5)
                         }
                     }
                     .padding(13)
@@ -758,6 +929,14 @@ struct OverviewTabView: View {
         .surfaceCard(padding: 15)
     }
 
+    private func latestDriveMetaSubtitle(_ drive: DriveRecord, avgSpeedKmh: Int?) -> String {
+        let base = "\(drive.startDate.formatted(.dateTime.month().day().hour().minute())) · \(drive.durationMin) 分钟"
+        if let avgSpeedKmh, avgSpeedKmh > 0 {
+            return "\(base) · 均速 \(avgSpeedKmh) km/h"
+        }
+        return base
+    }
+
     private var telemetryGridCard: some View {
         let ov = store.overview
         return VStack(spacing: 12) {
@@ -768,52 +947,87 @@ struct OverviewTabView: View {
 
             if let latestCharge = store.charges.first {
                 let costInfo = store.resolvedCost(for: latestCharge)
+                let tier = costInfo?.chargerTier ?? latestCharge.detectedChargerTier
+                let tierBadge: String = {
+                    if let info = costInfo, info.source == .homeTimeOfUse {
+                        return info.rateDetailLabel
+                    }
+                    return tier.shortTitle
+                }()
+                let tierColor: Color = {
+                    switch tier {
+                    case .homeAC: return TetePalette.emerald
+                    case .fastDC: return TetePalette.accent
+                    case .supercharger: return Color.red
+                    }
+                }()
+
                 NavigationLink {
                     ChargeDetailView(charge: latestCharge)
                 } label: {
                     HStack(alignment: .center, spacing: 10) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(TetePalette.emerald.opacity(0.14))
-                                .frame(width: 36, height: 36)
+                                .fill(tierColor.opacity(0.14))
+                                .frame(width: 38, height: 38)
                             Image(systemName: "bolt.fill")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(TetePalette.emerald)
+                                .font(.system(size: 14.5, weight: .bold))
+                                .foregroundStyle(tierColor)
                         }
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text("最近一次补能")
+                        // Symmetric 3-row Left Column matching the 3-row Right Column 1:1
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(alignment: .center, spacing: 5) {
+                                Text("最近补能")
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(TetePalette.emerald)
-                                Text(latestCharge.startDate.formatted(.dateTime.month().day().hour().minute()))
-                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .foregroundStyle(tierColor)
+
+                                Text(tierBadge)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(tierColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.8)
+                                    .background(tierColor.opacity(0.14), in: Capsule())
+                                    .fixedSize(horizontal: true, vertical: false)
+
+                                if let costInfo {
+                                    Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
+                                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(TetePalette.textTertiary)
+                                        .lineLimit(1)
+                                }
                             }
+
                             Text(latestCharge.address.isEmpty ? "充电站点" : latestCharge.address)
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(TetePalette.textPrimary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
+
+                            Text(overviewChargeTimeAndDuration(latestCharge))
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
 
                         Spacer(minLength: 6)
 
-                        VStack(alignment: .trailing, spacing: 3) {
+                        VStack(alignment: .trailing, spacing: 4.5) {
                             HStack(spacing: 4) {
-                                Text(String(format: "+%.1f kWh", latestCharge.energyAddedKwh))
-                                    .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                                Text(String(format: "+%.2f kWh", latestCharge.energyAddedKwh))
+                                    .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(TetePalette.emerald)
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(TetePalette.textTertiary)
                             }
                             Text("\(latestCharge.startSoc)% → \(latestCharge.endSoc)%")
-                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(TetePalette.textSecondary)
                             if let costInfo {
                                 Text(String(format: "¥%.2f", costInfo.totalCost))
-                                    .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(TetePalette.textPrimary)
                             }
                         }
@@ -825,6 +1039,34 @@ struct OverviewTabView: View {
                 .buttonStyle(PressableScaleStyle())
             }
         }
+    }
+
+    private func overviewChargeTimeAndDuration(_ chg: ChargeRecord) -> String {
+        let cal = Calendar.current
+        let startFmt = DateFormatter()
+        startFmt.locale = Locale(identifier: "zh_CN")
+        startFmt.dateFormat = "MM月dd日 HH:mm"
+        let startStr = startFmt.string(from: chg.startDate)
+
+        let durText: String = {
+            let mins = max(0, chg.durationMin)
+            guard mins > 0 else { return "" }
+            if mins >= 60 {
+                let h = mins / 60
+                let m = mins % 60
+                return m > 0 ? " · \(h)h\(m)m" : " · \(h)h"
+            }
+            return " · \(mins)分钟"
+        }()
+
+        let resolvedEnd = chg.endDate ?? (chg.durationMin > 0 ? chg.startDate.addingTimeInterval(Double(chg.durationMin) * 60.0) : nil)
+        guard let end = resolvedEnd else {
+            return "\(startStr) ~ 充电中\(durText)"
+        }
+        let endFmt = DateFormatter()
+        endFmt.locale = Locale(identifier: "zh_CN")
+        endFmt.dateFormat = cal.isDate(chg.startDate, inSameDayAs: end) ? "HH:mm" : "MM/dd HH:mm"
+        return "\(startStr) - \(endFmt.string(from: end))\(durText)"
     }
 
     private var vehicleMapCard: some View {
