@@ -354,3 +354,264 @@ public struct FSDChartItem: Identifiable, Equatable, Sendable {
         self.fsdPercentage = fsdPercentage
     }
 }
+
+// MARK: - Multi-Trip Date/Time Window & Aggregated FSD Collection Engine
+
+public enum MultiDriveQuickRange: String, CaseIterable, Identifiable, Sendable {
+    case daily = "daily"
+    case last7Days = "last7Days"
+    case last30Days = "last30Days"
+    case thisMonth = "thisMonth"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .daily: return "每日"
+        case .last7Days: return "近七天"
+        case .last30Days: return "近一月"
+        case .thisMonth: return "当月"
+        case .custom: return "自定义"
+        }
+    }
+
+    public static var quickPresetCases: [MultiDriveQuickRange] {
+        [.daily, .last7Days, .last30Days, .thisMonth]
+    }
+
+    /// Resolves exact inclusive `[startDate, endDate]` bounds for a quick preset.
+    public func resolveWindow(
+        referenceNow: Date = Date(),
+        dailyAnchor: Date? = nil,
+        calendar: Calendar = .current
+    ) -> (start: Date, end: Date) {
+        let nowDayStart = calendar.startOfDay(for: referenceNow)
+        let nowDayEnd = calendar.date(byAdding: DateComponents(day: 1, second: -1), to: nowDayStart) ?? referenceNow
+
+        switch self {
+        case .daily:
+            let anchor = dailyAnchor ?? referenceNow
+            let dayStart = calendar.startOfDay(for: anchor)
+            let dayEnd = calendar.date(byAdding: DateComponents(day: 1, second: -1), to: dayStart) ?? anchor
+            return (dayStart, dayEnd)
+        case .last7Days:
+            let start = calendar.date(byAdding: .day, value: -6, to: nowDayStart) ?? nowDayStart
+            return (start, nowDayEnd)
+        case .last30Days:
+            let start = calendar.date(byAdding: .day, value: -29, to: nowDayStart) ?? nowDayStart
+            return (start, nowDayEnd)
+        case .thisMonth:
+            let comps = calendar.dateComponents([.year, .month], from: referenceNow)
+            let monthStart = calendar.date(from: DateComponents(year: comps.year, month: comps.month, day: 1, hour: 0, minute: 0, second: 0)) ?? nowDayStart
+            return (monthStart, nowDayEnd)
+        case .custom:
+            return (nowDayStart, nowDayEnd)
+        }
+    }
+}
+
+public enum MultiDriveScopeFilter: String, CaseIterable, Identifiable, Sendable {
+    case postActivation = "postActivation"
+    case fsdTrackedOnly = "fsdTrackedOnly"
+    case allInRange = "allInRange"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .postActivation: return "开通FSD后"
+        case .fsdTrackedOnly: return "仅含FSD遥测"
+        case .allInRange: return "区间全部"
+        }
+    }
+}
+
+public struct MultiDriveCollectionSummary: Equatable, Sendable {
+    public let startDate: Date
+    public let endDate: Date
+    public let matchedDrives: [DriveRecord]
+    public let totalDrives: Int
+    public let trackedDrives: Int
+    public let highFsdDrivesCount: Int
+    public let totalDistanceKm: Double
+    public let trackedDistanceKm: Double
+    public let fsdKm: Double
+    public let manualKm: Double
+    public let untrackedKm: Double
+    public let fsdPercentage: Double?
+    public let overallFsdSharePercentage: Double
+    public let totalDurationMin: Int
+    public let avgSpeedKmh: Double
+    public let maxSpeedKmh: Int
+    public let estimatedEnergyKwh: Double
+    public let avgWhPerKm: Double
+    public let totalSocConsumed: Int
+    public let totalConsumedRatedRangeKm: Double
+    public let rangeAchievementPct: Double?
+    public let totalAscentMeters: Int
+    public let totalDescentMeters: Int
+    public let avgOutsideTempC: Double?
+    public let longestDriveKm: Double
+    public let highestSingleFsdKm: Double
+    public let activeDaysCount: Int
+    public let avgDailyKm: Double
+    public let fsdVersions: [String]
+}
+
+extension FSDAnalyticsAggregator {
+    /// Filters and aggregates all drives inside `[startDate ... endDate]` into a unified FSD, energy, speed, elevation, and route summary collection.
+    public static func summarizeMultiDriveRange(
+        drives: [DriveRecord],
+        startDate rawStart: Date,
+        endDate rawEnd: Date,
+        scope: MultiDriveScopeFilter = .postActivation,
+        activatedAt: Date? = nil,
+        baselineEfficiencyWhPerKm: Double? = nil,
+        calendar: Calendar = .current
+    ) -> MultiDriveCollectionSummary {
+        let lower = min(rawStart, rawEnd)
+        let upper = max(rawStart, rawEnd)
+        let effBase = (baselineEfficiencyWhPerKm ?? 148.0) > 50 ? (baselineEfficiencyWhPerKm ?? 148.0) : 148.0
+
+        let matched = drives.filter { drv in
+            guard drv.startDate >= lower && drv.startDate <= upper else { return false }
+            switch scope {
+            case .postActivation:
+                if let activatedAt, drv.fsdEra(activatedAt: activatedAt) == .preFSD {
+                    return false
+                }
+                return true
+            case .fsdTrackedOnly:
+                return drv.fsdPercentage != nil
+            case .allInRange:
+                return true
+            }
+        }
+        .sorted { $0.startDate > $1.startDate }
+
+        var totalKm = 0.0
+        var trackedKm = 0.0
+        var fsdKm = 0.0
+        var trackedCount = 0
+        var highFsdCount = 0
+        var totalDurMin = 0
+        var totalElapsedHours = 0.0
+        var maxSpd = 0
+        var totalEnergyKwh = 0.0
+        var totalSocDelta = 0
+        var consumedRangeSum = 0.0
+        var rangeValidDistanceSum = 0.0
+        var ascentSum = 0
+        var descentSum = 0
+        var tempWeightedSum = 0.0
+        var tempWeightTotal = 0.0
+        var longestKm = 0.0
+        var maxSingleFsdKm = 0.0
+        var activeDayKeys = Set<String>()
+        var versionSet = Set<String>()
+        var orderedVersions: [String] = []
+
+        for d in matched {
+            totalKm += d.distanceKm
+            totalDurMin += d.durationMin
+            longestKm = max(longestKm, d.distanceKm)
+            maxSpd = max(maxSpd, d.speedMaxKmh ?? 0)
+
+            let drvHours: Double = {
+                if let end = d.endDate {
+                    let sec = end.timeIntervalSince(d.startDate)
+                    if sec > 20 { return sec / 3600.0 }
+                }
+                return Double(max(0, d.durationMin)) / 60.0
+            }()
+            totalElapsedHours += drvHours
+
+            if let fKm = d.fsdKm {
+                let clampedFsd = min(d.distanceKm, max(0, fKm))
+                trackedCount += 1
+                trackedKm += d.distanceKm
+                fsdKm += clampedFsd
+                maxSingleFsdKm = max(maxSingleFsdKm, clampedFsd)
+            }
+            if let pct = d.fsdPercentage, pct >= 90.0 {
+                highFsdCount += 1
+            }
+
+            if let s = d.startSoc, let e = d.endSoc, s > e {
+                totalSocDelta += (s - e)
+            }
+
+            if let sr = d.startRatedRangeKm, let er = d.endRatedRangeKm, sr > er + 0.05 {
+                let cr = sr - er
+                consumedRangeSum += cr
+                rangeValidDistanceSum += d.distanceKm
+                totalEnergyKwh += (cr * effBase) / 1000.0
+            } else {
+                totalEnergyKwh += (d.distanceKm * effBase) / 1000.0
+            }
+
+            ascentSum += max(0, d.ascentMeters ?? 0)
+            descentSum += max(0, d.descentMeters ?? 0)
+
+            if let t = d.outsideTempAvg {
+                let w = max(0.5, d.distanceKm)
+                tempWeightedSum += t * w
+                tempWeightTotal += w
+            }
+
+            let c = calendar.dateComponents([.year, .month, .day], from: d.startDate)
+            activeDayKeys.insert("\(c.year ?? 0)-\(c.month ?? 0)-\(c.day ?? 0)")
+
+            if let badge = d.formattedFSDVersionBadge, !versionSet.contains(badge) {
+                versionSet.insert(badge)
+                orderedVersions.append(badge)
+            }
+        }
+
+        let manualKm = max(0, trackedKm - fsdKm)
+        let untrackedKm = max(0, totalKm - trackedKm)
+        let fsdPct: Double? = trackedKm > 0.01 ? min(100.0, max(0.0, (fsdKm / trackedKm) * 100.0)) : nil
+        let overallShare = totalKm > 0.01 ? min(100.0, max(0.0, (fsdKm / totalKm) * 100.0)) : 0.0
+        let avgSpeed = totalElapsedHours > 0.02 ? (totalKm / totalElapsedHours) : 0.0
+        let avgWhPerKm = totalKm > 0.05 ? (totalEnergyKwh * 1000.0 / totalKm) : 0.0
+        let rangeAch: Double? = (consumedRangeSum >= 0.8 && rangeValidDistanceSum >= 0.5)
+            ? min(199.0, max(10.0, (rangeValidDistanceSum / consumedRangeSum) * 100.0))
+            : nil
+        let avgTemp: Double? = tempWeightTotal > 0 ? (tempWeightedSum / tempWeightTotal) : nil
+        let activeDays = activeDayKeys.count
+        let avgDaily = activeDays > 0 ? (totalKm / Double(activeDays)) : 0.0
+
+        return MultiDriveCollectionSummary(
+            startDate: lower,
+            endDate: upper,
+            matchedDrives: matched,
+            totalDrives: matched.count,
+            trackedDrives: trackedCount,
+            highFsdDrivesCount: highFsdCount,
+            totalDistanceKm: totalKm,
+            trackedDistanceKm: trackedKm,
+            fsdKm: fsdKm,
+            manualKm: manualKm,
+            untrackedKm: untrackedKm,
+            fsdPercentage: fsdPct,
+            overallFsdSharePercentage: overallShare,
+            totalDurationMin: totalDurMin,
+            avgSpeedKmh: avgSpeed,
+            maxSpeedKmh: maxSpd,
+            estimatedEnergyKwh: totalEnergyKwh,
+            avgWhPerKm: avgWhPerKm,
+            totalSocConsumed: totalSocDelta,
+            totalConsumedRatedRangeKm: consumedRangeSum,
+            rangeAchievementPct: rangeAch,
+            totalAscentMeters: ascentSum,
+            totalDescentMeters: descentSum,
+            avgOutsideTempC: avgTemp,
+            longestDriveKm: longestKm,
+            highestSingleFsdKm: maxSingleFsdKm,
+            activeDaysCount: activeDays,
+            avgDailyKm: avgDaily,
+            fsdVersions: orderedVersions
+        )
+    }
+}

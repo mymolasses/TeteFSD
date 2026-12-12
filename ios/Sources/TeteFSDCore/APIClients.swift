@@ -153,6 +153,55 @@ public actor GrafanaClient {
         return try GrafanaDecoder.decodeTrackPoints(from: data, refId: "track")
     }
 
+    /// Fetches GPS speed trajectories for up to hundreds of drives in a SINGLE PostgreSQL query, adaptively striding intermediate points while preserving exact start, end, and peak-speed coordinates of every trip.
+    public func fetchMultiDriveTracks(config: AppConfiguration, driveIDs: [Int]) async throws -> [Int: [DriveTrackPoint]] {
+        let uniqueIDs = Array(Set(driveIDs.filter { $0 > 0 })).sorted().suffix(240)
+        guard !uniqueIDs.isEmpty else { return [:] }
+        let cid = config.carID
+        let idCSV = uniqueIDs.map(String.init).joined(separator: ",")
+        let stride = uniqueIDs.count <= 8 ? 1 : min(12, max(2, uniqueIDs.count / 5))
+
+        let sql: String
+        if stride <= 1 {
+            sql = """
+                SELECT drive_id, id, date, latitude, longitude, COALESCE(speed, 0) AS speed,
+                       COALESCE(power, 0) AS power, COALESCE(battery_level, 0) AS battery_level,
+                       odometer, elevation, outside_temp, rated_battery_range_km
+                FROM positions
+                WHERE car_id = \(cid) AND drive_id IN (\(idCSV))
+                  AND latitude IS NOT NULL AND longitude IS NOT NULL
+                ORDER BY drive_id ASC, date ASC;
+                """
+        } else {
+            sql = """
+                WITH ranked AS (
+                  SELECT drive_id, id, date, latitude, longitude,
+                         COALESCE(speed, 0) AS speed,
+                         COALESCE(power, 0) AS power,
+                         COALESCE(battery_level, 0) AS battery_level,
+                         odometer, elevation, outside_temp, rated_battery_range_km,
+                         ROW_NUMBER() OVER (PARTITION BY drive_id ORDER BY date ASC) AS rn,
+                         COUNT(*) OVER (PARTITION BY drive_id) AS cnt,
+                         MAX(COALESCE(speed, 0)) OVER (PARTITION BY drive_id) AS peak_spd
+                  FROM positions
+                  WHERE car_id = \(cid) AND drive_id IN (\(idCSV))
+                    AND latitude IS NOT NULL AND longitude IS NOT NULL
+                )
+                SELECT drive_id, id, date, latitude, longitude, speed, power, battery_level,
+                       odometer, elevation, outside_temp, rated_battery_range_km
+                FROM ranked
+                WHERE rn = 1 OR rn = cnt OR speed = peak_spd OR (rn % \(stride)) = 0
+                ORDER BY drive_id ASC, date ASC;
+                """
+        }
+
+        let data = try await executeQueries(
+            config: config,
+            queries: [makeQuery(refId: "multitrack", uid: config.datasourceUID, sql: sql)]
+        )
+        return try GrafanaDecoder.decodeMultiDriveTracks(from: data, refId: "multitrack")
+    }
+
     public func fetchCharges(config: AppConfiguration, limit: Int = 40) async throws -> [ChargeRecord] {
         let cid = config.carID
         let sql = """

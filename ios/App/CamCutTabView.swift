@@ -15,12 +15,16 @@ final class CamCutStudioViewModel: ObservableObject {
     @Published var selectedEventID: String?
     @Published var clipGroups: [DashcamEventClipGroup] = []
     @Published var selectedGroupID: String?
+    @Published var isMultiSegmentMode: Bool = false
+    @Published var selectedSegmentIDs: [String] = []
+    @Published var segmentTimelines: [DashcamSEIParser.StitchedSegmentTimeline] = []
     @Published var multiCamLayout: DashcamMultiCamLayout = .single
     @Published var slotAngles: [DashcamCameraAngle] = [.front]
 
     @Published var seiFrames: [DashcamSEIFrame] = []
     @Published var eventMarkers: [DashcamEventMarker] = []
     @Published var isDemoMode: Bool = true
+    @Published var isBuiltInRealSampleMode: Bool = false
     @Published var isParsingSEI: Bool = false
     @Published var singleCameraAspectRatio: CGFloat = 1448.0 / 938.0
 
@@ -39,6 +43,7 @@ final class CamCutStudioViewModel: ObservableObject {
     // Up to 4 hardware-decoded synchronized AVPlayers (one per active layout slot)
     let slotPlayers: [AVPlayer] = [AVPlayer(), AVPlayer(), AVPlayer(), AVPlayer()]
 
+    private var stitchedCompositionsByAngle: [DashcamCameraAngle: AVAsset] = [:]
     private var slotStatusObservers: [NSKeyValueObservation?] = [nil, nil, nil, nil]
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
@@ -72,11 +77,53 @@ final class CamCutStudioViewModel: ObservableObject {
         return clipGroups.first(where: { $0.id == id }) ?? clipGroups.first
     }
 
+    /// Chronologically ordered segments currently active in the timeline (1 segment in normal mode, 2..8 segments in multi-stitch mode).
+    var activeStitchedSegments: [DashcamEventClipGroup] {
+        let matched = clipGroups
+            .filter { selectedSegmentIDs.contains($0.id) }
+            .sorted { $0.timestampKey < $1.timestampKey }
+        if !matched.isEmpty {
+            return matched
+        }
+        if let grp = activeGroup {
+            return [grp]
+        }
+        return []
+    }
+
+    var nextAdjacentSegmentToStitch: DashcamEventClipGroup? {
+        let current = activeStitchedSegments
+        guard let lastSeg = current.last else { return nil }
+        let chronological = clipGroups.sorted { $0.timestampKey < $1.timestampKey }
+        guard let idx = chronological.firstIndex(where: { $0.id == lastSeg.id }),
+              idx + 1 < chronological.count else {
+            return nil
+        }
+        return chronological[idx + 1]
+    }
+
+    var segmentBoundaryMarkersSec: [Double] {
+        guard segmentTimelines.count > 1 else { return [] }
+        return Array(segmentTimelines.dropFirst().map(\.timelineStartSec))
+    }
+
+    func liveRecordingDate(at playbackTimeSec: Double) -> Date? {
+        DashcamSEIParser.resolveLiveRecordingDate(
+            at: playbackTimeSec,
+            timelines: segmentTimelines,
+            fallbackClipDate: activeClipDate
+        )
+    }
+
     var availableAnglesForPicker: [DashcamCameraAngle] {
         if isDemoMode {
             return DashcamCameraAngle.allCases
         }
-        let angles = activeGroup?.availableAngles ?? []
+        var unionSet = Set<DashcamCameraAngle>()
+        for seg in activeStitchedSegments {
+            for a in seg.availableAngles { unionSet.insert(a) }
+        }
+        let angles = DashcamCameraAngle.allCases.filter { unionSet.contains($0) }
         return angles.isEmpty ? [.front] : angles
     }
 
@@ -92,9 +139,43 @@ final class CamCutStudioViewModel: ObservableObject {
     }
 
     func videoURL(forSlot index: Int) -> URL? {
-        guard !isDemoMode, let grp = activeGroup else { return nil }
+        guard !isDemoMode, let grp = activeStitchedSegments.first ?? activeGroup else { return nil }
         let chosen = angle(forSlot: index)
         return grp.cameraURLs[chosen] ?? grp.primaryURL
+    }
+
+    func slotSegmentSources(forSlot index: Int) -> [CamCutSegmentSource] {
+        guard !isDemoMode else { return [] }
+        let chosen = angle(forSlot: index)
+        let segs = activeStitchedSegments
+        guard !segs.isEmpty else { return [] }
+
+        var sources: [CamCutSegmentSource] = []
+        var fallbackCursor = 0.0
+        for seg in segs {
+            guard let url = seg.cameraURLs[chosen] ?? seg.primaryURL else { continue }
+            if let tl = segmentTimelines.first(where: { $0.segmentID == seg.id }) {
+                sources.append(
+                    CamCutSegmentSource(
+                        url: url,
+                        timelineStartSec: tl.timelineStartSec,
+                        durationSec: tl.durationSec
+                    )
+                )
+                fallbackCursor = tl.timelineStartSec + tl.durationSec
+            } else {
+                let d = max(1.0, durationSec / Double(max(1, segs.count)))
+                sources.append(
+                    CamCutSegmentSource(
+                        url: url,
+                        timelineStartSec: fallbackCursor,
+                        durationSec: d
+                    )
+                )
+                fallbackCursor += d
+            }
+        }
+        return sources
     }
 
     func loadBuiltInDemo() {
@@ -102,7 +183,31 @@ final class CamCutStudioViewModel: ObservableObject {
         folderScanTask?.cancel()
         stopPlayback()
         releaseSecurityScope()
+        stitchedCompositionsByAngle = [:]
+
+        // Check if real multi-cam FSD sample clips are bundled in Payload/TeteFSD.app/DemoClips/ (local & iCloud IPA)
+        if let demoDir = Bundle.main.resourceURL?.appendingPathComponent("DemoClips", isDirectory: true),
+           FileManager.default.fileExists(atPath: demoDir.path) {
+            let scanned = Self.collectTeslaCamFiles(in: demoDir, maxDepth: 4)
+            let realSampleEvents = DashcamSEIParser.scanTeslaCamUSB(
+                urls: scanned.mp4s,
+                eventJSONByFolder: scanned.eventJSONs
+            )
+            if let firstSample = realSampleEvents.first, !firstSample.segments.isEmpty {
+                let daytimePreferred = realSampleEvents.first(where: { $0.id.contains("2026-12-06") }) ?? firstSample
+                isDemoMode = false
+                isBuiltInRealSampleMode = true
+                usbEvents = realSampleEvents
+                selectedCategoryFilter = nil
+                isMultiSegmentMode = false
+                selectUSBEvent(daytimePreferred)
+                return
+            }
+        }
+
+        // Fallback procedural demo when built on public GitHub CI without personal road footage
         isDemoMode = true
+        isBuiltInRealSampleMode = false
         isParsingSEI = false
         singleCameraAspectRatio = 1448.0 / 938.0
         usbEvents = []
@@ -110,9 +215,12 @@ final class CamCutStudioViewModel: ObservableObject {
         selectedEventID = nil
         clipGroups = []
         selectedGroupID = nil
+        isMultiSegmentMode = false
+        selectedSegmentIDs = []
         multiCamLayout = .single
         slotAngles = multiCamLayout.defaultAssignments(availableAngles: DashcamCameraAngle.allCases)
 
+        let demoStartDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp("2026-12-12_20-35-27")
         let demo = DashcamSEIParser.demoFrames(durationSec: 36.0)
         seiFrames = demo
         eventMarkers = DashcamSEIParser.detectEvents(in: demo)
@@ -121,7 +229,15 @@ final class CamCutStudioViewModel: ObservableObject {
         trimEndSec = 36.0
         currentTimeSec = 19.6
         lastExportedURL = nil
-        activeClipDate = nil
+        activeClipDate = demoStartDate
+        segmentTimelines = [
+            DashcamSEIParser.StitchedSegmentTimeline(
+                segmentID: "demo",
+                timelineStartSec: 0.0,
+                durationSec: 36.0,
+                clipStartDate: demoStartDate
+            )
+        ]
         activeClipSoftwareTag = nil
     }
 
@@ -178,6 +294,7 @@ final class CamCutStudioViewModel: ObservableObject {
             }
 
             self.isDemoMode = false
+            self.isBuiltInRealSampleMode = false
             self.usbEvents = events
             self.selectedCategoryFilter = nil
 
@@ -212,16 +329,85 @@ final class CamCutStudioViewModel: ObservableObject {
     ) {
         selectedEventID = event.id
         clipGroups = event.segments
+        isMultiSegmentMode = false
         guard let targetSeg = event.defaultSegment ?? event.segments.last else { return }
-        if targetSeg.availableAngles.count >= 3 && multiCamLayout == .single {
+
+        // If this event's metadata indicates R->D reverse demo or multi-segment demo, set helpful initial layout/stitching!
+        let subtitleHint = event.subtitle
+        if subtitleHint.contains("R→D") || subtitleHint.contains("倒车") {
+            if targetSeg.cameraURLs[.back] != nil {
+                multiCamLayout = .pipTopRight
+            }
+        } else if targetSeg.availableAngles.count >= 3 && multiCamLayout == .single {
             multiCamLayout = .tripleBlindSpot
         }
+
+        if isBuiltInRealSampleMode && event.segments.count >= 2 && subtitleHint.contains("拼接") {
+            isMultiSegmentMode = true
+            selectedGroupID = event.segments[0].id
+            selectedSegmentIDs = event.segments.map(\.id)
+            loadActiveStitchedSegments { msg, isErr in
+                onToast?(customSummaryToast ?? msg, isErr)
+            }
+            return
+        }
+
         selectClipGroup(targetSeg) { msg, isErr in
             if let summary = customSummaryToast, !isErr {
                 onToast?(summary, false)
             } else {
                 onToast?(msg, isErr)
             }
+        }
+    }
+
+    func importPickedVideos(fileURLs: [URL], isSecurityScoped: Bool, onToast: @escaping (String, Bool) -> Void) {
+        guard !fileURLs.isEmpty else { return }
+        if fileURLs.count == 1, let single = fileURLs.first {
+            importSingleVideo(fileURL: single, isSecurityScoped: isSecurityScoped, onToast: onToast)
+            return
+        }
+
+        parseTask?.cancel()
+        folderScanTask?.cancel()
+        stopPlayback()
+        releaseSecurityScope()
+        if isSecurityScoped, let first = fileURLs.first, first.startAccessingSecurityScopedResource() {
+            activeSecurityScopedURL = first
+        }
+
+        // Group picked multi-files by timestamp prefix and sort chronologically (oldest -> newest) for seamless multi-minute stitching!
+        let groups = DashcamSEIParser.groupDirectoryClips(urls: fileURLs).sorted { $0.timestampKey < $1.timestampKey }
+        guard let first = groups.first else {
+            releaseSecurityScope()
+            onToast("未能识别所选视频文件", true)
+            return
+        }
+
+        isDemoMode = false
+        isBuiltInRealSampleMode = false
+        usbEvents = []
+        selectedCategoryFilter = nil
+        selectedEventID = nil
+        clipGroups = groups
+        selectedGroupID = first.id
+
+        let maxAngles = groups.map { $0.availableAngles.count }.max() ?? 1
+        if maxAngles >= 3 {
+            multiCamLayout = .tripleBlindSpot
+        } else if maxAngles == 2 {
+            multiCamLayout = .pipTopRight
+        } else {
+            multiCamLayout = .single
+        }
+
+        if groups.count >= 2 {
+            isMultiSegmentMode = true
+            selectedSegmentIDs = Array(groups.prefix(8).map(\.id))
+            loadActiveStitchedSegments(onToast: onToast)
+        } else {
+            isMultiSegmentMode = false
+            selectClipGroup(first, onToast: onToast)
         }
     }
 
@@ -241,33 +427,109 @@ final class CamCutStudioViewModel: ObservableObject {
             return
         }
         isDemoMode = false
+        isBuiltInRealSampleMode = false
         usbEvents = []
         selectedCategoryFilter = nil
         selectedEventID = nil
         clipGroups = [first]
+        isMultiSegmentMode = false
         multiCamLayout = .single
         selectClipGroup(first, onToast: onToast)
     }
 
+    func toggleMultiSegmentMode(onToast: ((String, Bool) -> Void)? = nil) {
+        isMultiSegmentMode.toggle()
+        if !isMultiSegmentMode {
+            // Collapse back to the first/current segment cleanly
+            if let primary = activeStitchedSegments.first ?? activeGroup {
+                selectClipGroup(primary, onToast: onToast)
+            }
+        } else if let cur = activeGroup {
+            selectedSegmentIDs = [cur.id]
+            onToast?("已开启多段拼接：点击下方多个 1 分钟分段即可无缝连成一条时间轴剪辑", false)
+        }
+    }
+
+    func stitchNextAdjacentSegment(onToast: ((String, Bool) -> Void)? = nil) {
+        guard let nextSeg = nextAdjacentSegmentToStitch else { return }
+        var ids = activeStitchedSegments.map(\.id)
+        guard ids.count < 8 else {
+            onToast?("单次最多连续拼接 8 段视频", true)
+            return
+        }
+        if !ids.contains(nextSeg.id) {
+            ids.append(nextSeg.id)
+        }
+        isMultiSegmentMode = true
+        selectedSegmentIDs = ids
+        loadActiveStitchedSegments(onToast: onToast)
+    }
+
+    func handleSegmentTap(_ segment: DashcamEventClipGroup, onToast: ((String, Bool) -> Void)? = nil) {
+        if !isMultiSegmentMode {
+            selectClipGroup(segment, onToast: onToast)
+            return
+        }
+
+        var currentSet = Set(selectedSegmentIDs)
+        if currentSet.contains(segment.id) {
+            guard currentSet.count > 1 else {
+                onToast?("多段拼接模式下至少需保留 1 段视频", false)
+                return
+            }
+            currentSet.remove(segment.id)
+        } else {
+            guard currentSet.count < 8 else {
+                onToast?("单次最多支持同时拼接 8 段（8 分钟）高清视频", true)
+                return
+            }
+            currentSet.insert(segment.id)
+        }
+
+        let ordered = clipGroups
+            .filter { currentSet.contains($0.id) }
+            .sorted { $0.timestampKey < $1.timestampKey }
+            .map(\.id)
+        selectedSegmentIDs = ordered
+        if let firstID = ordered.first {
+            selectedGroupID = firstID
+        }
+        loadActiveStitchedSegments(onToast: onToast)
+    }
+
     func selectClipGroup(_ group: DashcamEventClipGroup, onToast: ((String, Bool) -> Void)? = nil) {
+        selectedGroupID = group.id
+        selectedSegmentIDs = [group.id]
+        loadActiveStitchedSegments(onToast: onToast)
+    }
+
+    private func loadActiveStitchedSegments(onToast: ((String, Bool) -> Void)? = nil) {
+        let segments = activeStitchedSegments
+        guard let firstGroup = segments.first else { return }
+
         parseTask?.cancel()
         stopPlayback()
-        selectedGroupID = group.id
-        if group.availableAngles.count <= 1 {
+        stitchedCompositionsByAngle = [:]
+        selectedGroupID = firstGroup.id
+
+        let unionAngles = availableAnglesForPicker
+        if unionAngles.count <= 1 {
             multiCamLayout = .single
         }
-        slotAngles = multiCamLayout.defaultAssignments(availableAngles: group.availableAngles)
+        slotAngles = multiCamLayout.defaultAssignments(availableAngles: unionAngles)
         lastExportedURL = nil
 
-        configurePlayers()
+        if segments.count == 1 {
+            configurePlayers()
+        }
 
-        guard let seiSourceURL = group.cameraURLs[.front] ?? group.primaryURL else { return }
-        let displayURL = videoURL(forSlot: 0) ?? seiSourceURL
-        let expectedGroupID = group.id
+        let expectedSignature = segments.map(\.id).joined(separator: "|")
+        let firstDisplayURL = videoURL(forSlot: 0) ?? firstGroup.cameraURLs[.front] ?? firstGroup.primaryURL
+        guard let firstDisplayURL else { return }
         isParsingSEI = true
 
         parseTask = Task {
-            let displayAsset = AVURLAsset(url: displayURL)
+            let displayAsset = AVURLAsset(url: firstDisplayURL)
             var resolvedAspect: CGFloat = 1448.0 / 938.0
             if let vTrack = (try? await displayAsset.loadTracks(withMediaType: .video))?.first,
                let natSize = try? await vTrack.load(.naturalSize),
@@ -279,54 +541,140 @@ final class CamCutStudioViewModel: ObservableObject {
                 }
             }
 
-            let seiAsset = AVURLAsset(url: seiSourceURL)
-            let dur = (try? await seiAsset.load(.duration)).map(CMTimeGetSeconds) ?? 60.0
-            let validDur = (dur.isFinite && dur > 0.2) ? dur : 60.0
-
-            // Extract clip recording timestamp from TeslaCam filename or file metadata + check MP4 software metadata atom
-            let fileCreation = (try? seiSourceURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
-            let parsedClipDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(group.timestampKey)
-                ?? TeslaFirmwareFSDMapper.parseDashcamTimestamp(seiSourceURL.lastPathComponent)
-                ?? fileCreation
-
             var extractedSW: String?
-            if let metaItems = try? await seiAsset.load(.metadata) {
-                for item in metaItems {
-                    if let str = try? await item.load(.stringValue),
-                       str.range(of: #"^202\d\.\d+(\.\d+)*"#, options: .regularExpression) != nil {
-                        extractedSW = TeslaFirmwareFSDMapper.cleanFirmwareToken(str)
-                        break
+            var perSegmentInputs: [(segmentID: String, durationSec: Double, clipStartDate: Date?, frames: [DashcamSEIFrame])] = []
+
+            for (idx, seg) in segments.enumerated() {
+                if Task.isCancelled { return }
+                guard let seiURL = seg.cameraURLs[.front] ?? seg.primaryURL else { continue }
+                let seiAsset = AVURLAsset(url: seiURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                let dur = (try? await seiAsset.load(.duration)).map(CMTimeGetSeconds) ?? 60.0
+                let validDur = (dur.isFinite && dur > 0.2) ? dur : 60.0
+
+                let fileCreation = (try? seiURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+                let segDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(seg.timestampKey)
+                    ?? TeslaFirmwareFSDMapper.parseDashcamTimestamp(seiURL.lastPathComponent)
+                    ?? fileCreation
+
+                if idx == 0, let metaItems = try? await seiAsset.load(.metadata) {
+                    for item in metaItems {
+                        if let str = try? await item.load(.stringValue),
+                           str.range(of: #"^202\d\.\d+(\.\d+)*"#, options: .regularExpression) != nil {
+                            extractedSW = TeslaFirmwareFSDMapper.cleanFirmwareToken(str)
+                            break
+                        }
+                    }
+                }
+
+                let segFrames = await Task.detached(priority: .userInitiated) {
+                    (try? DashcamSEIParser.parseMP4(at: seiURL)) ?? []
+                }.value
+
+                perSegmentInputs.append((
+                    segmentID: seg.id,
+                    durationSec: validDur,
+                    clipStartDate: segDate,
+                    frames: segFrames
+                ))
+            }
+
+            let stitched = DashcamSEIParser.stitchSegmentSEI(segments: perSegmentInputs)
+
+            // When >= 2 segments are selected, build seamless AVMutableCompositions for every available camera angle!
+            var builtCompositions: [DashcamCameraAngle: AVAsset] = [:]
+            if segments.count >= 2 {
+                for angle in unionAngles {
+                    if Task.isCancelled { return }
+                    if let comp = await Self.buildSeamlessComposition(
+                        for: angle,
+                        segments: segments,
+                        timelines: stitched.timelines
+                    ) {
+                        builtCompositions[angle] = comp
                     }
                 }
             }
 
-            let parsedResult = await Task.detached(priority: .userInitiated) {
-                (try? DashcamSEIParser.parseMP4(at: seiSourceURL)) ?? []
-            }.value
-
-            guard !Task.isCancelled, !self.isDemoMode, self.selectedGroupID == expectedGroupID else { return }
+            let currentSig = self.activeStitchedSegments.map(\.id).joined(separator: "|")
+            guard !Task.isCancelled, !self.isDemoMode, currentSig == expectedSignature else { return }
 
             self.singleCameraAspectRatio = resolvedAspect
-            self.activeClipDate = parsedClipDate
+            self.activeClipDate = stitched.timelines.first?.clipStartDate
             self.activeClipSoftwareTag = extractedSW
-            self.durationSec = validDur
+            self.segmentTimelines = stitched.timelines
+            self.stitchedCompositionsByAngle = builtCompositions
+            self.durationSec = max(0.5, stitched.totalDurationSec)
             self.trimStartSec = 0.0
-            self.trimEndSec = validDur
-            self.seiFrames = parsedResult
-            self.eventMarkers = DashcamSEIParser.detectEvents(in: parsedResult)
+            self.trimEndSec = max(0.5, stitched.totalDurationSec)
+            self.seiFrames = stitched.combinedFrames
+            self.eventMarkers = DashcamSEIParser.detectEvents(in: stitched.combinedFrames)
             self.isParsingSEI = false
 
-            if let takeover = self.eventMarkers.first(where: { $0.kind == .takeover }) {
+            if segments.count >= 2 {
+                self.configurePlayers()
+            }
+
+            let camCount = unionAngles.count
+            if segments.count >= 2 {
+                // Position playhead right before the first cross-segment seam so user can immediately preview cross-minute continuity!
+                let firstSeam = stitched.timelines.dropFirst().first?.timelineStartSec ?? 0
+                let initialSeek = firstSeam > 4.0 ? (firstSeam - 3.0) : 0.0
+                self.seek(to: initialSeek)
+                onToast?(
+                    String(format: "已无缝拼接 %d 段视频（共 %.0f 秒 · %d 路机位 · %d 帧 SEI）", segments.count, stitched.totalDurationSec, camCount, stitched.combinedFrames.count),
+                    false
+                )
+            } else if let takeover = self.eventMarkers.first(where: { $0.kind == .takeover }) {
                 self.seek(to: max(0, takeover.timestampSec - 1.5))
-                onToast?("已加载 \(group.availableAngles.count) 路机位 · 解析 \(parsedResult.count) 帧 SEI", false)
-            } else if !parsedResult.isEmpty {
+                onToast?("已加载 \(camCount) 路机位 · 解析 \(stitched.combinedFrames.count) 帧 SEI", false)
+            } else if !stitched.combinedFrames.isEmpty {
                 self.seek(to: 0)
-                onToast?("已加载 \(group.availableAngles.count) 路机位 · 解析 \(parsedResult.count) 帧 SEI", false)
+                onToast?("已加载 \(camCount) 路机位 · 解析 \(stitched.combinedFrames.count) 帧 SEI", false)
             } else {
                 self.seek(to: 0)
                 onToast?("视频已加载（未检出车机 SEI 流，可能为哨兵或旧固件片段）", false)
             }
         }
+    }
+
+    private static func buildSeamlessComposition(
+        for angle: DashcamCameraAngle,
+        segments: [DashcamEventClipGroup],
+        timelines: [DashcamSEIParser.StitchedSegmentTimeline]
+    ) async -> AVAsset? {
+        let comp = AVMutableComposition()
+        guard let compTrack = comp.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            return nil
+        }
+
+        var cursor: CMTime = .zero
+        var didInsert = false
+        var appliedTransform = false
+
+        for seg in segments {
+            guard let url = seg.cameraURLs[angle] ?? seg.primaryURL else { continue }
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            guard let vTrack = (try? await asset.loadTracks(withMediaType: .video))?.first else { continue }
+
+            let expectedDur = timelines.first(where: { $0.segmentID == seg.id })?.durationSec ?? 60.0
+            let assetDurSec = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? expectedDur
+            let safeSec = max(0.1, min(expectedDur, (assetDurSec.isFinite && assetDurSec > 0.1) ? assetDurSec : expectedDur))
+            let range = CMTimeRange(start: .zero, duration: CMTime(seconds: safeSec, preferredTimescale: 600))
+
+            if (try? compTrack.insertTimeRange(range, of: vTrack, at: cursor)) != nil {
+                if !appliedTransform, let tx = try? await vTrack.load(.preferredTransform) {
+                    compTrack.preferredTransform = tx
+                    appliedTransform = true
+                }
+                cursor = CMTimeAdd(cursor, range.duration)
+                didInsert = true
+            }
+        }
+
+        return didInsert ? comp : nil
     }
 
     func togglePlayPause() {
@@ -409,6 +757,7 @@ final class CamCutStudioViewModel: ObservableObject {
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
+        showRecordingTimestamp: Bool,
         watermarkText: String?,
         watermarkPosition: DashcamWatermarkPosition,
         watermarkStyle: DashcamWatermarkStyle,
@@ -422,13 +771,14 @@ final class CamCutStudioViewModel: ObservableObject {
 
         var inputs: [CamCutSlotInput] = []
         for slot in multiCamLayout.slots {
-            if let url = videoURL(forSlot: slot.index) {
+            let segSources = slotSegmentSources(forSlot: slot.index)
+            if !segSources.isEmpty {
                 let liveAsset = (slot.index < slotPlayers.count) ? slotPlayers[slot.index].currentItem?.asset : nil
                 inputs.append(
                     CamCutSlotInput(
                         slot: slot,
                         angle: angle(forSlot: slot.index),
-                        url: url,
+                        segments: segSources,
                         liveAsset: liveAsset
                     )
                 )
@@ -461,6 +811,9 @@ final class CamCutStudioViewModel: ObservableObject {
                 chartMetrics: chartMetrics,
                 chartPlacement: chartPlacement,
                 bottomChartMode: bottomChartMode,
+                showRecordingTimestamp: showRecordingTimestamp,
+                segmentTimelines: segmentTimelines,
+                fallbackClipDate: activeClipDate,
                 watermarkText: watermarkText,
                 watermarkPosition: watermarkPosition,
                 watermarkStyle: watermarkStyle
@@ -499,27 +852,56 @@ final class CamCutStudioViewModel: ObservableObject {
         }
 
         let activeSlots = multiCamLayout.slots
+        let isMultiStitched = activeStitchedSegments.count >= 2
         for idx in 0..<slotPlayers.count {
-            if idx < activeSlots.count, let url = videoURL(forSlot: idx) {
-                let existingURL = (slotPlayers[idx].currentItem?.asset as? AVURLAsset)?.url
+            let chosenAngle = angle(forSlot: idx)
+            let stitchedAsset: AVAsset? = isMultiStitched
+                ? (stitchedCompositionsByAngle[chosenAngle] ?? stitchedCompositionsByAngle[.front] ?? stitchedCompositionsByAngle.values.first)
+                : nil
+
+            if idx < activeSlots.count, (stitchedAsset != nil || videoURL(forSlot: idx) != nil) {
                 let activeItem: AVPlayerItem
-                if existingURL == url, let current = slotPlayers[idx].currentItem {
-                    activeItem = current
-                } else {
-                    slotStatusObservers[idx] = nil
-                    let item = AVPlayerItem(url: url)
-                    slotPlayers[idx].replaceCurrentItem(with: item)
-                    slotPlayers[idx].isMuted = true
-                    let targetSlot = idx
-                    slotStatusObservers[idx] = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-                        guard observed.status == .readyToPlay else { return }
-                        Task { @MainActor [weak self] in
-                            guard let self, !self.isDemoMode, !self.isPlaying, targetSlot < self.slotPlayers.count else { return }
-                            let cm = CMTime(seconds: self.currentTimeSec, preferredTimescale: 600)
-                            self.slotPlayers[targetSlot].seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                if let stitchedAsset {
+                    if slotPlayers[idx].currentItem?.asset === stitchedAsset, let current = slotPlayers[idx].currentItem {
+                        activeItem = current
+                    } else {
+                        slotStatusObservers[idx] = nil
+                        let item = AVPlayerItem(asset: stitchedAsset)
+                        slotPlayers[idx].replaceCurrentItem(with: item)
+                        slotPlayers[idx].isMuted = true
+                        let targetSlot = idx
+                        slotStatusObservers[idx] = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+                            guard observed.status == .readyToPlay else { return }
+                            Task { @MainActor [weak self] in
+                                guard let self, !self.isDemoMode, !self.isPlaying, targetSlot < self.slotPlayers.count else { return }
+                                let cm = CMTime(seconds: self.currentTimeSec, preferredTimescale: 600)
+                                self.slotPlayers[targetSlot].seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                            }
                         }
+                        activeItem = item
                     }
-                    activeItem = item
+                } else if let url = videoURL(forSlot: idx) {
+                    let existingURL = (slotPlayers[idx].currentItem?.asset as? AVURLAsset)?.url
+                    if existingURL == url, let current = slotPlayers[idx].currentItem {
+                        activeItem = current
+                    } else {
+                        slotStatusObservers[idx] = nil
+                        let item = AVPlayerItem(url: url)
+                        slotPlayers[idx].replaceCurrentItem(with: item)
+                        slotPlayers[idx].isMuted = true
+                        let targetSlot = idx
+                        slotStatusObservers[idx] = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+                            guard observed.status == .readyToPlay else { return }
+                            Task { @MainActor [weak self] in
+                                guard let self, !self.isDemoMode, !self.isPlaying, targetSlot < self.slotPlayers.count else { return }
+                                let cm = CMTime(seconds: self.currentTimeSec, preferredTimescale: 600)
+                                self.slotPlayers[targetSlot].seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                            }
+                        }
+                        activeItem = item
+                    }
+                } else {
+                    continue
                 }
 
                 if idx == 0 {
@@ -573,13 +955,13 @@ final class CamCutStudioViewModel: ObservableObject {
         }
     }
 
-    nonisolated static func persistPickedVideoToSandbox(_ sourceURL: URL) -> URL {
+    nonisolated static func persistPickedVideosToSandbox(_ sourceURLs: [URL]) -> [URL] {
+        guard !sourceURLs.isEmpty else { return [] }
         let fm = FileManager.default
         guard let cachesRoot = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
-            return sourceURL
+            return sourceURLs
         }
         let importsRoot = cachesRoot.appendingPathComponent("CamCutImports", isDirectory: true)
-        // Clean older single-file import batches so sandbox cache never accumulates stale copies
         if let oldBatches = try? fm.contentsOfDirectory(at: importsRoot, includingPropertiesForKeys: nil) {
             for item in oldBatches {
                 try? fm.removeItem(at: item)
@@ -588,18 +970,32 @@ final class CamCutStudioViewModel: ObservableObject {
         let batchDir = importsRoot.appendingPathComponent("pick_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6))", isDirectory: true)
         try? fm.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
-        let fileName = sourceURL.lastPathComponent.isEmpty ? "dashcam.mp4" : sourceURL.lastPathComponent
-        let dstURL = batchDir.appendingPathComponent(fileName)
+        var persisted: [URL] = []
+        for (idx, sourceURL) in sourceURLs.enumerated() {
+            let rawName = sourceURL.lastPathComponent.isEmpty ? "dashcam_\(idx).mp4" : sourceURL.lastPathComponent
+            var dstURL = batchDir.appendingPathComponent(rawName)
+            if fm.fileExists(atPath: dstURL.path) {
+                let stem = dstURL.deletingPathExtension().lastPathComponent
+                let ext = dstURL.pathExtension.isEmpty ? "mp4" : dstURL.pathExtension
+                dstURL = batchDir.appendingPathComponent("\(stem)_\(idx).\(ext)")
+            }
 
-        let didScope = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if didScope { sourceURL.stopAccessingSecurityScopedResource() }
-        }
+            let didScope = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if didScope { sourceURL.stopAccessingSecurityScopedResource() }
+            }
 
-        if (try? fm.copyItem(at: sourceURL, to: dstURL)) != nil {
-            return dstURL
+            if (try? fm.copyItem(at: sourceURL, to: dstURL)) != nil {
+                persisted.append(dstURL)
+            } else {
+                persisted.append(sourceURL)
+            }
         }
-        return sourceURL
+        return persisted
+    }
+
+    nonisolated static func persistPickedVideoToSandbox(_ sourceURL: URL) -> URL {
+        persistPickedVideosToSandbox([sourceURL]).first ?? sourceURL
     }
 
     nonisolated private static func collectTeslaCamFiles(
@@ -610,39 +1006,59 @@ final class CamCutStudioViewModel: ObservableObject {
         var eventJSONs: [String: Data] = [:]
         let fm = FileManager.default
         let ignoredDirNames: Set<String> = [
-            "system volume information", "$recycle.bin", "boombox", "lightshow", "teslatrackmode"
+            "system volume information", "$recycle.bin", "boombox", "lightshow", "teslatrackmode", "encryptedclips", "wraps"
         ]
+
+        // If user selected the USB drive root (e.g. /Volumes/TESLADRIVE) and a `TeslaCam` folder exists inside, scan ONLY `TeslaCam`!
+        let startURL: URL = {
+            let teslaCamSubdir = rootURL.appendingPathComponent("TeslaCam", isDirectory: true)
+            var isDir: ObjCBool = false
+            if rootURL.lastPathComponent.lowercased() != "teslacam",
+               fm.fileExists(atPath: teslaCamSubdir.path, isDirectory: &isDir),
+               isDir.boolValue {
+                return teslaCamSubdir
+            }
+            return rootURL
+        }()
 
         func walk(_ dir: URL, depth: Int) {
             guard depth <= maxDepth,
                   let items = try? fm.contentsOfDirectory(
                       at: dir,
-                      includingPropertiesForKeys: [.isDirectoryKey],
+                      includingPropertiesForKeys: nil,
                       options: [.skipsHiddenFiles]
                   ) else { return }
 
             for item in items {
                 let name = item.lastPathComponent
                 if name.hasPrefix(".") || name.hasPrefix("._") { continue }
-                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if isDir {
+
+                // Fast FAT32/exFAT extension check BEFORE querying filesystem directory attributes (3000+ MP4s scan in ~15ms instead of 30s!)
+                let ext = item.pathExtension.lowercased()
+                if ext == "mp4" {
+                    mp4s.append(item)
+                    continue
+                } else if ext == "json" {
+                    if name.lowercased() == "event.json",
+                       let data = try? Data(contentsOf: item),
+                       data.count <= 32_768 {
+                        eventJSONs[dir.standardizedFileURL.path] = data
+                    }
+                    continue
+                } else if !ext.isEmpty && TeslaFirmwareFSDMapper.parseDashcamTimestamp(name) == nil {
+                    continue
+                }
+
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: item.path, isDirectory: &isDir), isDir.boolValue {
                     if !ignoredDirNames.contains(name.lowercased()) {
                         walk(item, depth: depth + 1)
-                    }
-                } else {
-                    let lowerName = name.lowercased()
-                    if item.pathExtension.lowercased() == "mp4" {
-                        mp4s.append(item)
-                    } else if lowerName == "event.json",
-                              let data = try? Data(contentsOf: item),
-                              data.count <= 32_768 {
-                        eventJSONs[dir.standardizedFileURL.path] = data
                     }
                 }
             }
         }
 
-        walk(rootURL, depth: 0)
+        walk(startURL, depth: 0)
         return (mp4s, eventJSONs)
     }
 }
@@ -662,8 +1078,9 @@ struct CamCutTabView: View {
     @AppStorage("tetefsd.camcut.bottomChartMode") private var bottomChartModeRaw: String = DashcamBottomChartMode.stackedLanes.rawValue
     @AppStorage("tetefsd.camcut.aspectMode") private var aspectModeRaw: String = DashcamAspectMode.autoMobile.rawValue
     @AppStorage("tetefsd.camcut.showWatermark") private var showVersionWatermark: Bool = true
-    @AppStorage("tetefsd.camcut.watermarkPos") private var watermarkPosRaw: String = DashcamWatermarkPosition.topRight.rawValue
+    @AppStorage("tetefsd.camcut.watermarkPos.v2") private var watermarkPosRaw: String = DashcamWatermarkPosition.statusBarIntegrated.rawValue
     @AppStorage("tetefsd.camcut.watermarkStyle") private var watermarkStyleRaw: String = DashcamWatermarkStyle.frostedCapsule.rawValue
+    @AppStorage("tetefsd.camcut.wmShowTime") private var wmShowTimestamp: Bool = true
     @AppStorage("tetefsd.camcut.wmShowCar") private var wmShowCarName: Bool = true
     @AppStorage("tetefsd.camcut.wmShowFW") private var wmShowFirmware: Bool = true
     @AppStorage("tetefsd.camcut.wmShowFSD") private var wmShowFSD: Bool = true
@@ -704,7 +1121,7 @@ struct CamCutTabView: View {
     }
 
     private var watermarkPosition: DashcamWatermarkPosition {
-        DashcamWatermarkPosition(rawValue: watermarkPosRaw) ?? .topRight
+        DashcamWatermarkPosition(rawValue: watermarkPosRaw) ?? .statusBarIntegrated
     }
 
     private var watermarkStyle: DashcamWatermarkStyle {
@@ -717,6 +1134,12 @@ struct CamCutTabView: View {
             codec: DashcamExportCodec(rawValue: exportCodecRaw) ?? .h264,
             resolution: DashcamExportResolution(rawValue: exportResolutionRaw) ?? .hd1080p
         )
+    }
+
+    private var liveRecordingTimestampText: String? {
+        guard showVersionWatermark && wmShowTimestamp else { return nil }
+        guard let liveDate = vm.liveRecordingDate(at: vm.currentTimeSec) else { return nil }
+        return TeslaFirmwareFSDMapper.formatRecordingTimestamp(liveDate)
     }
 
     private var autoDetectedWatermarkText: String {
@@ -738,7 +1161,16 @@ struct CamCutTabView: View {
     private var effectiveWatermarkText: String? {
         guard showVersionWatermark else { return nil }
         let custom = customWatermarkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return custom.isEmpty ? autoDetectedWatermarkText : custom
+        if !custom.isEmpty { return custom }
+        guard wmShowCarName || wmShowFirmware || wmShowFSD else { return nil }
+        return autoDetectedWatermarkText
+    }
+
+    private var hasIntegratedMetadataStrip: Bool {
+        statusBarPosition.isOutsideVideo
+            && watermarkPosition.isIntegratedInStatusBar
+            && showVersionWatermark
+            && (liveRecordingTimestampText != nil || (effectiveWatermarkText?.isEmpty == false))
     }
 
     private var currentCanvasGeometry: DashcamCanvasLayout {
@@ -753,7 +1185,8 @@ struct CamCutTabView: View {
             bottomChartLaneCount: bottomLanes,
             bottomChartMode: bottomChartMode,
             layout: vm.multiCamLayout,
-            aspectMode: .autoMobile
+            aspectMode: .autoMobile,
+            hasIntegratedMetadataStrip: hasIntegratedMetadataStrip
         )
     }
 
@@ -795,22 +1228,23 @@ struct CamCutTabView: View {
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .usbFolder:
-                    DocumentPickerSheet(contentTypes: [.folder], asCopy: false) { url in
-                        vm.importUSBFolder(folderURL: url) { msg, isErr in
+                    DocumentPickerSheet(contentTypes: [.folder], asCopy: false, allowsMultipleSelection: false) { urls in
+                        guard let folder = urls.first else { return }
+                        vm.importUSBFolder(folderURL: folder) { msg, isErr in
                             store.showToast(msg, isError: isErr)
                         }
                     }
                 case .videoFile:
-                    DocumentPickerSheet(contentTypes: [.movie, .mpeg4Movie], asCopy: true) { url in
-                        vm.importSingleVideo(fileURL: url, isSecurityScoped: false) { msg, isErr in
+                    DocumentPickerSheet(contentTypes: [.movie, .mpeg4Movie], asCopy: true, allowsMultipleSelection: true) { urls in
+                        vm.importPickedVideos(fileURLs: urls, isSecurityScoped: false) { msg, isErr in
                             store.showToast(msg, isError: isErr)
                         }
                     }
                 case .photoPicker:
-                    RawVideoPhotoPickerSheet { result in
+                    RawVideoPhotoPickerSheet(selectionLimit: 6) { result in
                         switch result {
-                        case .success(let url):
-                            vm.importSingleVideo(fileURL: url, isSecurityScoped: false) { msg, isErr in
+                        case .success(let urls):
+                            vm.importPickedVideos(fileURLs: urls, isSecurityScoped: false) { msg, isErr in
                                 store.showToast(msg, isError: isErr)
                             }
                         case .failure(let err):
@@ -834,16 +1268,23 @@ struct CamCutTabView: View {
                     Text("导入特斯拉记录仪素材")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text("直读 U 盘多机位目录合并或单段 MP4 · 本地解析 SEI")
+                    Text("直读 U 盘多机位目录 · 支持多选跨分钟连续拼接剪辑")
                         .font(.system(size: 12))
                         .foregroundStyle(TetePalette.textSecondary)
                 }
                 Spacer()
-                if !vm.isDemoMode {
+                if vm.isBuiltInRealSampleMode {
+                    Text("实车 FSD 样例")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TetePalette.emerald)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(TetePalette.emerald.opacity(0.14), in: Capsule())
+                } else if !vm.isDemoMode {
                     Button {
                         vm.loadBuiltInDemo()
                     } label: {
-                        Text("演示模式")
+                        Text("内置样例")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(TetePalette.accent)
                             .padding(.horizontal, 9)
@@ -908,10 +1349,10 @@ struct CamCutTabView: View {
             // 1. Header Row
             HStack(alignment: .center) {
                 HStack(spacing: 6) {
-                    Image(systemName: "externaldrive.fill.badge.checkmark")
+                    Image(systemName: vm.isBuiltInRealSampleMode ? "sparkles.tv.fill" : "externaldrive.fill.badge.checkmark")
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(TetePalette.accent)
-                    Text("U 盘记录仪素材库")
+                        .foregroundStyle(vm.isBuiltInRealSampleMode ? TetePalette.emerald : TetePalette.accent)
+                    Text(vm.isBuiltInRealSampleMode ? "内置 FSD 实车多机位样例" : "U 盘记录仪素材库")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(TetePalette.textPrimary)
                     Text("\(vm.usbEvents.count) 条")
@@ -998,35 +1439,104 @@ struct CamCutTabView: View {
                 }
             }
 
-            // 4. Per-Event 1-Minute Segment Selector (when current event contains >= 2 segments, e.g. 10-min Saved/Sentry event!)
+            // 4. Per-Event 1-Minute Segment Selector + Cross-Minute Multi-Select Stitching!
             if let ev = currentEvent, ev.segments.count > 1 {
                 Divider().overlay(TetePalette.hairline)
 
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 0) {
-                        Text("当前记录分段（共 \(ev.segments.count) 段")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(TetePalette.textSecondary)
-                        Text(ev.category != .recent ? " · ★ 为事件触发段）" : " · 按时间顺序排列）")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(TetePalette.textTertiary)
-                        Spacer()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 0) {
+                            Text("分段（共 \(ev.segments.count) 段")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+                            Text(ev.category != .recent ? " · ★触发段）" : "）")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(TetePalette.textTertiary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if vm.nextAdjacentSegmentToStitch != nil {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                vm.stitchNextAdjacentSegment { msg, err in
+                                    store.showToast(msg, isError: err)
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                    Text("拼下一段")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundStyle(TetePalette.emerald)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(TetePalette.emerald.opacity(0.13), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            vm.toggleMultiSegmentMode { msg, err in
+                                store.showToast(msg, isError: err)
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: vm.isMultiSegmentMode ? "checkmark.rectangle.stack.fill" : "rectangle.stack.badge.plus")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(vm.isMultiSegmentMode ? "退出多选" : "多段拼接")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(vm.isMultiSegmentMode ? Color.white : TetePalette.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                vm.isMultiSegmentMode ? TetePalette.accent : TetePalette.accentSoft,
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if vm.isMultiSegmentMode {
+                        HStack(spacing: 5) {
+                            Image(systemName: "link")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(TetePalette.accent)
+                            Text("已无缝拼接 \(vm.activeStitchedSegments.count) 段（总长 \(formatTime(vm.durationSec))）· 点击下方分段可自由增减跨分钟剪辑")
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
                     }
 
                     ScrollViewReader { segProxy in
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
+                                let stitchedOrderIDs = vm.activeStitchedSegments.map(\.id)
                                 ForEach(Array(ev.segments.enumerated()), id: \.element.id) { idx, seg in
-                                    let isSegSelected = (seg.id == vm.activeGroup?.id)
+                                    let stitchOrderIndex = stitchedOrderIDs.firstIndex(of: seg.id)
+                                    let isSegSelected = vm.isMultiSegmentMode
+                                        ? (stitchOrderIndex != nil)
+                                        : (seg.id == vm.activeGroup?.id)
                                     let isTriggerSeg = (ev.category != .recent && seg.id == ev.defaultSegmentID)
                                     Button {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        vm.selectClipGroup(seg) { msg, err in
+                                        vm.handleSegmentTap(seg) { msg, err in
                                             store.showToast(msg, isError: err)
                                         }
                                     } label: {
                                         HStack(spacing: 4) {
-                                            if isTriggerSeg {
+                                            if vm.isMultiSegmentMode, let ord = stitchOrderIndex {
+                                                Text("\(ord + 1)")
+                                                    .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
+                                                    .foregroundStyle(categoryTint(ev.category))
+                                                    .frame(width: 15, height: 15)
+                                                    .background(Color.white, in: Circle())
+                                            } else if isTriggerSeg {
                                                 Image(systemName: "star.fill")
                                                     .font(.system(size: 9.5, weight: .bold))
                                                     .foregroundStyle(isSegSelected ? Color.yellow : categoryTint(ev.category))
@@ -1148,35 +1658,69 @@ struct CamCutTabView: View {
     }
 
     private var clipGroupStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 8) {
-                ForEach(vm.clipGroups) { grp in
-                    let selected = (grp.id == vm.activeGroup?.id)
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        vm.selectClipGroup(grp) { msg, isErr in
-                            store.showToast(msg, isError: isErr)
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(grp.displayTitle)
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            if grp.availableAngles.count > 1 {
-                                Text("\(grp.availableAngles.count)机位")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .opacity(0.85)
-                            }
-                        }
-                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(selected ? TetePalette.accent : TetePalette.card, in: Capsule())
-                        .overlay(Capsule().stroke(TetePalette.hairline, lineWidth: selected ? 0 : 1))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(vm.isMultiSegmentMode
+                     ? "已拼接 \(vm.activeStitchedSegments.count) 段所选视频（共 \(formatTime(vm.durationSec))）"
+                     : "已导入 \(vm.clipGroups.count) 段视频")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(TetePalette.textPrimary)
+                Spacer()
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    vm.toggleMultiSegmentMode { msg, err in
+                        store.showToast(msg, isError: err)
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    Text(vm.isMultiSegmentMode ? "退出多段拼接" : "多段拼接")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(vm.isMultiSegmentMode ? Color.white : TetePalette.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(vm.isMultiSegmentMode ? TetePalette.accent : TetePalette.accentSoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 8) {
+                    let stitchedIDs = vm.activeStitchedSegments.map(\.id)
+                    ForEach(vm.clipGroups) { grp in
+                        let ord = stitchedIDs.firstIndex(of: grp.id)
+                        let selected = vm.isMultiSegmentMode ? (ord != nil) : (grp.id == vm.activeGroup?.id)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            vm.handleSegmentTap(grp) { msg, isErr in
+                                store.showToast(msg, isError: isErr)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if vm.isMultiSegmentMode, let ord {
+                                    Text("\(ord + 1)")
+                                        .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
+                                        .foregroundStyle(TetePalette.accent)
+                                        .frame(width: 15, height: 15)
+                                        .background(Color.white, in: Circle())
+                                }
+                                Text(grp.displayTitle)
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                if grp.availableAngles.count > 1 {
+                                    Text("\(grp.availableAngles.count)机位")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .opacity(0.85)
+                                }
+                            }
+                            .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(selected ? TetePalette.accent : TetePalette.subtle, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
+        .surfaceCard(padding: 14)
     }
 
     // MARK: - 3. WYSIWYG Multi-Cam + Extended Outside-Footer Cinema Canvas
@@ -1263,6 +1807,7 @@ struct CamCutTabView: View {
                     chartPlacement: chartPlacement,
                     bottomChartMode: bottomChartMode,
                     layout: vm.multiCamLayout,
+                    recordingTimestampText: liveRecordingTimestampText,
                     watermarkText: effectiveWatermarkText,
                     watermarkPosition: watermarkPosition,
                     watermarkStyle: watermarkStyle
@@ -1350,6 +1895,15 @@ struct CamCutTabView: View {
                             .fill(TetePalette.accent.opacity(0.28))
                             .frame(width: max(4, endX - startX), height: 8)
                             .offset(x: startX)
+
+                        // Cross-segment minute seam ticks when >= 2 segments are stitched together
+                        ForEach(Array(vm.segmentBoundaryMarkersSec.enumerated()), id: \.offset) { _, seamSec in
+                            let seamX = geo.size.width * CGFloat(min(1.0, max(0.0, seamSec / dur)))
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(TetePalette.emerald)
+                                .frame(width: 2.2, height: 14)
+                                .offset(x: max(0, min(geo.size.width - 2.2, seamX - 1.1)))
+                        }
 
                         ForEach(vm.eventMarkers) { marker in
                             let mX = geo.size.width * CGFloat(min(1.0, max(0.0, marker.timestampSec / dur)))
@@ -1595,6 +2149,10 @@ struct CamCutTabView: View {
         if vm.isDemoMode {
             return "内置演示 · \(angle.rawValue).mp4"
         }
+        let segs = vm.activeStitchedSegments
+        if segs.count >= 2, let url = vm.videoURL(forSlot: slotIndex) {
+            return "已拼接 \(segs.count) 段 · \(url.lastPathComponent)"
+        }
         if let url = vm.videoURL(forSlot: slotIndex) {
             return url.lastPathComponent
         }
@@ -1763,7 +2321,7 @@ struct CamCutTabView: View {
                         Text("3D 车辆行驶预计轨迹光毯")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(TetePalette.textPrimary)
-                        Text("严格锁定前视机位画面 · 支持经典电光蓝与 FSD 彩虹之路")
+                        Text("前进锁定前视 · R 档倒车自动切至后视机位 · 支持彩虹之路")
                             .font(.system(size: 11))
                             .foregroundStyle(TetePalette.textSecondary)
                     }
@@ -1811,10 +2369,10 @@ struct CamCutTabView: View {
 
                     Toggle(isOn: $showTrajectoryChevrons) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("加减速正/倒三角动态指示")
+                            Text("加减速正/倒三角动态透明度指示")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(TetePalette.textPrimary)
-                            Text("减速时轨迹内向车头流动倒三角 ▼ · 加速时向前推进正三角 ▲")
+                            Text("减速流动倒三角 ▼ · 加速推进正三角 ▲ · 透明度随加减速程度动态渐变")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(TetePalette.textSecondary)
                         }
@@ -1828,14 +2386,14 @@ struct CamCutTabView: View {
 
             Divider().overlay(TetePalette.hairline)
 
-            // Vehicle Firmware & FSD Version Watermark Toggle, Corner Position & Auto-Detected Preview
+            // Live Recording Timestamp + Vehicle Firmware & FSD Version Watermark
             VStack(alignment: .leading, spacing: 10) {
                 Toggle(isOn: $showVersionWatermark) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("车机与 FSD 版本水印")
+                        Text("记录仪时间、车机与 FSD 版本水印")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(TetePalette.textPrimary)
-                        Text("按录像时间自动匹配当时的车机固件与 FSD 版本号")
+                        Text("默认视频外底栏一体化零遮挡 · 画中画多机位自动避让不撞窗")
                             .font(.system(size: 11))
                             .foregroundStyle(TetePalette.textSecondary)
                     }
@@ -1843,57 +2401,85 @@ struct CamCutTabView: View {
                 .tint(TetePalette.accent)
 
                 if showVersionWatermark {
-                    // 1. Watermark Background Style: Frosted Capsule vs Transparent Pure Text
-                    HStack(spacing: 6) {
-                        ForEach(DashcamWatermarkStyle.allCases) { wStyle in
-                            let selected = (watermarkStyle == wStyle)
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                watermarkStyleRaw = wStyle.rawValue
-                            } label: {
-                                Text(wStyle.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        selected ? TetePalette.accent : TetePalette.subtle,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // 2. Corner Position
-                    HStack(spacing: 6) {
-                        ForEach(DashcamWatermarkPosition.allCases) { wPos in
-                            let selected = (watermarkPosition == wPos)
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                watermarkPosRaw = wPos.rawValue
-                            } label: {
-                                Text(wPos.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        selected ? TetePalette.accent : TetePalette.subtle,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // 3. Composable Watermark Fields (车辆名称 / 车机版本 / FSD 版本)
+                    // 1. Placement Grid (3x2): 底栏一体化 (Recommended Default) / 画面顶中 / 右上角 / 左上角 / 右下角 / 左下角
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("展示字段自由组合（可多选组合）")
+                        HStack {
+                            Text("展示位置")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+                            Spacer()
+                            Text(watermarkPosition.isIntegratedInStatusBar && statusBarPosition.isOutsideVideo
+                                 ? "左时间 · 右车型/版本 · 零画面遮挡"
+                                 : watermarkPosition.title)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(TetePalette.accent)
+                        }
+
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible(), spacing: 6),
+                                GridItem(.flexible(), spacing: 6),
+                                GridItem(.flexible(), spacing: 6)
+                            ],
+                            spacing: 6
+                        ) {
+                            ForEach(DashcamWatermarkPosition.allCases) { wPos in
+                                let selected = (watermarkPosition == wPos)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    watermarkPosRaw = wPos.rawValue
+                                } label: {
+                                    Text(wPos.title)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            selected ? TetePalette.accent : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    // 2. Watermark Background Style (applicable when placed inside video)
+                    if !watermarkPosition.isIntegratedInStatusBar || !statusBarPosition.isOutsideVideo {
+                        HStack(spacing: 6) {
+                            ForEach(DashcamWatermarkStyle.allCases) { wStyle in
+                                let selected = (watermarkStyle == wStyle)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    watermarkStyleRaw = wStyle.rawValue
+                                } label: {
+                                    Text(wStyle.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            selected ? TetePalette.accent : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    // 3. Composable Watermark Fields (记录仪时间 / 车辆名称 / 车机版本 / FSD 版本)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("展示字段自由组合（记录仪时间随播放逐秒跳动）")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(TetePalette.textSecondary)
 
-                        HStack(spacing: 6) {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                            watermarkFieldChip(title: "记录仪时间", isOn: wmShowTimestamp) {
+                                toggleWatermarkPart(time: true)
+                            }
                             watermarkFieldChip(title: "车辆名称", isOn: wmShowCarName) {
                                 toggleWatermarkPart(car: true)
                             }
@@ -2059,6 +2645,7 @@ struct CamCutTabView: View {
                         chartMetrics: selectedChartMetrics,
                         chartPlacement: chartPlacement,
                         bottomChartMode: bottomChartMode,
+                        showRecordingTimestamp: showVersionWatermark && wmShowTimestamp,
                         watermarkText: effectiveWatermarkText,
                         watermarkPosition: watermarkPosition,
                         watermarkStyle: watermarkStyle
@@ -2161,10 +2748,13 @@ struct CamCutTabView: View {
         .buttonStyle(.plain)
     }
 
-    private func toggleWatermarkPart(car: Bool = false, fw: Bool = false, fsd: Bool = false) {
+    private func toggleWatermarkPart(time: Bool = false, car: Bool = false, fw: Bool = false, fsd: Bool = false) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let activeCount = [wmShowCarName, wmShowFirmware, wmShowFSD].filter { $0 }.count
-        if car {
+        let activeCount = [wmShowTimestamp, wmShowCarName, wmShowFirmware, wmShowFSD].filter { $0 }.count
+        if time {
+            if wmShowTimestamp && activeCount <= 1 { return }
+            wmShowTimestamp.toggle()
+        } else if car {
             if wmShowCarName && activeCount <= 1 { return }
             wmShowCarName.toggle()
         } else if fw {
@@ -2225,6 +2815,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
     let chartPlacement: DashcamChartPlacement
     let bottomChartMode: DashcamBottomChartMode
     let layout: DashcamMultiCamLayout
+    let recordingTimestampText: String?
     let watermarkText: String?
     let watermarkPosition: DashcamWatermarkPosition
     let watermarkStyle: DashcamWatermarkStyle
@@ -2254,6 +2845,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         uiView.chartPlacement = chartPlacement
         uiView.bottomChartMode = bottomChartMode
         uiView.multiCamLayout = layout
+        uiView.recordingTimestampText = recordingTimestampText
         uiView.watermarkText = watermarkText
         uiView.watermarkPosition = watermarkPosition
         uiView.watermarkStyle = watermarkStyle
@@ -2276,8 +2868,9 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         var chartPlacement: DashcamChartPlacement = .bottomDocked
         var bottomChartMode: DashcamBottomChartMode = .stackedLanes
         var multiCamLayout: DashcamMultiCamLayout = .single
+        var recordingTimestampText: String?
         var watermarkText: String?
-        var watermarkPosition: DashcamWatermarkPosition = .topRight
+        var watermarkPosition: DashcamWatermarkPosition = .statusBarIntegrated
         var watermarkStyle: DashcamWatermarkStyle = .frostedCapsule
 
         override func layoutSubviews() {
@@ -2295,16 +2888,20 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
             let barFooterRect = CGRect(x: 0, y: videoH, width: bounds.width, height: barH)
             let bottomChartRect = CGRect(x: 0, y: videoH + barH, width: bounds.width, height: chartH)
 
-            var trajRect: CGRect?
             var badges: [CamCutSlotBadgeInfo] = []
             for slot in slots {
                 let sRect = CamCutHUDRenderer.resolveSlotRect(for: slot, in: stage, avoiding: position)
                 let angle = slot.index < slotAngles.count ? slotAngles[slot.index] : .front
                 badges.append(CamCutSlotBadgeInfo(rect: sRect, title: angle.title, isOverlayPiP: slot.isOverlayPiP))
-                if trajRect == nil && angle == .front && !slot.isOverlayPiP {
-                    trajRect = sRect
-                }
             }
+
+            let trajTarget = CamCutHUDRenderer.resolveTrajectoryTarget(
+                gear: frameData?.gear ?? .drive,
+                slots: slots,
+                slotAngles: slotAngles,
+                in: stage,
+                avoiding: position
+            )
 
             CamCutHUDRenderer.drawOverlays(
                 in: ctx,
@@ -2312,7 +2909,8 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
                 videoStageRect: stage,
                 statusBarFooterRect: barFooterRect,
                 bottomChartRect: bottomChartRect,
-                trajectoryTargetRect: trajRect,
+                trajectoryTargetRect: trajTarget?.rect,
+                trajectoryIsOverlayPiP: trajTarget?.isOverlayPiP ?? false,
                 slotBadges: badges,
                 frame: frameData,
                 position: position,
@@ -2324,6 +2922,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
                 chartPlacement: chartPlacement,
                 bottomChartMode: bottomChartMode,
                 layout: multiCamLayout,
+                recordingTimestampText: recordingTimestampText,
                 watermarkText: watermarkText,
                 watermarkPosition: watermarkPosition,
                 watermarkStyle: watermarkStyle
@@ -2399,13 +2998,14 @@ private struct DemoRoadBackdropView: View {
 private struct DocumentPickerSheet: UIViewControllerRepresentable {
     let contentTypes: [UTType]
     let asCopy: Bool
-    let onPick: (URL) -> Void
+    let allowsMultipleSelection: Bool
+    let onPick: ([URL]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(asCopy: asCopy, onPick: onPick) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: asCopy)
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = allowsMultipleSelection
         picker.delegate = context.coordinator
         return picker
     }
@@ -2414,31 +3014,32 @@ private struct DocumentPickerSheet: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let asCopy: Bool
-        let onPick: (URL) -> Void
-        init(asCopy: Bool, onPick: @escaping (URL) -> Void) {
+        let onPick: ([URL]) -> Void
+        init(asCopy: Bool, onPick: @escaping ([URL]) -> Void) {
             self.asCopy = asCopy
             self.onPick = onPick
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard let first = urls.first else { return }
-            // CRITICAL: When `asCopy == true`, UIKit places `first` in ephemeral `tmp/...-Inbox/` and deletes it right after sheet dismissal!
-            // Persist synchronously into `Caches/CamCutImports/` before returning so later hardware export always finds the video track.
-            let stableURL = asCopy ? CamCutStudioViewModel.persistPickedVideoToSandbox(first) : first
-            onPick(stableURL)
+            guard !urls.isEmpty else { return }
+            // CRITICAL: When `asCopy == true`, UIKit places picked files in ephemeral `tmp/...-Inbox/` and deletes them right after sheet dismissal!
+            // Persist synchronously into `Caches/CamCutImports/` before returning so multi-segment stitching & hardware export always find every video track.
+            let stableURLs = asCopy ? CamCutStudioViewModel.persistPickedVideosToSandbox(urls) : urls
+            onPick(stableURLs)
         }
     }
 }
 
 private struct RawVideoPhotoPickerSheet: UIViewControllerRepresentable {
-    let onComplete: (Result<URL, Error>) -> Void
+    var selectionLimit: Int = 6
+    let onComplete: (Result<[URL], Error>) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onComplete: onComplete) }
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.filter = .videos
-        config.selectionLimit = 1
+        config.selectionLimit = selectionLimit
         config.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = context.coordinator
@@ -2448,22 +3049,49 @@ private struct RawVideoPhotoPickerSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onComplete: (Result<URL, Error>) -> Void
-        init(onComplete: @escaping (Result<URL, Error>) -> Void) { self.onComplete = onComplete }
+        let onComplete: (Result<[URL], Error>) -> Void
+        init(onComplete: @escaping (Result<[URL], Error>) -> Void) { self.onComplete = onComplete }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             picker.dismiss(animated: true)
-            guard let provider = results.first?.itemProvider else { return }
             let movieType = UTType.movie.identifier
-            guard provider.hasItemConformingToTypeIdentifier(movieType) else { return }
+            let providers = results.map(\.itemProvider).filter { $0.hasItemConformingToTypeIdentifier(movieType) }
+            guard !providers.isEmpty else { return }
 
-            provider.loadFileRepresentation(forTypeIdentifier: movieType) { tempURL, error in
-                if let error {
-                    DispatchQueue.main.async { self.onComplete(.failure(error)) }
+            let lock = NSLock()
+            let group = DispatchGroup()
+            var loadedByOrder: [Int: URL] = [:]
+            var firstError: Error?
+
+            for (idx, provider) in providers.enumerated() {
+                group.enter()
+                provider.loadFileRepresentation(forTypeIdentifier: movieType) { tempURL, error in
+                    defer { group.leave() }
+                    if let error {
+                        lock.lock()
+                        if firstError == nil { firstError = error }
+                        lock.unlock()
+                        return
+                    }
+                    guard let tempURL else { return }
+                    let fm = FileManager.default
+                    let tmpStage = fm.temporaryDirectory.appendingPathComponent("ph_pick_\(idx)_\(UUID().uuidString.prefix(6))_\(tempURL.lastPathComponent)")
+                    if (try? fm.copyItem(at: tempURL, to: tmpStage)) != nil {
+                        lock.lock()
+                        loadedByOrder[idx] = tmpStage
+                        lock.unlock()
+                    }
+                }
+            }
+
+            group.notify(queue: .global(qos: .userInitiated)) {
+                let orderedTemp = loadedByOrder.keys.sorted().compactMap { loadedByOrder[$0] }
+                if orderedTemp.isEmpty, let err = firstError {
+                    DispatchQueue.main.async { self.onComplete(.failure(err)) }
                     return
                 }
-                guard let tempURL else { return }
-                let persisted = CamCutStudioViewModel.persistPickedVideoToSandbox(tempURL)
+                let persisted = CamCutStudioViewModel.persistPickedVideosToSandbox(orderedTemp)
+                for u in orderedTemp { try? FileManager.default.removeItem(at: u) }
                 DispatchQueue.main.async { self.onComplete(.success(persisted)) }
             }
         }

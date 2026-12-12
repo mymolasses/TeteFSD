@@ -453,6 +453,27 @@ struct OverviewTabView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableScaleStyle())
+
+                NavigationLink {
+                    MultiDriveSummaryView(initialPreset: todayDrives.isEmpty ? .last7Days : .daily)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "map.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("多段行程合并路线与区间 FSD 汇总（每日 / 近七天 / 近一月 / 当月）")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8.5)
+                    .background(TetePalette.accentSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
         }
         .surfaceCard(padding: 16)

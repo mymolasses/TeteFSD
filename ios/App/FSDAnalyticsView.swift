@@ -91,6 +91,21 @@ struct FSDAnalyticsView: View {
         .navigationTitle("FSD 智驾表现")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                NavigationLink {
+                    MultiDriveSummaryView(initialPreset: .last7Days)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "map.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("路线汇总")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                }
+            }
+        }
         .refreshable {
             await store.refreshAll()
         }
@@ -243,8 +258,47 @@ struct FSDAnalyticsView: View {
                     alignment: .trailing
                 )
             }
+
+            let bucketBounds = resolvedWindowForBucket(bucket)
+            NavigationLink {
+                MultiDriveSummaryView(
+                    initialPreset: selectedPeriod == .daily ? .daily : .custom,
+                    customStart: bucketBounds.start,
+                    customEnd: bucketBounds.end
+                )
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "map.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("查看本期 \(actual.count) 段行程合并路线与综合统计")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                }
+                .foregroundStyle(TetePalette.accent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(TetePalette.accentSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
         .surfaceCard(padding: 20)
+    }
+
+    private func resolvedWindowForBucket(_ bucket: FSDPeriodBucket) -> (start: Date, end: Date) {
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: bucket.periodStart)
+        let end: Date
+        switch selectedPeriod {
+        case .daily:
+            end = cal.date(byAdding: DateComponents(day: 1, second: -1), to: start) ?? bucket.periodStart
+        case .monthly:
+            end = cal.date(byAdding: DateComponents(month: 1, second: -1), to: start) ?? bucket.periodStart
+        case .yearly, .allTime:
+            end = cal.date(byAdding: DateComponents(year: 1, second: -1), to: start) ?? Date()
+        }
+        return (start, min(end, Date()))
     }
 
     // MARK: - All-Time Hero & Bento Grid

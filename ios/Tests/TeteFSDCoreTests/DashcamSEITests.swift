@@ -615,4 +615,174 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertEqual(sentry1?.defaultSegment?.timestampKey, "2026-12-11_22-15-05")
         XCTAssertTrue(sentry1?.subtitle.contains("哨兵移动目标") == true)
     }
+
+    func testProportionalChevronOpacityScalesSmoothlyWithAccelDecelDegree() {
+        func makeFrame(speedMps: Double = 14.0, accel: Double, brake: Bool = false, pedal: Double = 0.0) -> DashcamSEIFrame {
+            DashcamSEIFrame(
+                timestampSec: 1.0, frameSeqNo: 1, gear: .drive, speedMps: speedMps,
+                acceleratorPedal: pedal, steeringAngleDeg: 0, blinkerLeft: false, blinkerRight: false,
+                brakeApplied: brake, autopilotState: .selfDriving, latitude: 0, longitude: 0,
+                headingDeg: 0, accelXMps2: accel, accelYMps2: 0, accelZMps2: 0,
+                longitudinalMotionMps2: accel
+            )
+        }
+
+        // 1. Gentle vs medium vs hard deceleration must scale monotonically from translucent (~10%) up to full (100%)
+        let gentleRegen = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: -0.40))
+        let mediumBrake = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: -1.50))
+        let strongBrake = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: -2.70))
+        let emergencyBrake = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: -3.60))
+
+        XCTAssertEqual(gentleRegen.mode, .decelerating)
+        XCTAssertLessThan(gentleRegen.intensity, 0.22)
+        XCTAssertGreaterThan(mediumBrake.intensity, gentleRegen.intensity + 0.20)
+        XCTAssertGreaterThan(strongBrake.intensity, mediumBrake.intensity + 0.20)
+        XCTAssertEqual(emergencyBrake.intensity, 1.0, accuracy: 0.001)
+
+        // Feather-light brake pedal without strong G-force stays delicate (< 0.20) instead of jumping to high opacity
+        let featherPedal = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: -0.10, brake: true))
+        XCTAssertEqual(featherPedal.mode, .decelerating)
+        XCTAssertLessThan(featherPedal.intensity, 0.20)
+
+        // 2. Gentle vs medium vs brisk acceleration scales monotonically
+        let gentleAccel = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: 0.38))
+        let mediumAccel = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: 1.45))
+        let briskAccel = DashcamTrajectoryProjector.resolveChevronState(for: makeFrame(accel: 3.10))
+
+        XCTAssertEqual(gentleAccel.mode, .accelerating)
+        XCTAssertLessThan(gentleAccel.intensity, 0.22)
+        XCTAssertGreaterThan(mediumAccel.intensity, gentleAccel.intensity + 0.22)
+        XCTAssertEqual(briskAccel.intensity, 1.0, accuracy: 0.001)
+    }
+
+    func testReverseGearRoutesTrajectoryToRearCameraAndFlipsOpticalCurveAndNegativeSpeed() {
+        // 1. Negative speedMps in R gear reports positive km/h speed
+        let revFrameLeftWheel = DashcamSEIFrame(
+            timestampSec: 2.0, frameSeqNo: 10, gear: .reverse, speedMps: -1.25,
+            acceleratorPedal: 0.1, steeringAngleDeg: -180.0, blinkerLeft: false, blinkerRight: false,
+            brakeApplied: false, autopilotState: .selfDriving, latitude: 0, longitude: 0,
+            headingDeg: 0, accelXMps2: 0, accelYMps2: 0, accelZMps2: 0
+        )
+        XCTAssertEqual(revFrameLeftWheel.speedKmh, 4.5, accuracy: 0.01)
+
+        // In un-mirrored rear trunk camera (back.mp4), turning steering wheel left (<0) swings rear bumper toward driver's left = right side (+X > 0.5) of rear image
+        let revRibbon = DashcamTrajectoryProjector.projectRibbon(for: revFrameLeftWheel)
+        XCTAssertGreaterThan(revRibbon.centerLine.last?.xNorm ?? 0.5, 0.54)
+
+        // 2. Slot target routing across layouts in D vs R gear
+        // Single front-only layout: D -> slot 0, R -> nil (never draws forward ribbon on front windshield while reversing!)
+        let singleSlots = DashcamMultiCamLayout.single.slots
+        XCTAssertEqual(DashcamTrajectoryTargetResolver.targetSlotIndex(gear: .drive, slots: singleSlots, slotAngles: [.front]), 0)
+        XCTAssertNil(DashcamTrajectoryTargetResolver.targetSlotIndex(gear: .reverse, slots: singleSlots, slotAngles: [.front]))
+        XCTAssertEqual(DashcamTrajectoryTargetResolver.targetSlotIndex(gear: .reverse, slots: singleSlots, slotAngles: [.back]), 0)
+
+        // PiP Top-Right (slot 0 = front base, slot 1 = back PiP): D -> slot 0 (front), R -> slot 1 (rear PiP!)
+        let pipSlots = DashcamMultiCamLayout.pipTopRight.slots
+        XCTAssertEqual(DashcamTrajectoryTargetResolver.targetSlotIndex(gear: .drive, slots: pipSlots, slotAngles: [.front, .back]), 0)
+        XCTAssertEqual(DashcamTrajectoryTargetResolver.targetSlotIndex(gear: .reverse, slots: pipSlots, slotAngles: [.front, .back]), 1)
+
+        // Quad 2x2 Grid (slot 0 = front, slot 1 = back, slot 2 = left, slot 3 = right): D -> slot 0, R -> slot 1
+        let quadSlots = DashcamMultiCamLayout.quadGrid.slots
+        let quadAngles: [DashcamCameraAngle] = [.front, .back, .leftRepeater, .rightRepeater]
+        XCTAssertEqual(DashcamTrajectoryTargetResolver.targetSlotIndex(gear: .drive, slots: quadSlots, slotAngles: quadAngles), 0)
+        XCTAssertEqual(DashcamTrajectoryTargetResolver.targetSlotIndex(gear: .reverse, slots: quadSlots, slotAngles: quadAngles), 1)
+    }
+
+    func testHW4CameraFrameIMULongitudinalAxisAutoCalibrationIgnoresLateralTurnG() {
+        // Simulate 36 frames (1.0s..2.0s) of real Tesla HW4 camera IMU where field 14 (accelX) is pure lateral cornering G (+3.0 m/s²)
+        // while vehicle is decelerating from 15 m/s -> 12 m/s (dv/dt = -2.0 m/s²) and field 15 (accelY) = +2.0 m/s² (-longitudinal)!
+        var hw4Frames: [DashcamSEIFrame] = []
+        for i in 0..<36 {
+            let t = Double(i) / 36.0
+            let v = 15.0 - 2.2 * t
+            hw4Frames.append(
+                DashcamSEIFrame(
+                    timestampSec: t, frameSeqNo: UInt64(i), gear: .drive, speedMps: v,
+                    acceleratorPedal: 0, steeringAngleDeg: 95.0, blinkerLeft: false, blinkerRight: false,
+                    brakeApplied: false, autopilotState: .selfDriving, latitude: 0, longitude: 0,
+                    headingDeg: 0,
+                    accelXMps2: 3.10, // Lateral right-turn G on HW4 field 14!
+                    accelYMps2: 2.20, // Inverted longitudinal braking G on HW4 field 15!
+                    accelZMps2: 0.1
+                )
+            )
+        }
+        DashcamSEIParser.populateSmoothedLongitudinalMotion(&hw4Frames)
+        let midFrame = hw4Frames[24]
+        XCTAssertLessThan(midFrame.longitudinalMotionMps2 ?? 0, -1.5)
+        let chev = DashcamTrajectoryProjector.resolveChevronState(for: midFrame)
+        XCTAssertEqual(chev.mode, .decelerating)
+    }
+
+    func testMultiSegmentTimelineStitchingLiveRecordingTimestampAndIntegratedFooterLayout() {
+        let tz = TimeZone(secondsFromGMT: 8 * 3600)!
+        let d1 = TeslaFirmwareFSDMapper.parseDashcamTimestamp("2026-12-12_20-50-34", timeZone: tz)
+        let d2 = TeslaFirmwareFSDMapper.parseDashcamTimestamp("2026-12-12_20-51-34", timeZone: tz)
+        XCTAssertNotNil(d1)
+        XCTAssertNotNil(d2)
+
+        let f1 = [
+            DashcamSEIFrame(timestampSec: 0.0, frameSeqNo: 1, gear: .drive, speedMps: 10, acceleratorPedal: 0.2, steeringAngleDeg: 0, blinkerLeft: false, blinkerRight: false, brakeApplied: false, autopilotState: .selfDriving, latitude: 0, longitude: 0, headingDeg: 0, accelXMps2: 0, accelYMps2: 0, accelZMps2: 0),
+            DashcamSEIFrame(timestampSec: 59.5, frameSeqNo: 2, gear: .drive, speedMps: 11, acceleratorPedal: 0.2, steeringAngleDeg: 0, blinkerLeft: false, blinkerRight: false, brakeApplied: false, autopilotState: .selfDriving, latitude: 0, longitude: 0, headingDeg: 0, accelXMps2: 0, accelYMps2: 0, accelZMps2: 0)
+        ]
+        let f2 = [
+            DashcamSEIFrame(timestampSec: 0.0, frameSeqNo: 3, gear: .drive, speedMps: 11, acceleratorPedal: 0.2, steeringAngleDeg: 0, blinkerLeft: false, blinkerRight: false, brakeApplied: false, autopilotState: .selfDriving, latitude: 0, longitude: 0, headingDeg: 0, accelXMps2: 0, accelYMps2: 0, accelZMps2: 0),
+            DashcamSEIFrame(timestampSec: 9.3, frameSeqNo: 4, gear: .drive, speedMps: 9, acceleratorPedal: 0.0, steeringAngleDeg: 18, blinkerLeft: false, blinkerRight: false, brakeApplied: true, autopilotState: .none, latitude: 0, longitude: 0, headingDeg: 0, accelXMps2: -2.0, accelYMps2: 0, accelZMps2: 0)
+        ]
+
+        let stitched = DashcamSEIParser.stitchSegmentSEI(segments: [
+            (segmentID: "seg1", durationSec: 60.0, clipStartDate: d1, frames: f1),
+            (segmentID: "seg2", durationSec: 60.0, clipStartDate: d2, frames: f2)
+        ])
+
+        XCTAssertEqual(stitched.totalDurationSec, 120.0, accuracy: 0.01)
+        XCTAssertEqual(stitched.timelines.count, 2)
+        XCTAssertEqual(stitched.combinedFrames.count, 4)
+        // Takeover in 2nd segment (local 9.3s) is shifted seamlessly to 69.3s on the unified timeline!
+        let markers = DashcamSEIParser.detectEvents(in: stitched.combinedFrames)
+        XCTAssertEqual(markers.first(where: { $0.kind == .takeover })?.timestampSec ?? 0, 69.3, accuracy: 0.01)
+
+        // Live ticking recording clock across Minute 1 -> Minute 2 seam
+        let clockAt15s = DashcamSEIParser.resolveLiveRecordingDate(at: 15.0, timelines: stitched.timelines)
+        let clockAt69s = DashcamSEIParser.resolveLiveRecordingDate(at: 69.0, timelines: stitched.timelines)
+        XCTAssertEqual(TeslaFirmwareFSDMapper.formatRecordingTimestamp(clockAt15s!, timeZone: tz), "2026-12-12 20:50:49")
+        XCTAssertEqual(TeslaFirmwareFSDMapper.formatRecordingTimestamp(clockAt69s!, timeZone: tz), "2026-12-12 20:51:43")
+
+        // Integrated metadata strip expands outside-bottom footer with even dimensions while keeping videoHeight 100% uncropped
+        let baseGeo = DashcamCanvasLayout.compute(videoWidth: 1448, videoHeight: 938, position: .outsideBottom, hasIntegratedMetadataStrip: false)
+        let metaGeo = DashcamCanvasLayout.compute(videoWidth: 1448, videoHeight: 938, position: .outsideBottom, hasIntegratedMetadataStrip: true)
+        XCTAssertEqual(metaGeo.videoHeight, 938)
+        XCTAssertGreaterThan(metaGeo.statusBarHeight, baseGeo.statusBarHeight + 40)
+        XCTAssertEqual(metaGeo.canvasHeight % 2, 0)
+
+        // If local real DemoClips exist (local development workspace), verify end-to-end USB scan, SEI parsing, R->D shift, takeover & zero-GPS scrubbing!
+        let localDemoDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("App/Resources/DemoClips/SavedClips", isDirectory: true)
+        if FileManager.default.fileExists(atPath: localDemoDir.path),
+           let enumItems = FileManager.default.enumerator(at: localDemoDir, includingPropertiesForKeys: nil) {
+            var mp4s: [URL] = []
+            var jsons: [String: Data] = [:]
+            for case let u as URL in enumItems {
+                if u.pathExtension.lowercased() == "mp4" {
+                    mp4s.append(u)
+                } else if u.lastPathComponent == "event.json", let d = try? Data(contentsOf: u) {
+                    jsons[u.deletingLastPathComponent().standardizedFileURL.path] = d
+                }
+            }
+            let sampleEvents = DashcamSEIParser.scanTeslaCamUSB(urls: mp4s, eventJSONByFolder: jsons)
+            XCTAssertEqual(sampleEvents.count, 3)
+
+            // Verify R->D reverse clip parses >350 real SEI frames, contains both R & D gears, and has GPS scrubbed to 0!
+            if let rdFront = mp4s.first(where: { $0.lastPathComponent == "2026-12-12_20-35-35-front.mp4" }) {
+                let rdFrames = (try? DashcamSEIParser.parseMP4(at: rdFront)) ?? []
+                XCTAssertGreaterThan(rdFrames.count, 350)
+                XCTAssertTrue(rdFrames.contains(where: { $0.gear == .reverse }))
+                XCTAssertTrue(rdFrames.contains(where: { $0.gear == .drive }))
+                XCTAssertTrue(rdFrames.allSatisfy { $0.latitude == 0 && $0.longitude == 0 })
+            }
+        }
+    }
 }

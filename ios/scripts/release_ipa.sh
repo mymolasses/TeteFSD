@@ -32,6 +32,10 @@ cp -R build/Release-iphoneos/TeteFSD.app build/Payload/
 if [[ -f App/Resources/LocalDefaults.plist ]]; then
   cp -f App/Resources/LocalDefaults.plist build/Payload/TeteFSD.app/LocalDefaults.plist
 fi
+if [[ "${STRIP_PRIVATE_ASSETS:-0}" != "1" && -d App/Resources/DemoClips ]]; then
+  rm -rf build/Payload/TeteFSD.app/DemoClips
+  cp -R App/Resources/DemoClips build/Payload/TeteFSD.app/DemoClips
+fi
 (cd build && zip -qr "$IPA_NAME" Payload)
 cp -f "build/$IPA_NAME" build/TeteFSD-unsigned.ipa
 rm -rf build/Payload

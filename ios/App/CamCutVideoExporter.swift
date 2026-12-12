@@ -29,16 +29,40 @@ enum CamCutExportError: Error, LocalizedError {
     }
 }
 
+struct CamCutSegmentSource {
+    let url: URL
+    let timelineStartSec: Double
+    let durationSec: Double
+}
+
 struct CamCutSlotInput {
     let slot: DashcamLayoutSlot
     let angle: DashcamCameraAngle
-    let url: URL
+    let segments: [CamCutSegmentSource]
     let liveAsset: AVAsset?
 
-    init(slot: DashcamLayoutSlot, angle: DashcamCameraAngle, url: URL, liveAsset: AVAsset? = nil) {
+    init(
+        slot: DashcamLayoutSlot,
+        angle: DashcamCameraAngle,
+        segments: [CamCutSegmentSource],
+        liveAsset: AVAsset? = nil
+    ) {
         self.slot = slot
         self.angle = angle
-        self.url = url
+        self.segments = segments
+        self.liveAsset = liveAsset
+    }
+
+    init(
+        slot: DashcamLayoutSlot,
+        angle: DashcamCameraAngle,
+        url: URL,
+        durationSec: Double = 60.0,
+        liveAsset: AVAsset? = nil
+    ) {
+        self.slot = slot
+        self.angle = angle
+        self.segments = [CamCutSegmentSource(url: url, timelineStartSec: 0.0, durationSec: durationSec)]
         self.liveAsset = liveAsset
     }
 }
@@ -75,6 +99,9 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
     let chartMetrics: [DashcamChartMetric]
     let chartPlacement: DashcamChartPlacement
     let bottomChartMode: DashcamBottomChartMode
+    let showRecordingTimestamp: Bool
+    let segmentTimelines: [DashcamSEIParser.StitchedSegmentTimeline]
+    let fallbackClipDate: Date?
     let watermarkText: String?
     let watermarkPosition: DashcamWatermarkPosition
     let watermarkStyle: DashcamWatermarkStyle
@@ -99,6 +126,9 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
+        showRecordingTimestamp: Bool = false,
+        segmentTimelines: [DashcamSEIParser.StitchedSegmentTimeline] = [],
+        fallbackClipDate: Date? = nil,
         watermarkText: String?,
         watermarkPosition: DashcamWatermarkPosition,
         watermarkStyle: DashcamWatermarkStyle = .frostedCapsule
@@ -122,6 +152,9 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         self.chartMetrics = chartMetrics
         self.chartPlacement = chartPlacement
         self.bottomChartMode = bottomChartMode
+        self.showRecordingTimestamp = showRecordingTimestamp
+        self.segmentTimelines = segmentTimelines
+        self.fallbackClipDate = fallbackClipDate
         self.watermarkText = watermarkText
         self.watermarkPosition = watermarkPosition
         self.watermarkStyle = watermarkStyle
@@ -274,8 +307,10 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                         clipPath.stroke()
                     }
 
-                    // 3. Resolve trajectory target slot (whichever non-PiP slot displays Front camera) & slot badges
-                    var trajRect: CGRect?
+                    // 3. Look up frame-accurate SEI & live recording timestamp FIRST so R -> D gear switches route trajectory dynamically!
+                    let originalTimeSec = instruction.trimStartOffsetSec + CMTimeGetSeconds(request.compositionTime)
+                    let seiFrame = DashcamSEIParser.nearestFrame(in: instruction.seiFrames, at: originalTimeSec)
+
                     var badges: [CamCutSlotBadgeInfo] = []
                     for binding in instruction.bindings {
                         let rect = CamCutHUDRenderer.resolveSlotRect(
@@ -284,13 +319,36 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                             avoiding: instruction.statusBarPosition
                         )
                         badges.append(CamCutSlotBadgeInfo(rect: rect, title: binding.angle.title, isOverlayPiP: binding.slot.isOverlayPiP))
-                        if trajRect == nil && binding.angle == .front && !binding.slot.isOverlayPiP {
-                            trajRect = rect
-                        }
                     }
 
-                    let originalTimeSec = instruction.trimStartOffsetSec + CMTimeGetSeconds(request.compositionTime)
-                    let seiFrame = DashcamSEIParser.nearestFrame(in: instruction.seiFrames, at: originalTimeSec)
+                    let orderedSlots = instruction.bindings.map(\.slot)
+                    var slotAnglesByIdx = [DashcamCameraAngle](
+                        repeating: .front,
+                        count: (orderedSlots.map(\.index).max() ?? 0) + 1
+                    )
+                    for binding in instruction.bindings where binding.slot.index < slotAnglesByIdx.count {
+                        slotAnglesByIdx[binding.slot.index] = binding.angle
+                    }
+                    let trajTarget = CamCutHUDRenderer.resolveTrajectoryTarget(
+                        gear: seiFrame?.gear ?? .drive,
+                        slots: orderedSlots,
+                        slotAngles: slotAnglesByIdx,
+                        in: videoStageRect,
+                        avoiding: instruction.statusBarPosition
+                    )
+
+                    let liveRecordingTimeText: String? = {
+                        guard instruction.showRecordingTimestamp,
+                              let liveDate = DashcamSEIParser.resolveLiveRecordingDate(
+                                  at: originalTimeSec,
+                                  timelines: instruction.segmentTimelines,
+                                  fallbackClipDate: instruction.fallbackClipDate
+                              ) else {
+                            return nil
+                        }
+                        return TeslaFirmwareFSDMapper.formatRecordingTimestamp(liveDate)
+                    }()
+
                     let chartSlices: [DashcamTimeSeriesSlice] = instruction.showTimeSeriesChart
                         ? DashcamTimeSeriesSampler.sampleMultiple(
                             frames: instruction.seiFrames,
@@ -320,7 +378,8 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                         videoStageRect: videoStageRect,
                         statusBarFooterRect: barFooterRect,
                         bottomChartRect: bottomChartRect,
-                        trajectoryTargetRect: trajRect,
+                        trajectoryTargetRect: trajTarget?.rect,
+                        trajectoryIsOverlayPiP: trajTarget?.isOverlayPiP ?? false,
                         slotBadges: badges,
                         frame: seiFrame,
                         position: instruction.statusBarPosition,
@@ -332,6 +391,7 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                         chartPlacement: instruction.chartPlacement,
                         bottomChartMode: instruction.bottomChartMode,
                         layout: instruction.layout,
+                        recordingTimestampText: liveRecordingTimeText,
                         watermarkText: instruction.watermarkText,
                         watermarkPosition: instruction.watermarkPosition,
                         watermarkStyle: instruction.watermarkStyle
@@ -409,15 +469,17 @@ enum CamCutVideoExporter {
         return nil
     }
 
-    /// Ensures external USB / DocumentPicker files are locally readable inside the app sandbox for out-of-process `mediaserverd` export, with automatic fallback to the live `AVPlayer` asset.
-    private static func resolveReadableAssetAndVideoTrack(
-        for input: CamCutSlotInput,
+    /// Ensures external USB / DocumentPicker files are locally readable inside the app sandbox for out-of-process `mediaserverd` export, skipping copies for app-bundle & sandbox files and staging ONLY overlapping segments.
+    private static func resolveReadableURLAssetAndVideoTrack(
+        srcURL: URL,
+        fallbackLiveAsset: AVAsset? = nil,
+        slotIndex: Int = 0,
         stagingDir: URL,
         stagedBySourcePath: inout [String: URL]
     ) async -> (asset: AVAsset, videoTrack: AVAssetTrack, cacheKey: String)? {
         let fm = FileManager.default
         let homePath = NSHomeDirectory()
-        let srcURL = input.url
+        let bundlePath = Bundle.main.bundlePath
         let srcPath = srcURL.standardizedFileURL.path
 
         var workingURL: URL = srcURL
@@ -429,9 +491,9 @@ enum CamCutVideoExporter {
                 if didScope { srcURL.stopAccessingSecurityScopedResource() }
             }
 
-            let isInsideAppSandbox = srcPath.hasPrefix(homePath) && !srcPath.contains("-Inbox/")
+            let isInsideSandboxOrBundle = (srcPath.hasPrefix(homePath) || srcPath.hasPrefix(bundlePath)) && !srcPath.contains("-Inbox/")
             if fm.fileExists(atPath: srcPath) {
-                if !isInsideAppSandbox {
+                if !isInsideSandboxOrBundle {
                     try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
                     let ext = srcURL.pathExtension.isEmpty ? "mp4" : srcURL.pathExtension
                     let stagedURL = stagingDir.appendingPathComponent("slot_\(stagedBySourcePath.count)_\(UUID().uuidString.prefix(6)).\(ext)")
@@ -450,9 +512,8 @@ enum CamCutVideoExporter {
             }
         }
 
-        // Fallback: use the live AVAsset currently playing in AVPlayer (survives unlinked -Inbox descriptors!)
-        if let live = input.liveAsset, let track = await loadFirstVideoTrack(from: live) {
-            let key = (live as? AVURLAsset)?.url.standardizedFileURL.path ?? "live_slot_\(input.slot.index)"
+        if let live = fallbackLiveAsset, let track = await loadFirstVideoTrack(from: live) {
+            let key = (live as? AVURLAsset)?.url.standardizedFileURL.path ?? "live_slot_\(slotIndex)"
             return (live, track, key)
         }
 
@@ -476,12 +537,15 @@ enum CamCutVideoExporter {
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
+        showRecordingTimestamp: Bool = false,
+        segmentTimelines: [DashcamSEIParser.StitchedSegmentTimeline] = [],
+        fallbackClipDate: Date? = nil,
         watermarkText: String? = nil,
-        watermarkPosition: DashcamWatermarkPosition = .topRight,
+        watermarkPosition: DashcamWatermarkPosition = .statusBarIntegrated,
         watermarkStyle: DashcamWatermarkStyle = .frostedCapsule,
         onProgress: @Sendable @escaping (Double) -> Void
     ) async throws -> URL {
-        guard let primaryInput = slotInputs.first else {
+        guard let primaryInput = slotInputs.first, !primaryInput.segments.isEmpty else {
             throw CamCutExportError.missingVideoTrack
         }
 
@@ -492,47 +556,41 @@ enum CamCutVideoExporter {
         }
         var stagedBySourcePath: [String: URL] = [:]
 
-        guard let primaryResolved = await resolveReadableAssetAndVideoTrack(
-            for: primaryInput,
-            stagingDir: stagingDir,
-            stagedBySourcePath: &stagedBySourcePath
-        ) else {
-            throw CamCutExportError.missingVideoTrack
-        }
-        let primaryAsset = primaryResolved.asset
-        let primarySrcTrack = primaryResolved.videoTrack
+        // Compute total stitched timeline duration
+        let declaredTotalSec: Double = primaryInput.segments.map { $0.timelineStartSec + $0.durationSec }.max() ?? 0.0
+        var totalSec = max(0.2, declaredTotalSec > 0.1 ? declaredTotalSec : max(trimEnd, 1.0))
 
-        let assetDuration = (try? await primaryAsset.load(.duration)) ?? CMTime(seconds: 60, preferredTimescale: 600)
-        let trackRange = try? await primarySrcTrack.load(.timeRange)
-        let rawSec = CMTimeGetSeconds(assetDuration)
-        let trackSec = trackRange.map { CMTimeGetSeconds($0.duration) } ?? 0
-        let totalSec = max(0.2, (rawSec.isFinite && rawSec > 0.1) ? rawSec : ((trackSec.isFinite && trackSec > 0.1) ? trackSec : max(trimEnd, 1.0)))
+        // If single segment with placeholder duration, probe actual track duration
+        if primaryInput.segments.count == 1, let firstSeg = primaryInput.segments.first {
+            if let probed = await resolveReadableURLAssetAndVideoTrack(
+                srcURL: firstSeg.url,
+                fallbackLiveAsset: primaryInput.liveAsset,
+                slotIndex: primaryInput.slot.index,
+                stagingDir: stagingDir,
+                stagedBySourcePath: &stagedBySourcePath
+            ) {
+                let assetDur = (try? await probed.asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+                if assetDur.isFinite && assetDur > 0.1 {
+                    totalSec = assetDur
+                }
+            }
+        }
+
         let safeStart = max(0.0, min(trimStart, max(0.0, totalSec - 0.15)))
         let safeEnd = max(safeStart + 0.1, min(max(trimEnd, safeStart + 0.1), totalSec))
-        let primaryRange = CMTimeRange(
-            start: CMTime(seconds: safeStart, preferredTimescale: 600),
-            duration: CMTime(seconds: safeEnd - safeStart, preferredTimescale: 600)
-        )
 
         let composition = AVMutableComposition()
         var bindings: [CamCutTrackBinding] = []
         var sharedCompositionTracks: [String: (trackID: CMPersistentTrackID, transform: CGAffineTransform)] = [:]
+        var referenceVideoTrack: AVAssetTrack?
+        var primaryAudioSegments: [(asset: AVAsset, localRange: CMTimeRange)] = []
 
-        for (idx, input) in slotInputs.enumerated() {
-            let resolved: (asset: AVAsset, videoTrack: AVAssetTrack, cacheKey: String)?
-            if idx == 0 {
-                resolved = primaryResolved
-            } else {
-                resolved = await resolveReadableAssetAndVideoTrack(
-                    for: input,
-                    stagingDir: stagingDir,
-                    stagedBySourcePath: &stagedBySourcePath
-                )
-            }
-            guard let resolved else { continue }
+        for (slotOrd, input) in slotInputs.enumerated() {
+            let slotCacheKey = input.segments
+                .map { "\($0.url.standardizedFileURL.path)@\($0.timelineStartSec)" }
+                .joined(separator: "|")
 
-            // Reuse a single composition video track when multiple layout slots display the same source video file
-            if let existing = sharedCompositionTracks[resolved.cacheKey] {
+            if let existing = sharedCompositionTracks[slotCacheKey] {
                 bindings.append(
                     CamCutTrackBinding(
                         slot: input.slot,
@@ -544,26 +602,67 @@ enum CamCutVideoExporter {
                 continue
             }
 
-            let asset = resolved.asset
-            let srcTrack = resolved.videoTrack
-            let assetDurSec = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? totalSec
-            let dur = (assetDurSec.isFinite && assetDurSec > 0.1) ? assetDurSec : totalSec
-            let slotStart = min(safeStart, max(0.0, dur - 0.15))
-            let clipEnd = max(slotStart + 0.08, min(safeEnd, dur))
-            guard clipEnd > slotStart + 0.05,
-                  let compTrack = composition.addMutableTrack(
-                      withMediaType: .video,
-                      preferredTrackID: kCMPersistentTrackID_Invalid
-                  ) else {
+            guard let compTrack = composition.addMutableTrack(
+                withMediaType: .video,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else {
                 continue
             }
-            let range = CMTimeRange(
-                start: CMTime(seconds: slotStart, preferredTimescale: 600),
-                duration: CMTime(seconds: clipEnd - slotStart, preferredTimescale: 600)
-            )
-            if (try? compTrack.insertTimeRange(range, of: srcTrack, at: .zero)) != nil {
-                let tx = (try? await srcTrack.load(.preferredTransform)) ?? .identity
-                sharedCompositionTracks[resolved.cacheKey] = (compTrack.trackID, tx)
+
+            var insertCursor: CMTime = .zero
+            var firstTransform: CGAffineTransform?
+            var insertedAnySlice = false
+
+            for seg in input.segments {
+                let segStart = seg.timelineStartSec
+                let segEnd = (input.segments.count == 1) ? max(segStart + seg.durationSec, totalSec) : (segStart + seg.durationSec)
+                let ovStart = max(safeStart, segStart)
+                let ovEnd = min(safeEnd, segEnd)
+                guard ovEnd > ovStart + 0.02 else { continue }
+
+                guard let resolved = await resolveReadableURLAssetAndVideoTrack(
+                    srcURL: seg.url,
+                    fallbackLiveAsset: (input.segments.count == 1) ? input.liveAsset : nil,
+                    slotIndex: input.slot.index,
+                    stagingDir: stagingDir,
+                    stagedBySourcePath: &stagedBySourcePath
+                ) else {
+                    continue
+                }
+
+                let asset = resolved.asset
+                let srcTrack = resolved.videoTrack
+                if referenceVideoTrack == nil {
+                    referenceVideoTrack = srcTrack
+                }
+
+                let assetDurSec = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? seg.durationSec
+                let actualDur = (assetDurSec.isFinite && assetDurSec > 0.05) ? assetDurSec : seg.durationSec
+                let localStart = min(max(0.0, ovStart - segStart), max(0.0, actualDur - 0.05))
+                let maxLocalDur = max(0.0, actualDur - localStart)
+                let sliceDur = min(ovEnd - ovStart, maxLocalDur)
+                guard sliceDur > 0.02 else { continue }
+
+                let localRange = CMTimeRange(
+                    start: CMTime(seconds: localStart, preferredTimescale: 600),
+                    duration: CMTime(seconds: sliceDur, preferredTimescale: 600)
+                )
+
+                if (try? compTrack.insertTimeRange(localRange, of: srcTrack, at: insertCursor)) != nil {
+                    if firstTransform == nil {
+                        firstTransform = (try? await srcTrack.load(.preferredTransform)) ?? .identity
+                    }
+                    insertCursor = CMTimeAdd(insertCursor, localRange.duration)
+                    insertedAnySlice = true
+                    if slotOrd == 0 {
+                        primaryAudioSegments.append((asset: asset, localRange: localRange))
+                    }
+                }
+            }
+
+            if insertedAnySlice {
+                let tx = firstTransform ?? .identity
+                sharedCompositionTracks[slotCacheKey] = (compTrack.trackID, tx)
                 bindings.append(
                     CamCutTrackBinding(
                         slot: input.slot,
@@ -577,16 +676,26 @@ enum CamCutVideoExporter {
             }
         }
 
-        guard !bindings.isEmpty else {
+        guard !bindings.isEmpty, let primarySrcTrack = referenceVideoTrack else {
             throw CamCutExportError.missingVideoTrack
         }
 
-        if let srcAudio = (try? await primaryAsset.loadTracks(withMediaType: .audio))?.first,
+        // Insert matching audio slices if source videos carry audio (e.g. system album recordings)
+        if !primaryAudioSegments.isEmpty,
            let compAudio = composition.addMutableTrack(
                withMediaType: .audio,
                preferredTrackID: kCMPersistentTrackID_Invalid
            ) {
-            if (try? compAudio.insertTimeRange(primaryRange, of: srcAudio, at: .zero)) == nil {
+            var audioCursor: CMTime = .zero
+            var insertedAudio = false
+            for item in primaryAudioSegments {
+                if let srcAudio = (try? await item.asset.loadTracks(withMediaType: .audio))?.first,
+                   (try? compAudio.insertTimeRange(item.localRange, of: srcAudio, at: audioCursor)) != nil {
+                    insertedAudio = true
+                }
+                audioCursor = CMTimeAdd(audioCursor, item.localRange.duration)
+            }
+            if !insertedAudio {
                 composition.removeTrack(compAudio)
             }
         }
@@ -606,6 +715,11 @@ enum CamCutVideoExporter {
         let rawStageW: Double = min(maxEdge, max(min(1080.0, maxEdge), desiredBaseW))
         let rawStageH: Double = rawStageW / max(0.35, stageAspect)
 
+        let cleanWM = watermarkText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasIntegratedMeta = statusBarPosition.isOutsideVideo
+            && watermarkPosition.isIntegratedInStatusBar
+            && (showRecordingTimestamp || !cleanWM.isEmpty)
+
         let bottomLaneCount = (showTimeSeriesChart && chartPlacement == .bottomDocked) ? chartMetrics.count : 0
         var canvasGeo = DashcamCanvasLayout.compute(
             videoWidth: Int(rawStageW.rounded()),
@@ -614,7 +728,8 @@ enum CamCutVideoExporter {
             bottomChartLaneCount: bottomLaneCount,
             bottomChartMode: bottomChartMode,
             layout: layout,
-            aspectMode: aspectMode
+            aspectMode: aspectMode,
+            hasIntegratedMetadataStrip: hasIntegratedMeta
         )
         // Constrain longest edge strictly to user-selected resolution (1280 / 1920 / 2560 px)
         let longestCanvasEdge = Double(max(canvasGeo.canvasWidth, canvasGeo.canvasHeight))
@@ -627,7 +742,8 @@ enum CamCutVideoExporter {
                 bottomChartLaneCount: bottomLaneCount,
                 bottomChartMode: bottomChartMode,
                 layout: layout,
-                aspectMode: aspectMode
+                aspectMode: aspectMode,
+                hasIntegratedMetadataStrip: hasIntegratedMeta
             )
         }
 
@@ -652,6 +768,9 @@ enum CamCutVideoExporter {
             chartMetrics: chartMetrics,
             chartPlacement: chartPlacement,
             bottomChartMode: bottomChartMode,
+            showRecordingTimestamp: showRecordingTimestamp,
+            segmentTimelines: segmentTimelines,
+            fallbackClipDate: fallbackClipDate,
             watermarkText: watermarkText,
             watermarkPosition: watermarkPosition,
             watermarkStyle: watermarkStyle

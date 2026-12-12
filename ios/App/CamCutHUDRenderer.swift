@@ -31,6 +31,26 @@ enum CamCutHUDRenderer {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
+    /// Resolves the target camera slot rect (Front camera in D/P/N, Rear camera in R gear) for 3D trajectory rendering.
+    static func resolveTrajectoryTarget(
+        gear: DashcamGear,
+        slots: [DashcamLayoutSlot],
+        slotAngles: [DashcamCameraAngle],
+        in videoStageRect: CGRect,
+        avoiding position: DashcamStatusBarPosition
+    ) -> (rect: CGRect, isOverlayPiP: Bool)? {
+        guard let targetIdx = DashcamTrajectoryTargetResolver.targetSlotIndex(
+            gear: gear,
+            slots: slots,
+            slotAngles: slotAngles
+        ),
+        let matchedSlot = slots.first(where: { $0.index == targetIdx }) else {
+            return nil
+        }
+        let rect = resolveSlotRect(for: matchedSlot, in: videoStageRect, avoiding: position)
+        return (rect, matchedSlot.isOverlayPiP)
+    }
+
     /// Shared top-left coordinate CoreGraphics renderer used identically by live preview and AVVideoCompositing offline export.
     static func drawOverlays(
         in ctx: CGContext,
@@ -39,6 +59,7 @@ enum CamCutHUDRenderer {
         statusBarFooterRect: CGRect,
         bottomChartRect: CGRect,
         trajectoryTargetRect: CGRect?,
+        trajectoryIsOverlayPiP: Bool = false,
         slotBadges: [CamCutSlotBadgeInfo],
         frame: DashcamSEIFrame?,
         position: DashcamStatusBarPosition,
@@ -50,8 +71,9 @@ enum CamCutHUDRenderer {
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
         layout: DashcamMultiCamLayout,
+        recordingTimestampText: String? = nil,
         watermarkText: String? = nil,
-        watermarkPosition: DashcamWatermarkPosition = .topRight,
+        watermarkPosition: DashcamWatermarkPosition = .statusBarIntegrated,
         watermarkStyle: DashcamWatermarkStyle = .frostedCapsule
     ) {
         guard totalCanvasSize.width > 20, totalCanvasSize.height > 20 else { return }
@@ -82,10 +104,16 @@ enum CamCutHUDRenderer {
             drawMultiCamAnnotations(in: ctx, slotBadges: slotBadges, scale: s)
         }
 
-        // 2. 3D Projected Driving Trajectory Ribbon (clipped strictly to whichever non-PiP slot shows Front camera)
+        // 2. 3D Projected Driving Trajectory Ribbon (clipped strictly to Front camera in D, or Rear camera in R gear!)
         if showTrajectory, let trajRect = trajectoryTargetRect, trajRect.width > 30, trajRect.height > 30 {
             ctx.saveGState()
-            ctx.clip(to: trajRect)
+            if trajectoryIsOverlayPiP {
+                let pipClip = UIBezierPath(roundedRect: trajRect, cornerRadius: 10.0 * s)
+                ctx.addPath(pipClip.cgPath)
+                ctx.clip()
+            } else {
+                ctx.clip(to: trajRect)
+            }
             drawTrajectoryRibbon(
                 in: ctx,
                 viewportRect: trajRect,
@@ -119,12 +147,18 @@ enum CamCutHUDRenderer {
             }
         }
 
-        // 3.5. Optional Vehicle Firmware & FSD Version Watermark Badge inside Video Stage
-        if let wm = watermarkText?.trimmingCharacters(in: .whitespacesAndNewlines), !wm.isEmpty {
+        let cleanTime = recordingTimestampText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanWM = watermarkText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasAnyMetadata = !cleanTime.isEmpty || !cleanWM.isEmpty
+        let renderIntegratedInFooter = position.isOutsideVideo && watermarkPosition.isIntegratedInStatusBar && hasAnyMetadata
+
+        // 3.5. Inside-Video Recording Timestamp + Vehicle Firmware/FSD Watermark (when not integrated in outside footer)
+        if hasAnyMetadata && !renderIntegratedInFooter {
             drawVersionWatermark(
                 in: ctx,
                 videoStageRect: videoStageRect,
-                text: wm,
+                timeText: cleanTime.isEmpty ? nil : cleanTime,
+                versionText: cleanWM.isEmpty ? nil : cleanWM,
                 watermarkPos: watermarkPosition,
                 watermarkStyle: watermarkStyle,
                 statusBarPos: position,
@@ -135,7 +169,7 @@ enum CamCutHUDRenderer {
             )
         }
 
-        // 4. Exact CamCut Status Bar (D/R left | ⬅ Speed  🛞(center)  自动驾驶 ➡ | Brake Pedal & Throttle Bar right)
+        // 4. Exact CamCut Status Bar (+ optional zero-occlusion Integrated Metadata Sub-Row at outside bottom)
         drawStatusBar(
             in: ctx,
             totalCanvasSize: totalCanvasSize,
@@ -143,7 +177,9 @@ enum CamCutHUDRenderer {
             statusBarFooterRect: statusBarFooterRect,
             frame: activeFrame,
             position: position,
-            barOpacity: min(1.0, max(0.0, barOpacity))
+            barOpacity: min(1.0, max(0.0, barOpacity)),
+            integratedTimeText: renderIntegratedInFooter && !cleanTime.isEmpty ? cleanTime : nil,
+            integratedWatermarkText: renderIntegratedInFooter && !cleanWM.isEmpty ? cleanWM : nil
         )
     }
 
@@ -188,12 +224,13 @@ enum CamCutHUDRenderer {
         }
     }
 
-    // MARK: - 1B. Vehicle Firmware & FSD Version HUD Watermark
+    // MARK: - 1B. Smart PiP-Aware Recording Timestamp + Vehicle Firmware & FSD Version HUD Watermark
 
     private static func drawVersionWatermark(
         in ctx: CGContext,
         videoStageRect: CGRect,
-        text: String,
+        timeText: String?,
+        versionText: String?,
         watermarkPos: DashcamWatermarkPosition,
         watermarkStyle: DashcamWatermarkStyle,
         statusBarPos: DashcamStatusBarPosition,
@@ -202,9 +239,33 @@ enum CamCutHUDRenderer {
         isAutonomous: Bool,
         scale s: CGFloat
     ) {
+        let singleLineText: String = {
+            if let t = timeText, let v = versionText { return "\(t)  ·  \(v)" }
+            return timeText ?? versionText ?? ""
+        }()
+        guard !singleLineText.isEmpty else { return }
+
+        // Resolve effective in-video placement (if user picked .statusBarIntegrated while status bar is inside video, use .topCenter)
+        var effectivePos: DashcamWatermarkPosition = watermarkPos.isIntegratedInStatusBar
+            ? (statusBarPos == .topCenter ? .bottomRight : .topCenter)
+            : watermarkPos
+
+        // Smart PiP avoidance: NEVER drop awkwardly to y = 34% mid-windshield below a top PiP window!
+        // Instead, route into the open top-center sky gap (between left & right PiPs) or shift horizontally clear of the single PiP.
+        let hasTopLeftPiP = (layout == .pipTopLeft || layout == .tripleBlindSpot) && statusBarPos != .topCenter
+        let hasTopRightPiP = (layout == .pipTopRight || layout == .tripleBlindSpot) && statusBarPos != .topCenter
+        if hasTopLeftPiP && hasTopRightPiP && (effectivePos == .topRight || effectivePos == .topLeft) {
+            effectivePos = .topCenter
+        }
+
         let isPlainText = (watermarkStyle == .transparentText)
+        let isConstrainedCenterGap = (effectivePos == .topCenter && hasTopLeftPiP && hasTopRightPiP)
+        let maxCenterSkyWidth = videoStageRect.width * 0.39
+        let useTwoLineStack = isConstrainedCenterGap && (timeText != nil) && (versionText != nil)
+
+        let baseFontSize = (isPlainText ? 10.4 : 9.6) * s * (isConstrainedCenterGap ? 0.90 : 1.0)
         let font = UIFont.monospacedDigitSystemFont(
-            ofSize: (isPlainText ? 10.6 : 9.8) * s,
+            ofSize: baseFontSize,
             weight: isPlainText ? .bold : .semibold
         )
         var attrs: [NSAttributedString.Key: Any] = [
@@ -213,44 +274,62 @@ enum CamCutHUDRenderer {
         ]
         if isPlainText {
             let textShadow = NSShadow()
-            textShadow.shadowColor = UIColor.black.withAlphaComponent(0.82)
+            textShadow.shadowColor = UIColor.black.withAlphaComponent(0.84)
             textShadow.shadowOffset = CGSize(width: 0, height: 1.1 * s)
             textShadow.shadowBlurRadius = 3.6 * s
             attrs[.shadow] = textShadow
         }
-        let nsText = text as NSString
-        let textSz = nsText.size(withAttributes: attrs)
+
+        let lines: [NSString] = useTwoLineStack
+            ? [(timeText! as NSString), (versionText! as NSString)]
+            : [(singleLineText as NSString)]
+        let lineSizes = lines.map { $0.size(withAttributes: attrs) }
+        let maxTextW = lineSizes.map(\.width).max() ?? 40
+        let lineGap: CGFloat = lines.count > 1 ? (1.8 * s) : 0
+        let totalTextH = lineSizes.map(\.height).reduce(0, +) + lineGap
 
         let dotD = 5.4 * s
-        let padX = isPlainText ? (2.0 * s) : (8.5 * s)
+        let padX = isPlainText ? (2.5 * s) : (8.5 * s)
         let padY = isPlainText ? (2.0 * s) : (4.5 * s)
         let gap = 5.5 * s
-        let contentW = isPlainText ? (padX * 2 + textSz.width) : (padX * 2 + dotD + gap + textSz.width)
-        let pillW = min(videoStageRect.width - 20 * s, contentW)
-        let pillH = max((isPlainText ? 15.0 : 18.0) * s, textSz.height + padY * 2)
+        let showDot = !isPlainText && lines.count == 1
+        let rawContentW = showDot ? (padX * 2 + dotD + gap + maxTextW) : (padX * 2 + maxTextW)
+        let maxAllowedW = isConstrainedCenterGap ? maxCenterSkyWidth : (videoStageRect.width - 20 * s)
+        let pillW = min(maxAllowedW, rawContentW)
+        let pillH = max((isPlainText ? 15.0 : 18.0) * s, totalTextH + padY * 2)
         let margin = 10.5 * s
 
         var x: CGFloat
         var y: CGFloat
 
-        switch watermarkPos {
+        switch effectivePos {
+        case .topCenter, .statusBarIntegrated:
+            x = videoStageRect.midX - pillW / 2.0
+            y = videoStageRect.minY + margin
+            if statusBarPos == .topCenter {
+                y += 46.0 * s
+            }
         case .topRight:
             x = videoStageRect.maxX - pillW - margin
             y = videoStageRect.minY + margin
             if statusBarPos == .topCenter {
                 y += 46.0 * s
-            } else if layout == .pipTopRight || layout == .tripleBlindSpot {
-                y = videoStageRect.minY + videoStageRect.height * 0.34
+            } else if hasTopRightPiP {
+                // Shift horizontally left of the top-right PiP (xNorm 0.68) so it stays in the top sky without dropping under the PiP!
+                let pipLeftX = videoStageRect.minX + videoStageRect.width * 0.68
+                x = max(videoStageRect.minX + margin, pipLeftX - pillW - 8.5 * s)
             }
         case .topLeft:
             x = videoStageRect.minX + margin
             y = videoStageRect.minY + margin
             if statusBarPos == .topCenter {
                 y += 46.0 * s
+            } else if hasTopLeftPiP {
+                // Shift horizontally right of the top-left PiP (xNorm 0.03 + 0.29 = 0.32) so it stays cleanly in the top sky!
+                let pipRightX = videoStageRect.minX + videoStageRect.width * 0.32
+                x = min(videoStageRect.maxX - pillW - margin, pipRightX + 8.5 * s)
             } else if hasFloatingTopLeftChart {
                 y += 88.0 * s
-            } else if layout == .pipTopLeft || layout == .tripleBlindSpot {
-                y = videoStageRect.minY + videoStageRect.height * 0.34
             }
         case .bottomRight:
             x = videoStageRect.maxX - pillW - margin
@@ -269,48 +348,79 @@ enum CamCutHUDRenderer {
         let pillRect = CGRect(x: x, y: y, width: pillW, height: pillH)
         ctx.saveGState()
 
-        if isPlainText {
-            let textRect = CGRect(
-                x: pillRect.minX + padX,
-                y: pillRect.midY - textSz.height / 2.0,
-                width: max(10, pillRect.width - padX * 2),
-                height: textSz.height
-            )
-            nsText.draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
-            ctx.restoreGState()
-            return
+        if !isPlainText {
+            let cornerR = lines.count > 1 ? (8.5 * s) : (pillH / 2.0)
+            let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: cornerR)
+            ctx.setShadow(offset: CGSize(width: 0, height: 2 * s), blur: 6 * s, color: UIColor.black.withAlphaComponent(0.28).cgColor)
+            ctx.setFillColor(UIColor(red: 10/255, green: 13/255, blue: 19/255, alpha: 0.60).cgColor)
+            ctx.addPath(pillPath.cgPath)
+            ctx.fillPath()
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+
+            ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.18).cgColor)
+            ctx.setLineWidth(0.85 * s)
+            ctx.addPath(pillPath.cgPath)
+            ctx.strokePath()
         }
 
-        let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2.0)
-        ctx.setShadow(offset: CGSize(width: 0, height: 2 * s), blur: 6 * s, color: UIColor.black.withAlphaComponent(0.28).cgColor)
-        ctx.setFillColor(UIColor(red: 10/255, green: 13/255, blue: 19/255, alpha: 0.58).cgColor)
-        ctx.addPath(pillPath.cgPath)
-        ctx.fillPath()
-        ctx.setShadow(offset: .zero, blur: 0, color: nil)
-
-        ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.18).cgColor)
-        ctx.setLineWidth(0.85 * s)
-        ctx.addPath(pillPath.cgPath)
-        ctx.strokePath()
-
-        let dotCol = isAutonomous
-            ? UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0)
-            : UIColor(white: 0.72, alpha: 0.85)
-        let dotRect = CGRect(x: pillRect.minX + padX, y: pillRect.midY - dotD / 2.0, width: dotD, height: dotD)
-        if isAutonomous {
-            ctx.setShadow(offset: .zero, blur: 4.5 * s, color: dotCol.cgColor)
+        var textLeftX = pillRect.minX + padX
+        if showDot {
+            let dotCol = isAutonomous
+                ? UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0)
+                : UIColor(white: 0.72, alpha: 0.85)
+            let dotRect = CGRect(x: pillRect.minX + padX, y: pillRect.midY - dotD / 2.0, width: dotD, height: dotD)
+            if isAutonomous {
+                ctx.setShadow(offset: .zero, blur: 4.5 * s, color: dotCol.cgColor)
+            }
+            ctx.setFillColor(dotCol.cgColor)
+            ctx.fillEllipse(in: dotRect)
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            textLeftX = dotRect.maxX + gap
         }
-        ctx.setFillColor(dotCol.cgColor)
-        ctx.fillEllipse(in: dotRect)
-        ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
-        let textRect = CGRect(
-            x: dotRect.maxX + gap,
-            y: pillRect.midY - textSz.height / 2.0,
-            width: max(10, pillRect.maxX - padX - (dotRect.maxX + gap)),
-            height: textSz.height
-        )
-        nsText.draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+        let availTextW = max(10, pillRect.maxX - padX - textLeftX)
+        if lines.count == 1 {
+            let sz = lineSizes[0]
+            var drawAttrs = attrs
+            if sz.width > availTextW {
+                let shrink = max(0.72, availTextW / sz.width)
+                drawAttrs[.font] = UIFont.monospacedDigitSystemFont(
+                    ofSize: baseFontSize * shrink,
+                    weight: isPlainText ? .bold : .semibold
+                )
+            }
+            let finalSz = lines[0].size(withAttributes: drawAttrs)
+            let drawX = (effectivePos == .topCenter)
+                ? max(textLeftX, pillRect.midX - finalSz.width / 2.0)
+                : textLeftX
+            let textRect = CGRect(x: drawX, y: pillRect.midY - finalSz.height / 2.0, width: availTextW, height: finalSz.height)
+            lines[0].draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: drawAttrs, context: nil)
+        } else {
+            var curY = pillRect.midY - totalTextH / 2.0
+            for (idx, line) in lines.enumerated() {
+                var drawAttrs = attrs
+                if idx == 1 {
+                    drawAttrs[.foregroundColor] = UIColor(white: 0.84, alpha: 0.94)
+                }
+                let rawW = lineSizes[idx].width
+                if rawW > availTextW {
+                    let shrink = max(0.70, availTextW / rawW)
+                    drawAttrs[.font] = UIFont.monospacedDigitSystemFont(
+                        ofSize: baseFontSize * shrink,
+                        weight: isPlainText ? .bold : .semibold
+                    )
+                }
+                let finalSz = line.size(withAttributes: drawAttrs)
+                let drawX = max(pillRect.minX + padX, pillRect.midX - finalSz.width / 2.0)
+                line.draw(
+                    with: CGRect(x: drawX, y: curY, width: availTextW, height: finalSz.height),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: drawAttrs,
+                    context: nil
+                )
+                curY += finalSz.height + lineGap
+            }
+        }
         ctx.restoreGState()
     }
 
@@ -414,8 +524,8 @@ enum CamCutHUDRenderer {
         // - Keeps both the color spectrum AND the leading-edge alpha feather 100% perpendicular to the curved constant-width ribbon even on -160° sharp turns!
         // - Zero seams, zero overlap bands, zero border strokes, zero center white line.
         let slices = 140
-        let scrollRate = (frame.gear == .reverse) ? -0.24 : 0.24
-        let scrollOffset = frame.timestampSec * scrollRate
+        // In both D (front camera) and R (rear camera), the trajectory is projected onto the camera facing the travel direction!
+        let scrollOffset = frame.timestampSec * 0.24
         let isRainbow = ribbon.isAutonomous && style == .rainbowRoad
 
         ctx.saveGState()
@@ -513,7 +623,7 @@ enum CamCutHUDRenderer {
         let count = ribbon.centerLine.count
         guard count >= 3 else { return }
 
-        let yHorizon = 0.405
+        let yHorizon = (frame.gear == .reverse) ? 0.420 : 0.405
         let yNear = max(yHorizon + 0.08, ribbon.centerLine[0].yNorm)
         let yFar = max(yHorizon + 0.05, ribbon.centerLine[count - 1].yNorm)
         let ySpan = max(0.05, yNear - yFar)
@@ -619,7 +729,8 @@ enum CamCutHUDRenderer {
             bandPoly.closeSubpath()
 
             if isDecel {
-                let peakAlpha: CGFloat = isRainbow ? 0.46 : (ribbon.isAutonomous ? 0.50 : 0.36)
+                // Wide proportional opacity dynamic range: ~5% whisper-translucent on light regen -> ~68% bold slate on hard braking
+                let peakAlpha: CGFloat = isRainbow ? 0.64 : (ribbon.isAutonomous ? 0.68 : 0.54)
                 let fillCol = UIColor(
                     red: 4.0 / 255.0,
                     green: 12.0 / 255.0,
@@ -630,7 +741,7 @@ enum CamCutHUDRenderer {
                 ctx.addPath(bandPoly)
                 ctx.fillPath()
             } else {
-                // Acceleration (▲): subtle dark gap anchor + luminous forward thrust chevron band
+                // Acceleration (▲): proportional opacity from ~5% gentle throttle hint -> ~64% vivid forward thrust bands
                 let gapPoly = CGMutablePath()
                 for (idx, v) in lateralVs.enumerated() {
                     let prof = roundedApexLateral(v)
@@ -645,14 +756,14 @@ enum CamCutHUDRenderer {
                 }
                 gapPoly.closeSubpath()
 
-                let troughAlpha: CGFloat = (isRainbow ? 0.15 : 0.13) * CGFloat(intensity) * farEnvelope
+                let troughAlpha: CGFloat = (isRainbow ? 0.22 : 0.20) * CGFloat(intensity) * farEnvelope
                 ctx.setFillColor(UIColor(red: 5/255, green: 12/255, blue: 24/255, alpha: troughAlpha).cgColor)
                 ctx.addPath(gapPoly)
                 ctx.fillPath()
 
                 let highlightCol: UIColor = isRainbow
-                    ? UIColor(white: 1.0, alpha: 0.40 * CGFloat(intensity) * farEnvelope)
-                    : UIColor(red: 210/255, green: 243/255, blue: 255/255, alpha: 0.44 * CGFloat(intensity) * farEnvelope)
+                    ? UIColor(white: 1.0, alpha: 0.58 * CGFloat(intensity) * farEnvelope)
+                    : UIColor(red: 214/255, green: 245/255, blue: 255/255, alpha: 0.64 * CGFloat(intensity) * farEnvelope)
                 ctx.setFillColor(highlightCol.cgColor)
                 ctx.addPath(bandPoly)
                 ctx.fillPath()
@@ -1149,7 +1260,9 @@ enum CamCutHUDRenderer {
         statusBarFooterRect: CGRect,
         frame: DashcamSEIFrame,
         position: DashcamStatusBarPosition,
-        barOpacity: Double
+        barOpacity: Double,
+        integratedTimeText: String? = nil,
+        integratedWatermarkText: String? = nil
     ) {
         let s = max(0.35, totalCanvasSize.width / 460.0)
         let isOutside = position.isOutsideVideo
@@ -1215,12 +1328,21 @@ enum CamCutHUDRenderer {
         }
 
         let cScale = isCorner ? (s * 0.86) : s
+        let hasIntegratedStrip = isOutside && (integratedTimeText != nil || integratedWatermarkText != nil)
+        let metaStripH: CGFloat = hasIntegratedStrip ? min(barRect.height * 0.36, max(16.0, (20.0 * s).rounded())) : 0.0
+        let mainControlsRect = CGRect(
+            x: barRect.minX,
+            y: barRect.minY,
+            width: barRect.width,
+            height: max(24.0, barRect.height - metaStripH)
+        )
+
         // Slightly increased horizontal side margin so D/R gears on left and pedals on right sit comfortably inset from card edges
         let padH: CGFloat = (isOutside ? 20.0 : 15.5) * cScale
-        let leftX = barRect.minX + padH
-        let rightX = barRect.maxX - padH
-        let midX = barRect.midX
-        let midY = barRect.midY
+        let leftX = mainControlsRect.minX + padH
+        let rightX = mainControlsRect.maxX - padH
+        let midX = mainControlsRect.midX
+        let midY = mainControlsRect.midY
 
         // 1. Far Left: ONLY D and R Gears (CamCut bordered translucent badge for active gear, muted dim for inactive)
         let cellW = 15.0 * cScale
@@ -1343,6 +1465,90 @@ enum CamCutHUDRenderer {
         let rightArrowCenter = CGPoint(x: midX + arrowOffset, y: midY)
         drawCamCutTurnArrow(in: ctx, center: leftArrowCenter, scale: cScale, pointingLeft: true, active: frame.blinkerLeft)
         drawCamCutTurnArrow(in: ctx, center: rightArrowCenter, scale: cScale, pointingLeft: false, active: frame.blinkerRight)
+
+        // 5. Optional Zero-Occlusion Integrated Metadata Strip (Left: Live Recording Clock | Right: Vehicle · Firmware · FSD Version)
+        if hasIntegratedStrip && metaStripH >= 12.0 {
+            let stripRect = CGRect(
+                x: barRect.minX,
+                y: mainControlsRect.maxY,
+                width: barRect.width,
+                height: metaStripH
+            )
+            ctx.saveGState()
+            ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.07).cgColor)
+            ctx.setLineWidth(0.75 * s)
+            ctx.move(to: CGPoint(x: leftX, y: stripRect.minY))
+            ctx.addLine(to: CGPoint(x: rightX, y: stripRect.minY))
+            ctx.strokePath()
+
+            let metaFontSize = 9.4 * cScale
+            let timeFont = UIFont.monospacedDigitSystemFont(ofSize: metaFontSize, weight: .semibold)
+            let wmFont = UIFont.monospacedDigitSystemFont(ofSize: metaFontSize, weight: .medium)
+            let timeColor = UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 0.90)
+            let wmColor = UIColor(red: 158/255, green: 170/255, blue: 189/255, alpha: 0.86)
+
+            let dotD = 4.8 * cScale
+            let dotCol = frame.autopilotState.isAutonomous
+                ? UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.95)
+                : UIColor(red: 16/255, green: 185/255, blue: 129/255, alpha: 0.85)
+
+            if let tStr = integratedTimeText, let wStr = integratedWatermarkText {
+                // Balanced split row: [● 2026-12-12 20:35:41] on Left, [Model Y · 车机 2026.26.200.11 · FSD v14.3.8] on Right
+                let dotRect = CGRect(x: leftX, y: stripRect.midY - dotD / 2.0, width: dotD, height: dotD)
+                ctx.setFillColor(dotCol.cgColor)
+                ctx.fillEllipse(in: dotRect)
+
+                let tNS = tStr as NSString
+                let tAttrs: [NSAttributedString.Key: Any] = [.font: timeFont, .foregroundColor: timeColor]
+                let tSz = tNS.size(withAttributes: tAttrs)
+                let tDrawX = dotRect.maxX + 5.0 * cScale
+                tNS.draw(at: CGPoint(x: tDrawX, y: stripRect.midY - tSz.height / 2.0), withAttributes: tAttrs)
+
+                let maxRightW = max(40.0, rightX - (tDrawX + tSz.width + 12.0 * cScale))
+                let wNS = wStr as NSString
+                var wAttrs: [NSAttributedString.Key: Any] = [.font: wmFont, .foregroundColor: wmColor]
+                var wSz = wNS.size(withAttributes: wAttrs)
+                if wSz.width > maxRightW {
+                    let shrink = max(0.70, maxRightW / wSz.width)
+                    wAttrs[.font] = UIFont.monospacedDigitSystemFont(ofSize: metaFontSize * shrink, weight: .medium)
+                    wSz = wNS.size(withAttributes: wAttrs)
+                }
+                let wDrawW = min(maxRightW, wSz.width)
+                let wRect = CGRect(
+                    x: rightX - wDrawW,
+                    y: stripRect.midY - wSz.height / 2.0,
+                    width: wDrawW,
+                    height: wSz.height
+                )
+                wNS.draw(with: wRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: wAttrs, context: nil)
+            } else if let onlyText = integratedTimeText ?? integratedWatermarkText {
+                let isTimeOnly = (integratedTimeText != nil)
+                let ns = onlyText as NSString
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: isTimeOnly ? timeFont : wmFont,
+                    .foregroundColor: isTimeOnly ? timeColor : wmColor
+                ]
+                let maxAvail = max(40.0, (rightX - leftX) - dotD - 6.0 * cScale)
+                var sz = ns.size(withAttributes: attrs)
+                if sz.width > maxAvail {
+                    let shrink = max(0.72, maxAvail / sz.width)
+                    attrs[.font] = UIFont.monospacedDigitSystemFont(ofSize: metaFontSize * shrink, weight: .medium)
+                    sz = ns.size(withAttributes: attrs)
+                }
+                let totalGroupW = dotD + 5.0 * cScale + min(maxAvail, sz.width)
+                let startX = stripRect.midX - totalGroupW / 2.0
+                let dotRect = CGRect(x: startX, y: stripRect.midY - dotD / 2.0, width: dotD, height: dotD)
+                ctx.setFillColor(dotCol.cgColor)
+                ctx.fillEllipse(in: dotRect)
+                ns.draw(
+                    with: CGRect(x: dotRect.maxX + 5.0 * cScale, y: stripRect.midY - sz.height / 2.0, width: min(maxAvail, sz.width), height: sz.height),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: attrs,
+                    context: nil
+                )
+            }
+            ctx.restoreGState()
+        }
 
         ctx.restoreGState()
     }

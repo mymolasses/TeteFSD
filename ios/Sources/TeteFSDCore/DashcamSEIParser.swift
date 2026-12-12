@@ -206,24 +206,28 @@ public enum DashcamSEIParser {
             }
         }
 
+        func sanitize(_ v: Double, limit: Double) -> Double {
+            (v.isFinite && abs(v) <= limit) ? v : 0
+        }
+
         func build() -> DashcamSEIFrame {
             DashcamSEIFrame(
                 timestampSec: timestampSec,
                 frameSeqNo: seqNo,
                 gear: gear,
-                speedMps: speedMps.isFinite ? speedMps : 0,
-                acceleratorPedal: pedal.isFinite ? max(0, pedal) : 0,
-                steeringAngleDeg: steeringDeg.isFinite ? steeringDeg : 0,
+                speedMps: sanitize(speedMps, limit: 140),
+                acceleratorPedal: max(0, sanitize(pedal, limit: 200)),
+                steeringAngleDeg: sanitize(steeringDeg, limit: 1080),
                 blinkerLeft: blinkerL,
                 blinkerRight: blinkerR,
                 brakeApplied: brake,
                 autopilotState: autopilot,
-                latitude: lat.isFinite ? lat : 0,
-                longitude: lon.isFinite ? lon : 0,
-                headingDeg: heading.isFinite ? heading : 0,
-                accelXMps2: accelX.isFinite ? accelX : 0,
-                accelYMps2: accelY.isFinite ? accelY : 0,
-                accelZMps2: accelZ.isFinite ? accelZ : 0
+                latitude: sanitize(lat, limit: 90),
+                longitude: sanitize(lon, limit: 180),
+                headingDeg: sanitize(heading, limit: 720),
+                accelXMps2: sanitize(accelX, limit: 80),
+                accelYMps2: sanitize(accelY, limit: 80),
+                accelZMps2: sanitize(accelZ, limit: 80)
             )
         }
 
@@ -282,25 +286,45 @@ public enum DashcamSEIParser {
                 continue
             }
 
+            // Fast path: Tesla HW4/HW3 SEI NALs reside at the start of each sample (< 300 bytes).
+            // Read the first 1024 bytes in ONE syscall to avoid 3-4 random USB FAT32 reads per frame.
+            let initialReadLen = min(sample.size, 1024)
+            try fh.seek(toOffset: sample.offset)
+            guard let headBuf = try fh.read(upToCount: initialReadLen),
+                  headBuf.count >= nalLenSize + 2 else {
+                continue
+            }
+
             let sampleEnd = sample.offset + UInt64(sample.size)
             var cursor = sample.offset
 
             while cursor + UInt64(nalLenSize) + 2 <= sampleEnd {
-                try fh.seek(toOffset: cursor)
-                guard let prefix = try fh.read(upToCount: nalLenSize + 2),
-                      prefix.count == nalLenSize + 2 else {
-                    break
-                }
+                let relPos = Int(cursor - sample.offset)
                 var nalLen = 0
-                for i in 0..<nalLenSize {
-                    nalLen = (nalLen << 8) | Int(prefix[i])
+                let firstByte: UInt8
+
+                if relPos + nalLenSize + 2 <= headBuf.count {
+                    for i in 0..<nalLenSize {
+                        nalLen = (nalLen << 8) | Int(headBuf[relPos + i])
+                    }
+                    firstByte = headBuf[relPos + nalLenSize]
+                } else {
+                    try fh.seek(toOffset: cursor)
+                    guard let prefix = try fh.read(upToCount: nalLenSize + 2),
+                          prefix.count == nalLenSize + 2 else {
+                        break
+                    }
+                    for i in 0..<nalLenSize {
+                        nalLen = (nalLen << 8) | Int(prefix[i])
+                    }
+                    firstByte = prefix[nalLenSize]
                 }
+
                 let nalDataOffset = cursor + UInt64(nalLenSize)
                 guard nalLen >= 2, nalDataOffset + UInt64(nalLen) <= sampleEnd else {
                     break
                 }
 
-                let firstByte = prefix[nalLenSize]
                 let isSEI: Bool
                 switch trackIndex.codec {
                 case .h264:
@@ -311,9 +335,17 @@ public enum DashcamSEIParser {
                 }
 
                 if isSEI && nalLen <= 65536 {
-                    try fh.seek(toOffset: nalDataOffset)
-                    if let nalBytes = try fh.read(upToCount: nalLen),
-                       nalBytes.count == nalLen,
+                    let nalStartInHead = relPos + nalLenSize
+                    let nalBytes: Data?
+                    if nalStartInHead + nalLen <= headBuf.count {
+                        nalBytes = headBuf.subdata(in: nalStartInHead..<(nalStartInHead + nalLen))
+                    } else {
+                        try fh.seek(toOffset: nalDataOffset)
+                        let fetched = try fh.read(upToCount: nalLen)
+                        nalBytes = (fetched?.count == nalLen) ? fetched : nil
+                    }
+
+                    if let nalBytes,
                        let seiPayload = extractSEIPayload(fromNAL: nalBytes, codec: trackIndex.codec),
                        let decoded = decodeProtobufFrame(seiPayload, timestampSec: sample.timestampSec) {
                         frames.append(decoded)
@@ -344,24 +376,79 @@ public enum DashcamSEIParser {
         return frames
     }
 
-    /// Precomputes asymmetric EMA-smoothed longitudinal acceleration (`τ_attack = 0.16s`, `τ_release = 0.44s`) so road bumps never flicker chevrons while braking/acceleration decay glides smoothly like FSD v15.
+    /// Auto-calibrates the longitudinal IMU axis against ground-truth `dv/dt` (handling both Tesla HW4 camera-frame `-accelYMps2` and ISO-8855 `+accelXMps2`) and applies asymmetric EMA smoothing (`τ_attack = 0.15s`, `τ_release = 0.40s`).
     public static func populateSmoothedLongitudinalMotion(_ frames: inout [DashcamSEIFrame]) {
-        guard frames.count >= 4 else { return }
-        let hasNativeIMU = frames.contains { abs($0.accelXMps2) > 0.02 }
+        guard !frames.isEmpty else { return }
+        if frames.count < 4 {
+            for i in frames.indices {
+                frames[i].longitudinalMotionMps2 = frames[i].accelXMps2
+            }
+            return
+        }
+
+        let hasX = frames.contains { abs($0.accelXMps2) > 0.03 }
+        let hasY = frames.contains { abs($0.accelYMps2) > 0.03 }
+
+        // Central-difference kinematic longitudinal acceleration (dv/dt in m/s²)
+        let halfWin = min(5, max(1, frames.count / 8))
+        var kinematic = [Double](repeating: 0.0, count: frames.count)
+        for i in frames.indices {
+            let lo = max(0, i - halfWin)
+            let hi = min(frames.count - 1, i + halfWin)
+            let dt = frames[hi].timestampSec - frames[lo].timestampSec
+            if dt > 0.04 && dt < 4.0 {
+                kinematic[i] = (frames[hi].speedMps - frames[lo].speedMps) / dt
+            }
+        }
 
         var rawAccel = [Double](repeating: 0.0, count: frames.count)
-        if hasNativeIMU {
+        if !hasX && !hasY {
+            rawAccel = kinematic
+        } else if !hasY || frames.count < 12 {
+            // ISO-8855 / synthetic frames with explicit accelXMps2 only
             for i in frames.indices {
                 rawAccel[i] = frames[i].accelXMps2
             }
         } else {
-            // Fallback for older firmware omitting IMU field 14: central-difference dv/dt over ±4 frames
+            // Both X & Y IMU axes present (e.g. real Tesla HW4 dashcam where field 14 = lateral X, field 15 = -longitudinal Y):
+            // Correlate {+X, -X, -Y, +Y} against ground-truth kinematic dv/dt across the clip!
+            let kinMin = kinematic.min() ?? 0
+            let kinMax = kinematic.max() ?? 0
+            let kinSpan = kinMax - kinMin
+
+            var covPosX = 0.0
+            var covPosY = 0.0
             for i in frames.indices {
-                let lo = max(0, i - 4)
-                let hi = min(frames.count - 1, i + 4)
-                let dt = frames[hi].timestampSec - frames[lo].timestampSec
-                if dt > 0.05 {
-                    rawAccel[i] = (frames[hi].speedMps - frames[lo].speedMps) / dt
+                covPosX += frames[i].accelXMps2 * kinematic[i]
+                covPosY += frames[i].accelYMps2 * kinematic[i]
+            }
+
+            let useYAxis: Bool
+            let axisSign: Double
+            if kinSpan >= 0.30 {
+                if abs(covPosY) >= abs(covPosX) * 0.92 {
+                    useYAxis = true
+                    axisSign = (covPosY <= 0) ? -1.0 : 1.0
+                } else {
+                    useYAxis = false
+                    axisSign = (covPosX >= 0) ? 1.0 : -1.0
+                }
+            } else {
+                // Very gentle low-speed parking clip: HW4 camera IMU longitudinal axis is -accelYMps2
+                useYAxis = true
+                axisSign = -1.0
+            }
+
+            for i in frames.indices {
+                let imuVal = (useYAxis ? frames[i].accelYMps2 : frames[i].accelXMps2) * axisSign
+                if abs(frames[i].speedMps) < 0.08 && abs(kinematic[i]) < 0.08 {
+                    // Cancel static hill/slope gravity projection when parked/stopped
+                    rawAccel[i] = 0.0
+                } else if kinSpan >= 0.15 {
+                    // Blend fast IMU response (58%) with slope-immune kinematic dv/dt (42%)
+                    rawAccel[i] = 0.58 * imuVal + 0.42 * kinematic[i]
+                } else {
+                    rawAccel[i] = kinematic[i]
                 }
             }
         }
@@ -372,11 +459,98 @@ public enum DashcamSEIParser {
             let dt = max(0.005, min(0.5, frames[i].timestampSec - frames[i - 1].timestampSec))
             let x = rawAccel[i]
             let isIncreasingMagnitude = (abs(x) > abs(ema)) && (x * ema >= 0)
-            let tau = isIncreasingMagnitude ? 0.16 : 0.44
+            let tau = isIncreasingMagnitude ? 0.15 : 0.40
             let alpha = 1.0 - exp(-dt / tau)
             ema += alpha * (x - ema)
             frames[i].longitudinalMotionMps2 = ema
         }
+    }
+
+    // MARK: - Multi-Segment Cross-Minute Timeline Stitching & Live Recording Clock
+
+    public struct StitchedSegmentTimeline: Equatable, Sendable {
+        public let segmentID: String
+        public let timelineStartSec: Double
+        public let durationSec: Double
+        public let clipStartDate: Date?
+
+        public init(
+            segmentID: String,
+            timelineStartSec: Double,
+            durationSec: Double,
+            clipStartDate: Date?
+        ) {
+            self.segmentID = segmentID
+            self.timelineStartSec = timelineStartSec
+            self.durationSec = durationSec
+            self.clipStartDate = clipStartDate
+        }
+    }
+
+    /// Concatenates multiple consecutive 1-minute dashcam segments into one continuous SEI & playback timeline.
+    public static func stitchSegmentSEI(
+        segments: [(segmentID: String, durationSec: Double, clipStartDate: Date?, frames: [DashcamSEIFrame])]
+    ) -> (timelines: [StitchedSegmentTimeline], combinedFrames: [DashcamSEIFrame], totalDurationSec: Double) {
+        guard !segments.isEmpty else { return ([], [], 0.0) }
+
+        var timelines: [StitchedSegmentTimeline] = []
+        var combined: [DashcamSEIFrame] = []
+        var cursorSec = 0.0
+
+        for seg in segments {
+            let safeDur: Double = {
+                if seg.durationSec.isFinite && seg.durationSec > 0.1 {
+                    return seg.durationSec
+                }
+                if let lastT = seg.frames.last?.timestampSec, lastT > 0.1 {
+                    return lastT + (1.0 / 36.0)
+                }
+                return 60.0
+            }()
+
+            timelines.append(
+                StitchedSegmentTimeline(
+                    segmentID: seg.segmentID,
+                    timelineStartSec: cursorSec,
+                    durationSec: safeDur,
+                    clipStartDate: seg.clipStartDate
+                )
+            )
+
+            for var f in seg.frames {
+                f.timestampSec += cursorSec
+                combined.append(f)
+            }
+            cursorSec += safeDur
+        }
+
+        combined.sort { $0.timestampSec < $1.timestampSec }
+        populateSmoothedLongitudinalMotion(&combined)
+        return (timelines, combined, cursorSec)
+    }
+
+    /// Computes the exact frame-level wall-clock recording `Date` at `playbackTimeSec` across single or multi-stitched segments.
+    public static func resolveLiveRecordingDate(
+        at playbackTimeSec: Double,
+        timelines: [StitchedSegmentTimeline],
+        fallbackClipDate: Date? = nil
+    ) -> Date? {
+        let clamped = max(0.0, playbackTimeSec)
+        if !timelines.isEmpty {
+            let matched = timelines.last(where: { clamped >= $0.timelineStartSec - 0.001 }) ?? timelines[0]
+            if let segDate = matched.clipStartDate {
+                let localOffset = max(0.0, clamped - matched.timelineStartSec)
+                return segDate.addingTimeInterval(localOffset)
+            }
+            if let firstKnown = timelines.first(where: { $0.clipStartDate != nil }),
+               let baseDate = firstKnown.clipStartDate {
+                return baseDate.addingTimeInterval(clamped - firstKnown.timelineStartSec)
+            }
+        }
+        if let fallbackClipDate {
+            return fallbackClipDate.addingTimeInterval(clamped)
+        }
+        return nil
     }
 
     // MARK: - Event Detection, Lookup, USB Grouping & Built-in Demo
@@ -405,14 +579,16 @@ public enum DashcamSEIParser {
                 }
             }
 
-            if curr.accelXMps2 <= -3.5 && (curr.timestampSec - lastBrakeTime >= 3.0) {
+            let effectiveLongAccel = curr.longitudinalMotionMps2 ?? curr.accelXMps2
+            let peakDecel = min(curr.accelXMps2, effectiveLongAccel)
+            if peakDecel <= -3.3 && (curr.timestampSec - lastBrakeTime >= 3.0) {
                 lastBrakeTime = curr.timestampSec
                 markers.append(
                     DashcamEventMarker(
                         id: "brake-\(i)",
                         timestampSec: curr.timestampSec,
                         kind: .hardBrake,
-                        summary: String(format: "%.1fs 处重刹减速度 %.1f m/s²", curr.timestampSec, curr.accelXMps2)
+                        summary: String(format: "%.1fs 处重刹减速度 %.1f m/s²", curr.timestampSec, peakDecel)
                     )
                 )
             }

@@ -98,7 +98,7 @@ public struct DashcamSEIFrame: Equatable, Sendable {
     }
 
     public var speedKmh: Double {
-        max(0, speedMps * 3.6)
+        speedMps.isFinite ? abs(speedMps) * 3.6 : 0
     }
 }
 
@@ -183,6 +183,8 @@ public enum DashcamAspectMode: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum DashcamWatermarkPosition: String, CaseIterable, Identifiable, Sendable {
+    case statusBarIntegrated = "statusBarIntegrated"
+    case topCenter = "topCenter"
     case topRight = "topRight"
     case topLeft = "topLeft"
     case bottomRight = "bottomRight"
@@ -192,11 +194,17 @@ public enum DashcamWatermarkPosition: String, CaseIterable, Identifiable, Sendab
 
     public var title: String {
         switch self {
+        case .statusBarIntegrated: return "底栏一体化"
+        case .topCenter: return "画面顶中"
         case .topRight: return "右上角"
         case .topLeft: return "左上角"
         case .bottomRight: return "右下角"
         case .bottomLeft: return "左下角"
         }
+    }
+
+    public var isIntegratedInStatusBar: Bool {
+        self == .statusBarIntegrated
     }
 }
 
@@ -349,15 +357,23 @@ public struct DashcamCanvasLayout: Equatable, Sendable {
         bottomChartLaneCount: Int = 0,
         bottomChartMode: DashcamBottomChartMode = .stackedLanes,
         layout: DashcamMultiCamLayout = .single,
-        aspectMode: DashcamAspectMode = .autoMobile
+        aspectMode: DashcamAspectMode = .autoMobile,
+        hasIntegratedMetadataStrip: Bool = false
     ) -> DashcamCanvasLayout {
         let evenW = max(320, rawW & ~1)
         let scale = max(0.55, Double(evenW) / 460.0)
 
         let evenBarH: Int
         if position.isOutsideVideo {
-            let rawBar = Int((44.0 * scale).rounded())
-            evenBarH = max(38, (rawBar + 1) & ~1)
+            let rawMainBar = Int((44.0 * scale).rounded())
+            let evenMainBar = max(38, (rawMainBar + 1) & ~1)
+            if hasIntegratedMetadataStrip {
+                let rawMeta = Int((20.0 * scale).rounded())
+                let evenMeta = max(18, (rawMeta + 1) & ~1)
+                evenBarH = evenMainBar + evenMeta
+            } else {
+                evenBarH = evenMainBar
+            }
         } else {
             evenBarH = 0
         }
@@ -515,7 +531,7 @@ public enum DashcamTimeSeriesSampler {
             case .speed:
                 return f.speedKmh
             case .gForce:
-                return f.accelXMps2 / 9.80665
+                return (f.longitudinalMotionMps2 ?? f.accelXMps2) / 9.80665
             case .steering:
                 return f.steeringAngleDeg
             case .throttle:
@@ -1024,23 +1040,50 @@ public struct TrajectoryRibbon2D: Equatable, Sendable {
     }
 }
 
+public enum DashcamTrajectoryTargetResolver {
+    /// Resolves which active layout slot index should render the 3D driving trajectory ribbon:
+    /// - Forward gears (D / P / N): targets `.front` camera (prefers non-PiP base slot first, then PiP slot).
+    /// - Reverse gear (R): targets `.back` rear camera (prefers non-PiP base slot first, then PiP slot; returns `nil` if no rear camera is on screen so a forward path is never drawn on the front windshield while reversing).
+    public static func targetSlotIndex(
+        gear: DashcamGear,
+        slots: [DashcamLayoutSlot],
+        slotAngles: [DashcamCameraAngle]
+    ) -> Int? {
+        let desiredAngle: DashcamCameraAngle = (gear == .reverse) ? .back : .front
+        func assignedAngle(for slot: DashcamLayoutSlot) -> DashcamCameraAngle {
+            slot.index < slotAngles.count ? slotAngles[slot.index] : .front
+        }
+        if let baseMatch = slots.first(where: { !$0.isOverlayPiP && assignedAngle(for: $0) == desiredAngle }) {
+            return baseMatch.index
+        }
+        if let pipMatch = slots.first(where: { $0.isOverlayPiP && assignedAngle(for: $0) == desiredAngle }) {
+            return pipMatch.index
+        }
+        return nil
+    }
+}
+
 public enum DashcamTrajectoryProjector {
-    /// Projects a true 1.92m Tesla Model Y body-width 3D ground-plane ribbon onto normalized [0, 1] front-camera coordinates.
-    /// - Starts strictly flush at yNorm = 1.0 (bottom edge of video frame, zero blank gap) with full 38.0% physical car-body width (never pinched at start on any turn).
-    /// - Follows natural flat-road camera perspective (yHorizon = 0.435) with ground-plane turn foreshortening compensation so the ribbon maintains constant 1.92m physical vehicle width along the road without flaring wider at the far end or pinching into a triangle.
+    /// Projects a true 1.92m Tesla Model Y body-width 3D ground-plane ribbon onto normalized [0, 1] front or rear camera coordinates.
+    /// - Starts strictly flush at yNorm = 1.0 (bottom edge of video frame, zero blank gap) with full 39.6% physical car-body width (never pinched at start on any turn).
+    /// - Automatically flips steering lateral projection in Reverse (`R`) gear to match Tesla's un-mirrored optical rear trunk camera (`back.mp4`).
     public static func projectRibbon(
         for frame: DashcamSEIFrame,
         style: DashcamTrajectoryStyle = .classicBlue
     ) -> TrajectoryRibbon2D {
         let steps = 48
-        let cameraAspect = 1.5437 // Standard 1448x938 Tesla front camera aspect ratio
-        let yHorizon = 0.405      // Front dashcam optical horizon height
+        let isReverse = (frame.gear == .reverse)
+        let cameraAspect = 1.5437 // Standard 1448x938 Tesla dashcam aspect ratio
+        let yHorizon = isReverse ? 0.420 : 0.405
         let nearHalfWidthXNorm = 0.198 // 39.6% total width at y=1.0 (~1.92m Model Y body width on a 3.55m lane)
 
+        // In un-mirrored rear camera (back.mp4), turning steering wheel left (<0) swings rear bumper toward driver's left = right side (+X) of rear image
+        let effectiveSteeringDeg = isReverse ? -frame.steeringAngleDeg : frame.steeringAngleDeg
+
         // Keep comfortable ~33% vertical reach on straight/gentle curves; gently damp on extreme sharp turns so turns stay tidy
-        let turnIntensity = abs(tanh(frame.steeringAngleDeg / 92.0))
-        let maxPsiRad = 0.60 * tanh(frame.steeringAngleDeg / 86.0)
-        let totalArcLen = 0.330 - 0.045 * turnIntensity
+        let turnIntensity = abs(tanh(effectiveSteeringDeg / 92.0))
+        let maxPsiRad = 0.60 * tanh(effectiveSteeringDeg / 86.0)
+        let totalArcLen = (isReverse ? 0.315 : 0.330) - 0.045 * turnIntensity
         let ds = totalArcLen / Double(steps - 1)
 
         var leftPts: [TrajectoryPoint2D] = []
@@ -1076,7 +1119,9 @@ public enum DashcamTrajectoryProjector {
             rightPts.append(TrajectoryPoint2D(xNorm: cXNorm + halfW, yNorm: rowY))
         }
 
-        let braking = frame.brakeApplied || frame.accelXMps2 <= -2.2
+        let rawLong = frame.longitudinalMotionMps2 ?? frame.accelXMps2
+        let travelAccel = isReverse ? -rawLong : rawLong
+        let braking = frame.brakeApplied || travelAccel <= -2.0
         let (chevMode, chevIntensity) = resolveChevronState(for: frame)
         return TrajectoryRibbon2D(
             leftEdge: leftPts,
@@ -1089,43 +1134,40 @@ public enum DashcamTrajectoryProjector {
         )
     }
 
-    private static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
-        let t = min(1.0, max(0.0, (x - edge0) / max(0.001, edge1 - edge0)))
-        return t * t * (3.0 - 2.0 * t)
-    }
-
     public static func resolveChevronState(for frame: DashcamSEIFrame) -> (mode: LongitudinalChevronMode, intensity: Double) {
-        // Hide dynamic chevrons when stationary / very low parking creep (< 1.2 m/s ~ 4.3 km/h) unless actively holding brake while rolling
-        guard frame.speedMps >= 1.1 else {
-            if frame.brakeApplied && frame.speedMps >= 0.35 {
-                return (.decelerating, 0.45)
+        let speedAbs = abs(frame.speedMps)
+        // Hide dynamic chevrons when stationary / sub-walking creep (< 0.55 m/s ~ 2.0 km/h) unless gently holding brake while rolling to a stop
+        guard speedAbs >= 0.55 else {
+            if frame.brakeApplied && speedAbs >= 0.25 {
+                return (.decelerating, 0.16)
             }
             return (.none, 0.0)
         }
 
-        let aLong = frame.longitudinalMotionMps2 ?? frame.accelXMps2
+        let rawLong = frame.longitudinalMotionMps2 ?? frame.accelXMps2
+        let travelAccel = (frame.gear == .reverse) ? -rawLong : rawLong
 
-        // 1. Deceleration (▼ / ⌄): triggered by negative longitudinal G-force (regen / braking <= -0.56 m/s²) or physical brake pedal
-        let effectiveDecelMps2: Double = {
-            var d = aLong < 0 ? abs(aLong) : 0.0
-            if frame.brakeApplied {
-                d = max(d, 1.55)
-            }
-            return d
-        }()
-
-        if effectiveDecelMps2 >= 0.56 {
-            let ramp = smoothstep(0.56, 3.00, effectiveDecelMps2)
-            return (.decelerating, 0.24 + 0.76 * ramp)
+        // 1. Deceleration (▼): continuous proportional opacity from gentle regen (0.28 m/s² -> ~8%) up to hard braking (>= 3.35 m/s² -> 100%)
+        var decelMps2 = travelAccel < 0 ? -travelAccel : 0.0
+        if frame.brakeApplied {
+            // Feather brake touch shows a subtle ~10% translucent hint rather than forcing high opacity
+            decelMps2 = max(decelMps2, 0.34)
         }
 
-        // 2. Acceleration (▲ / ⌃): triggered by positive longitudinal acceleration (>= +0.54 m/s²) or brisk throttle pedal input
+        if decelMps2 >= 0.28 {
+            let norm = min(1.0, max(0.0, (decelMps2 - 0.28) / (3.35 - 0.28)))
+            let intensity = 0.08 + 0.92 * pow(norm, 0.88)
+            return (.decelerating, min(1.0, max(0.06, intensity)))
+        }
+
+        // 2. Acceleration (▲): continuous proportional opacity from gentle throttle (0.28 m/s² -> ~8%) up to strong thrust (>= 3.00 m/s² -> 100%)
         if !frame.brakeApplied {
-            let pedalBoost = frame.acceleratorPedal >= 0.34 ? (frame.acceleratorPedal - 0.20) * 2.8 : 0.0
-            let effectiveAccelMps2 = max(aLong, pedalBoost)
-            if effectiveAccelMps2 >= 0.54 {
-                let ramp = smoothstep(0.54, 2.60, effectiveAccelMps2)
-                return (.accelerating, 0.25 + 0.75 * ramp)
+            let pedalHint = frame.acceleratorPedal >= 0.24 ? (frame.acceleratorPedal - 0.18) * 2.3 : 0.0
+            let accelMps2 = max(travelAccel, pedalHint)
+            if accelMps2 >= 0.28 {
+                let norm = min(1.0, max(0.0, (accelMps2 - 0.28) / (3.00 - 0.28)))
+                let intensity = 0.08 + 0.92 * pow(norm, 0.88)
+                return (.accelerating, min(1.0, max(0.06, intensity)))
             }
         }
 

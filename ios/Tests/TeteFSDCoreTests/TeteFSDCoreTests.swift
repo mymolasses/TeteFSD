@@ -530,4 +530,126 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(report.severeCount, 1) // 98s stop
         XCTAssertEqual(report.maxWaitSeconds, 98.0, accuracy: 0.5)
     }
+
+    func testMultiDriveQuickPresetsCustomDateTimeFilteringAndMultiTrackDecoding() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func dt(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int = 0) -> Date {
+            cal.date(from: DateComponents(year: y, month: m, day: dayOr1(d), hour: h, minute: min))!
+        }
+        func dayOr1(_ d: Int) -> Int { max(1, d) }
+
+        let refNow = dt(2026, 12, 12, 23, 30)
+
+        // 1. Verify 4 quick range presets: 每日 / 近七天 / 近一月 / 当月
+        let dailyWin = MultiDriveQuickRange.daily.resolveWindow(referenceNow: refNow, calendar: cal)
+        XCTAssertEqual(cal.component(.day, from: dailyWin.start), 12)
+        XCTAssertEqual(cal.component(.hour, from: dailyWin.start), 0)
+        XCTAssertEqual(cal.component(.hour, from: dailyWin.end), 23)
+
+        let weekWin = MultiDriveQuickRange.last7Days.resolveWindow(referenceNow: refNow, calendar: cal)
+        XCTAssertEqual(cal.component(.day, from: weekWin.start), 6) // Dec 6 .. Dec 12 (7 days)
+
+        let month30Win = MultiDriveQuickRange.last30Days.resolveWindow(referenceNow: refNow, calendar: cal)
+        XCTAssertEqual(cal.component(.month, from: month30Win.start), 11)
+        XCTAssertEqual(cal.component(.day, from: month30Win.start), 13) // Nov 13 .. Dec 12 (30 days)
+
+        let thisMonthWin = MultiDriveQuickRange.thisMonth.resolveWindow(referenceNow: refNow, calendar: cal)
+        XCTAssertEqual(cal.component(.month, from: thisMonthWin.start), 12)
+        XCTAssertEqual(cal.component(.day, from: thisMonthWin.start), 1) // Dec 1 00:00 .. Dec 12 23:59
+
+        // 2. Verify custom exact start/end date+time filtering & FSD/Energy/Elevation aggregation
+        let activatedAt = dt(2026, 11, 21, 0, 0)
+        let drives: [DriveRecord] = [
+            DriveRecord(
+                id: 310, startDate: dt(2026, 12, 12, 20, 35), endDate: dt(2026, 12, 12, 21, 5),
+                startAddress: "光谷", endAddress: "汉口", distanceKm: 24.0, durationMin: 30,
+                startSoc: 80, endSoc: 74, speedMaxKmh: 88, fsdKm: 22.8, fsdPercentage: 95.0, fsdVersion: "14.3.8",
+                outsideTempAvg: 12.0, startRatedRangeKm: 360.0, endRatedRangeKm: 334.0, ascentMeters: 120, descentMeters: 115
+            ),
+            DriveRecord(
+                id: 309, startDate: dt(2026, 12, 12, 9, 10), endDate: dt(2026, 12, 12, 9, 30),
+                startAddress: "汉口", endAddress: "光谷", distanceKm: 16.0, durationMin: 20,
+                startSoc: 85, endSoc: 80, speedMaxKmh: 76, fsdKm: 11.2, fsdPercentage: 70.0, fsdVersion: "14.3.8",
+                outsideTempAvg: 10.0, startRatedRangeKm: 380.0, endRatedRangeKm: 363.0, ascentMeters: 80, descentMeters: 85
+            ),
+            // Outside evening time window (09:10 vs custom 18:00..23:59) or pre-FSD
+            DriveRecord(
+                id: 210, startDate: dt(2026, 11, 15, 14, 0), endDate: dt(2026, 11, 15, 15, 0),
+                startAddress: "旧起点", endAddress: "旧终点", distanceKm: 50.0, durationMin: 60,
+                startSoc: 90, endSoc: 78, speedMaxKmh: 100
+            )
+        ]
+
+        // Full day Dec 12: matches both 310 & 309 => 40.0 km total, 34.0 km FSD = 85.0%
+        let fullDaySummary = FSDAnalyticsAggregator.summarizeMultiDriveRange(
+            drives: drives,
+            startDate: dailyWin.start,
+            endDate: dailyWin.end,
+            scope: .postActivation,
+            activatedAt: activatedAt,
+            baselineEfficiencyWhPerKm: 150.0,
+            calendar: cal
+        )
+        XCTAssertEqual(fullDaySummary.totalDrives, 2)
+        XCTAssertEqual(fullDaySummary.trackedDrives, 2)
+        XCTAssertEqual(fullDaySummary.highFsdDrivesCount, 1)
+        XCTAssertEqual(fullDaySummary.totalDistanceKm, 40.0, accuracy: 0.01)
+        XCTAssertEqual(fullDaySummary.fsdKm, 34.0, accuracy: 0.01)
+        XCTAssertEqual(fullDaySummary.manualKm, 6.0, accuracy: 0.01)
+        XCTAssertEqual(fullDaySummary.fsdPercentage ?? 0, 85.0, accuracy: 0.01)
+        XCTAssertEqual(fullDaySummary.maxSpeedKmh, 88)
+        XCTAssertEqual(fullDaySummary.totalSocConsumed, 11)
+        XCTAssertEqual(fullDaySummary.totalAscentMeters, 200)
+        XCTAssertEqual(fullDaySummary.fsdVersions, ["FSD v14.3.8"])
+
+        // Custom exact hour/minute window Dec 12 18:00 .. Dec 12 22:00 => matches ONLY evening drive #310!
+        let eveningSummary = FSDAnalyticsAggregator.summarizeMultiDriveRange(
+            drives: drives,
+            startDate: dt(2026, 12, 12, 18, 0),
+            endDate: dt(2026, 12, 12, 22, 0),
+            scope: .postActivation,
+            activatedAt: activatedAt,
+            calendar: cal
+        )
+        XCTAssertEqual(eveningSummary.totalDrives, 1)
+        XCTAssertEqual(eveningSummary.matchedDrives.first?.id, 310)
+        XCTAssertEqual(eveningSummary.fsdPercentage ?? 0, 95.0, accuracy: 0.01)
+
+        // 3. Batch multi-drive track decoder groups separately by drive_id
+        let multiTrackJSON = """
+        {
+          "results": {
+            "multitrack": {
+              "status": 200,
+              "frames": [{
+                "schema": {
+                  "fields": [
+                    {"name": "drive_id"}, {"name": "id"}, {"name": "date"},
+                    {"name": "latitude"}, {"name": "longitude"}, {"name": "speed"},
+                    {"name": "power"}, {"name": "battery_level"}
+                  ]
+                },
+                "data": {
+                  "values": [
+                    [309, 309, 310, 310],
+                    [1, 2, 3, 4],
+                    [1797000000000, 1797000600000, 1797040000000, 1797040600000],
+                    [30.50, 30.55, 30.55, 30.62],
+                    [114.20, 114.28, 114.28, 114.35],
+                    [45, 76, 52, 88],
+                    [18, 30, 22, 40],
+                    [85, 80, 80, 74]
+                  ]
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        let groupedTracks = try GrafanaDecoder.decodeMultiDriveTracks(from: multiTrackJSON)
+        XCTAssertEqual(groupedTracks.keys.count, 2)
+        XCTAssertEqual(groupedTracks[309]?.count, 2)
+        XCTAssertEqual(groupedTracks[310]?.last?.speedKmh, 88)
+    }
 }

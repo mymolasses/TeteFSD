@@ -544,8 +544,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.3"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "19"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "20"
         return "v\(ver) (Build \(build))"
     }
 

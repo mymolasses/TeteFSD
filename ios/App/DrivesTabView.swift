@@ -37,6 +37,7 @@ struct DrivesTabView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    multiDriveCollectionEntryCard
                     filterBar
                     eraLegendStrip
                     if filteredDrives.isEmpty {
@@ -60,10 +61,68 @@ struct DrivesTabView: View {
             }
             .background(TetePalette.canvas.ignoresSafeArea())
             .navigationTitle("行程记录")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    NavigationLink {
+                        MultiDriveSummaryView(initialPreset: .last7Days)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "map.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("多段汇总")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                    }
+                }
+            }
             .refreshable {
                 await store.refreshAll()
             }
         }
+    }
+
+    private var multiDriveCollectionEntryCard: some View {
+        NavigationLink {
+            MultiDriveSummaryView(initialPreset: .last7Days)
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(TetePalette.accentSoft)
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(TetePalette.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("多段行程路线与 FSD 区间汇总")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text("每日/七天/近一月/当月")
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(TetePalette.accentSoft, in: Capsule())
+                            .foregroundStyle(TetePalette.accent)
+                    }
+                    Text("自定义起止日期与精确时间 · 合并绘制路线轨迹、FSD 占比与能耗集合")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(TetePalette.textTertiary)
+            }
+            .surfaceCard(padding: 14)
+        }
+        .buttonStyle(PressableScaleStyle())
     }
 
     private var filterBar: some View {

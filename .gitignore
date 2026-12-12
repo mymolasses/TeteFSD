@@ -23,6 +23,7 @@ ios/*.xcodeproj/project.xcworkspace/xcuserdata/
 *.mobileprovision
 *.provisionprofile
 ios/App/Resources/LocalDefaults.plist
+ios/App/Resources/DemoClips/
 .agents/rules/*.local.md
 local-private/
 docs/session/

@@ -112,6 +112,34 @@ public enum GrafanaDecoder {
         }
     }
 
+    public static func decodeMultiDriveTracks(from data: Data, refId: String = "multitrack") throws -> [Int: [DriveTrackPoint]] {
+        let rows = try extractRows(from: data, refId: refId)
+        var grouped: [Int: [DriveTrackPoint]] = [:]
+        for (idx, row) in rows.enumerated() {
+            guard let driveID = asInt(row["drive_id"]),
+                  let date = asDate(row["date"]),
+                  let lat = asDouble(row["latitude"]),
+                  let lon = asDouble(row["longitude"]) else {
+                continue
+            }
+            let pt = DriveTrackPoint(
+                id: asInt(row["id"]) ?? idx,
+                date: date,
+                latitude: lat,
+                longitude: lon,
+                speedKmh: asInt(row["speed"]) ?? 0,
+                powerKw: asInt(row["power"]) ?? 0,
+                batteryLevel: asInt(row["battery_level"]) ?? 0,
+                odometerKm: asDouble(row["odometer"]),
+                elevationMeters: asInt(row["elevation"]),
+                outsideTemp: asDouble(row["outside_temp"]),
+                ratedRangeKm: asDouble(row["rated_battery_range_km"])
+            )
+            grouped[driveID, default: []].append(pt)
+        }
+        return grouped
+    }
+
     public static func decodeCharges(from data: Data, refId: String = "charges") throws -> [ChargeRecord] {
         let rows = try extractRows(from: data, refId: refId)
         return rows.compactMap { row in

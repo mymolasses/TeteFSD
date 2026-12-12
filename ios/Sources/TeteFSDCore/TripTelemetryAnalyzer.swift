@@ -73,6 +73,22 @@ public enum TeslaFirmwareFSDMapper {
         return df.date(from: stamp)
     }
 
+    /// Ultra-fast allocation-light formatter producing "YYYY-MM-DD HH:mm:ss" for frame-by-frame live video HUD & export rendering.
+    public static func formatRecordingTimestamp(_ date: Date, timeZone: TimeZone = .current) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d-%02d-%02d %02d:%02d:%02d",
+            c.year ?? 2026,
+            c.month ?? 1,
+            c.day ?? 1,
+            c.hour ?? 0,
+            c.minute ?? 0,
+            c.second ?? 0
+        )
+    }
+
     public static func formatFSDBadge(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil

@@ -1,0 +1,1467 @@
+import SwiftUI
+import MapKit
+import Charts
+#if canImport(TeteFSDCore)
+import TeteFSDCore
+#endif
+
+enum MultiDriveMapColorMode: String, CaseIterable, Identifiable {
+    case fsdRatio = "fsdRatio"
+    case speedGradient = "speedGradient"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .fsdRatio: return "FSD 占比着色"
+        case .speedGradient: return "实时车速着色"
+        }
+    }
+}
+
+enum MultiDriveListSortMode: String, CaseIterable, Identifiable {
+    case newest = "newest"
+    case highestFSD = "highestFSD"
+    case longestDistance = "longestDistance"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .newest: return "按时间最新"
+        case .highestFSD: return "FSD% 最高"
+        case .longestDistance: return "里程最长"
+        }
+    }
+}
+
+struct MultiDriveSummaryView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var quickRange: MultiDriveQuickRange
+    @State private var dailyAnchorDate: Date
+    @State private var startDate: Date
+    @State private var endDate: Date
+    @State private var scopeFilter: MultiDriveScopeFilter
+    @State private var isProgrammaticDateSync = false
+
+    @State private var trackCache: [Int: [DriveTrackPoint]] = [:]
+    @State private var isLoadingTracks = false
+    @State private var mapColorMode: MultiDriveMapColorMode = .fsdRatio
+    @State private var isMapExpanded = false
+    @State private var mapRecenterSeed: Int = 0
+    @State private var highlightedDriveID: Int? = nil
+    @State private var listSortMode: MultiDriveListSortMode = .newest
+
+    init(
+        initialPreset: MultiDriveQuickRange = .last7Days,
+        customStart: Date? = nil,
+        customEnd: Date? = nil
+    ) {
+        let now = Date()
+        let cal = Calendar.current
+        if let customStart, let customEnd {
+            _quickRange = State(initialValue: initialPreset)
+            _dailyAnchorDate = State(initialValue: customStart)
+            _startDate = State(initialValue: min(customStart, customEnd))
+            _endDate = State(initialValue: max(customStart, customEnd))
+        } else {
+            let win = initialPreset.resolveWindow(referenceNow: now, dailyAnchor: now, calendar: cal)
+            _quickRange = State(initialValue: initialPreset)
+            _dailyAnchorDate = State(initialValue: now)
+            _startDate = State(initialValue: win.start)
+            _endDate = State(initialValue: win.end)
+        }
+        _scopeFilter = State(initialValue: .postActivation)
+    }
+
+    private var effectiveScope: MultiDriveScopeFilter {
+        if store.fsdActivatedAt == nil && scopeFilter == .postActivation {
+            return .allInRange
+        }
+        return scopeFilter
+    }
+
+    private var summary: MultiDriveCollectionSummary {
+        FSDAnalyticsAggregator.summarizeMultiDriveRange(
+            drives: store.drives,
+            startDate: startDate,
+            endDate: endDate,
+            scope: effectiveScope,
+            activatedAt: store.fsdActivatedAt,
+            baselineEfficiencyWhPerKm: store.overview?.efficiencyWhPerKm
+        )
+    }
+
+    private var sortedMatchedDrives: [DriveRecord] {
+        let list = summary.matchedDrives
+        switch listSortMode {
+        case .newest:
+            return list.sorted { $0.startDate > $1.startDate }
+        case .highestFSD:
+            return list.sorted {
+                let lhsPct = $0.fsdPercentage ?? -1
+                let rhsPct = $1.fsdPercentage ?? -1
+                if abs(lhsPct - rhsPct) > 0.05 { return lhsPct > rhsPct }
+                return $0.distanceKm > $1.distanceKm
+            }
+        case .longestDistance:
+            return list.sorted { $0.distanceKm > $1.distanceKm }
+        }
+    }
+
+    private var dailyTrendItems: [FSDChartItem] {
+        let buckets = FSDAnalyticsAggregator.buckets(for: summary.matchedDrives, period: .daily)
+        return FSDAnalyticsAggregator.chartItems(from: buckets, period: .daily, maxCount: 31)
+    }
+
+    private var activeTrails: [MultiDriveMapTrail] {
+        // Chronological order so newer routes render cleanly on top
+        let chronological = summary.matchedDrives.sorted { $0.startDate < $1.startDate }
+        return chronological.compactMap { drv in
+            guard let pts = trackCache[drv.id], pts.count >= 2 else { return nil }
+            return MultiDriveMapTrail(
+                driveID: drv.id,
+                fsdPercentage: drv.fsdPercentage,
+                points: pts
+            )
+        }
+    }
+
+    private var overallPeakPointFromTracks: (point: DriveTrackPoint, speedKmh: Int)? {
+        var bestPt: DriveTrackPoint?
+        var bestSpd = 0
+        for drv in summary.matchedDrives {
+            if let pts = trackCache[drv.id] {
+                for p in pts where p.speedKmh > bestSpd {
+                    bestSpd = p.speedKmh
+                    bestPt = p
+                }
+            }
+        }
+        guard let bestPt, bestSpd > 0 else { return nil }
+        return (bestPt, bestSpd)
+    }
+
+    var body: some View {
+        let sum = summary
+        let matchIDKey = sum.matchedDrives.map { String($0.id) }.joined(separator: ",")
+
+        return GeometryReader { viewportGeo in
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        dateRangeFilterCard
+                        combinedRouteMapCard(
+                            sum: sum,
+                            viewportHeight: viewportGeo.size.height,
+                            scrollProxy: scrollProxy
+                        )
+                        .id("multiDriveMapAnchor")
+
+                        fsdHeroSummaryCard(sum: sum)
+
+                        if sum.totalDrives > 0 {
+                            aggregatedTelemetryBentoCard(sum: sum)
+                            if dailyTrendItems.count >= 2 {
+                                dailyBreakdownChartCard
+                            }
+                            matchedDrivesCollectionSection(sum: sum, scrollProxy: scrollProxy)
+                        } else {
+                            emptyRangeCard
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 32)
+                }
+            }
+        }
+        .background(TetePalette.canvas.ignoresSafeArea())
+        .navigationTitle("多段行程路线与智驾汇总")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            // If Today initially has 0 drives in .daily mode, keep preset accurate; fetch missing tracks immediately
+            Task { await loadMissingTracksIfNeeded() }
+        }
+        .onChange(of: matchIDKey) { _ in
+            if let hl = highlightedDriveID, !sum.matchedDrives.contains(where: { $0.id == hl }) {
+                highlightedDriveID = nil
+            }
+            Task { await loadMissingTracksIfNeeded() }
+        }
+    }
+
+    // MARK: - 1. Quick Presets (每日 / 近七天 / 近一月 / 当月) + Exact Start/End Date & Time Selector
+
+    private var dateRangeFilterCard: some View {
+        let availableScopes: [MultiDriveScopeFilter] = store.fsdActivatedAt != nil
+            ? [.postActivation, .fsdTrackedOnly, .allInRange]
+            : [.allInRange, .fsdTrackedOnly]
+
+        return VStack(alignment: .leading, spacing: 13) {
+            // Quick Range Segmented Bar
+            HStack(spacing: 4) {
+                ForEach(MultiDriveQuickRange.quickPresetCases) { preset in
+                    let isSelected = (quickRange == preset)
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        applyQuickPreset(preset)
+                    } label: {
+                        Text(preset.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isSelected ? TetePalette.textPrimary : TetePalette.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8.5)
+                            .background(
+                                Group {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(TetePalette.card)
+                                    }
+                                }
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if quickRange == .custom {
+                    Text("自定义")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(TetePalette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8.5)
+                        .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+            .padding(4)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+            // Inline Single-Day Stepper when "每日" is active
+            if quickRange == .daily {
+                let cal = Calendar.current
+                let canStepNext = !cal.isDateInToday(dailyAnchorDate) && dailyAnchorDate < Date()
+                HStack {
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        stepDailyAnchor(byDays: -1)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("前一天")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Text(formatDailyAnchorTitle(dailyAnchorDate))
+                        .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+
+                    Spacer()
+
+                    Button {
+                        guard canStepNext else { return }
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        stepDailyAnchor(byDays: 1)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("后一天")
+                                .font(.system(size: 12, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .foregroundStyle(canStepNext ? TetePalette.accent : TetePalette.textTertiary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(canStepNext ? TetePalette.accentSoft : TetePalette.subtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canStepNext)
+                }
+            }
+
+            // Exact Start & End Date + Time Pickers
+            VStack(spacing: 8) {
+                HStack {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(TetePalette.emerald)
+                            .frame(width: 6.5, height: 6.5)
+                        Text("起始时间")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                    Spacer()
+                    DatePicker(
+                        "",
+                        selection: $startDate,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                    .onChange(of: startDate) { _ in
+                        if !isProgrammaticDateSync {
+                            quickRange = .custom
+                            highlightedDriveID = nil
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                HStack {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(TetePalette.accent)
+                            .frame(width: 6.5, height: 6.5)
+                        Text("结束时间")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                    Spacer()
+                    DatePicker(
+                        "",
+                        selection: $endDate,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .labelsHidden()
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                    .onChange(of: endDate) { _ in
+                        if !isProgrammaticDateSync {
+                            quickRange = .custom
+                            highlightedDriveID = nil
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
+
+            // Scope Filter Pills
+            HStack(spacing: 6) {
+                Text("统计范围")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(TetePalette.textSecondary)
+                Spacer()
+                ForEach(availableScopes) { sc in
+                    let selected = (effectiveScope == sc)
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            scopeFilter = sc
+                        }
+                    } label: {
+                        Text(sc.title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(selected ? TetePalette.accent : TetePalette.subtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
+    // MARK: - 2. Combined Multi-Trip Route Map Card
+
+    private func combinedRouteMapCard(
+        sum: MultiDriveCollectionSummary,
+        viewportHeight: CGFloat,
+        scrollProxy: ScrollViewProxy
+    ) -> some View {
+        let expandedMapH = max(460, viewportHeight - 188)
+        let mapH: CGFloat = isMapExpanded ? expandedMapH : 276
+        let trails = activeTrails
+        let peakInfo = overallPeakPointFromTracks
+
+        return ZStack(alignment: .bottomLeading) {
+            if !trails.isEmpty {
+                #if os(iOS)
+                MultiDriveRouteMapView(
+                    trails: trails,
+                    colorMode: mapColorMode,
+                    highlightedDriveID: highlightedDriveID,
+                    peakPoint: peakInfo?.point,
+                    maxSpeedKmh: max(sum.maxSpeedKmh, peakInfo?.speedKmh ?? 0),
+                    recenterSeed: mapRecenterSeed,
+                    isDark: colorScheme == .dark
+                )
+                #endif
+            } else if isLoadingTracks && sum.totalDrives > 0 {
+                VStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在合并加载 \(sum.totalDrives) 段行程轨迹...")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(TetePalette.card)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: "map")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(TetePalette.textTertiary)
+                    Text(sum.totalDrives == 0 ? "所选时间段内暂无行程轨迹" : "暂无 GPS 轨迹坐标点")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(TetePalette.card)
+            }
+
+            if !trails.isEmpty {
+                // Bottom-left adaptive legend
+                HStack(spacing: 7) {
+                    if mapColorMode == .fsdRatio {
+                        legendDot(color: Color(red: 37/255, green: 99/255, blue: 235/255), text: "FSD≥80%")
+                        legendDot(color: Color(red: 6/255, green: 182/255, blue: 212/255), text: "混合智驾")
+                        legendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "人工为主")
+                        if sum.untrackedKm > 0.1 {
+                            legendDot(color: Color(red: 16/255, green: 185/255, blue: 129/255), text: "未遥测")
+                        }
+                    } else {
+                        legendDot(color: Color(red: 239/255, green: 68/255, blue: 68/255), text: "<25")
+                        legendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "25-50")
+                        legendDot(color: Color(red: 34/255, green: 197/255, blue: 94/255), text: "50-80")
+                        legendDot(color: Color(red: 14/255, green: 165/255, blue: 233/255), text: "80+")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.black.opacity(0.64), in: Capsule())
+                .padding(10)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if !trails.isEmpty {
+                HStack(spacing: 6) {
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        mapColorMode = (mapColorMode == .fsdRatio) ? .speedGradient : .fsdRatio
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mapColorMode == .fsdRatio ? "steeringwheel" : "speedometer")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text(mapColorMode.title)
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.64), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    if highlightedDriveID != nil {
+                        Button {
+                            highlightedDriveID = nil
+                            mapRecenterSeed += 1
+                        } label: {
+                            Text("显示全部 \(trails.count) 段")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(TetePalette.accent.opacity(0.92), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !trails.isEmpty {
+                HStack(spacing: 6) {
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        highlightedDriveID = nil
+                        mapRecenterSeed += 1
+                    } label: {
+                        Image(systemName: "location.viewfinder")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(Color.black.opacity(0.64), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                            isMapExpanded.toggle()
+                            if isMapExpanded {
+                                scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text(isMapExpanded ? "收起" : "大图")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.64), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(10)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !trails.isEmpty {
+                HStack(spacing: 4) {
+                    if isLoadingTracks {
+                        ProgressView().tint(.white).scaleEffect(0.65)
+                    }
+                    Text("\(trails.count) 段轨迹")
+                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.black.opacity(0.64), in: Capsule())
+                .padding(10)
+            }
+        }
+        .frame(height: mapH)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(TetePalette.hairline, lineWidth: 1)
+        )
+    }
+
+    private func legendDot(color: Color, text: String) -> some View {
+        HStack(spacing: 3) {
+            Circle().fill(color).frame(width: 6.5, height: 6.5)
+            Text(text)
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+        }
+    }
+
+    // MARK: - 3. Multi-Trip FSD Ratio & Mileage Hero Card
+
+    private func fsdHeroSummaryCard(sum: MultiDriveCollectionSummary) -> some View {
+        let denomKm = sum.trackedDrives > 0 ? sum.trackedDistanceKm : sum.totalDistanceKm
+
+        return VStack(alignment: .leading, spacing: 15) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("区间 FSD 智驾汇总")
+                        .font(.system(size: 16.5, weight: .bold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text("共 \(sum.totalDrives) 段行程 · 遥测 \(sum.trackedDrives) 段 · 高智驾(≥90%) \(sum.highFsdDrivesCount) 段")
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+                Spacer()
+                if let firstVer = sum.fsdVersions.first {
+                    Text(sum.fsdVersions.count > 1 ? "\(firstVer) 等\(sum.fsdVersions.count)版" : firstVer)
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                        .foregroundStyle(TetePalette.accent)
+                }
+            }
+
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let pct = sum.fsdPercentage {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(String(format: "%.1f", pct))
+                                .font(.system(size: 42, weight: .bold, design: .rounded).monospacedDigit())
+                            Text("%")
+                                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        Text("所选区间已遥测行程 FSD 占比")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    } else {
+                        Text(sum.totalDrives == 0 ? "0.0%" : "--")
+                            .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
+                        Text(sum.totalDrives == 0 ? "当前区间暂无行程" : "区间内行程为未开单程遥测期")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(String(format: "FSD %.1f km", sum.fsdKm))
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(sum.trackedDrives > 0 ? TetePalette.accent : TetePalette.textPrimary)
+                        Text(String(format: "/ %.1f km", denomKm))
+                            .font(.system(size: 13.5, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                    Text(
+                        sum.untrackedKm > 0.05
+                            ? String(format: "含未遥测实跑共 %.1f km", sum.totalDistanceKm)
+                            : String(format: "人工接管 %.1f km · 用时 %@", sum.manualKm, formatMinutes(sum.totalDurationMin))
+                    )
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(TetePalette.textTertiary)
+                }
+            }
+
+            // Segmented Composition Progress Bar
+            GeometryReader { geo in
+                let baseTotal = max(0.01, sum.totalDistanceKm)
+                let fsdW = geo.size.width * CGFloat(min(1.0, sum.fsdKm / baseTotal))
+                let manW = geo.size.width * CGFloat(min(1.0, sum.manualKm / baseTotal))
+
+                ZStack(alignment: .leading) {
+                    Capsule().fill(TetePalette.subtle)
+                    HStack(spacing: 1.5) {
+                        if fsdW > 1 {
+                            Rectangle().fill(TetePalette.accent).frame(width: fsdW)
+                        }
+                        if manW > 1 {
+                            Rectangle().fill(Color(red: 245/255, green: 158/255, blue: 11/255)).frame(width: manW)
+                        }
+                    }
+                    .clipShape(Capsule())
+                }
+            }
+            .frame(height: 8)
+
+            Divider().overlay(TetePalette.hairline)
+
+            HStack(spacing: 0) {
+                summaryMetricColumn(
+                    label: "已遥测总里程",
+                    value: String(format: "%.1f km", sum.trackedDistanceKm),
+                    tint: TetePalette.accent,
+                    alignment: .leading
+                )
+                Spacer()
+                Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 28)
+                Spacer()
+                summaryMetricColumn(
+                    label: "人工接管里程",
+                    value: sum.trackedDrives > 0 ? String(format: "%.1f km", sum.manualKm) : "--",
+                    tint: TetePalette.textPrimary,
+                    alignment: .center
+                )
+                Spacer()
+                Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 28)
+                Spacer()
+                summaryMetricColumn(
+                    label: "区间实际总程",
+                    value: String(format: "%.1f km", sum.totalDistanceKm),
+                    tint: TetePalette.textPrimary,
+                    alignment: .trailing
+                )
+            }
+        }
+        .surfaceCard(padding: 18)
+    }
+
+    private func summaryMetricColumn(label: String, value: String, tint: Color, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 3) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(TetePalette.textSecondary)
+            Text(value)
+                .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(tint)
+        }
+    }
+
+    // MARK: - 4. 12-Item Aggregated Driving, Energy & Environment Bento Grid
+
+    private struct BentoCellItem: Identifiable {
+        let id: String
+        let icon: String
+        let iconColor: Color
+        let label: String
+        let value: String
+    }
+
+    private func aggregatedTelemetryBentoCard(sum: MultiDriveCollectionSummary) -> some View {
+        let items: [BentoCellItem] = [
+            BentoCellItem(
+                id: "totalKm",
+                icon: "road.lanes",
+                iconColor: TetePalette.accent,
+                label: "区间总里程",
+                value: String(format: "%.1f km", sum.totalDistanceKm)
+            ),
+            BentoCellItem(
+                id: "dailyAvg",
+                icon: "calendar",
+                iconColor: TetePalette.emerald,
+                label: "日均行驶(\(sum.activeDaysCount)天)",
+                value: String(format: "%.1f km", sum.avgDailyKm)
+            ),
+            BentoCellItem(
+                id: "duration",
+                icon: "clock.fill",
+                iconColor: .orange,
+                label: "累计驾驶时长",
+                value: formatMinutes(sum.totalDurationMin)
+            ),
+            BentoCellItem(
+                id: "avgSpd",
+                icon: "gauge.with.dots.needle.50percent",
+                iconColor: TetePalette.accent,
+                label: "综合平均车速",
+                value: String(format: "%.1f km/h", sum.avgSpeedKmh)
+            ),
+            BentoCellItem(
+                id: "maxSpd",
+                icon: "speedometer",
+                iconColor: .red,
+                label: "区间最高极速",
+                value: sum.maxSpeedKmh > 0 ? "\(sum.maxSpeedKmh) km/h" : "--"
+            ),
+            BentoCellItem(
+                id: "energy",
+                icon: "bolt.fill",
+                iconColor: .yellow,
+                label: "累计净耗电量",
+                value: String(format: "%.1f kWh", sum.estimatedEnergyKwh)
+            ),
+            BentoCellItem(
+                id: "whPerKm",
+                icon: "leaf.fill",
+                iconColor: TetePalette.emerald,
+                label: "综合平均能耗",
+                value: String(format: "%.1f Wh/km", sum.avgWhPerKm)
+            ),
+            BentoCellItem(
+                id: "socDelta",
+                icon: "battery.75percent",
+                iconColor: TetePalette.emerald,
+                label: "累计消耗电量",
+                value: "\(sum.totalSocConsumed)%"
+            ),
+            BentoCellItem(
+                id: "rangeAch",
+                icon: "percent",
+                iconColor: .cyan,
+                label: "综合续航达成",
+                value: sum.rangeAchievementPct.map { String(format: "%.1f%%", $0) } ?? "--"
+            ),
+            BentoCellItem(
+                id: "elev",
+                icon: "mountain.2.fill",
+                iconColor: .brown,
+                label: "累计爬升/下降",
+                value: "↑\(sum.totalAscentMeters) ↓\(sum.totalDescentMeters)m"
+            ),
+            BentoCellItem(
+                id: "temp",
+                icon: "thermometer.medium",
+                iconColor: .teal,
+                label: "平均室外温度",
+                value: sum.avgOutsideTempC.map { String(format: "%.1f°C", $0) } ?? "--"
+            ),
+            BentoCellItem(
+                id: "longest",
+                icon: "trophy.fill",
+                iconColor: .purple,
+                label: sum.highestSingleFsdKm > 0.1 ? "单程最高FSD" : "最长单程",
+                value: String(format: "%.1f km", sum.highestSingleFsdKm > 0.1 ? sum.highestSingleFsdKm : sum.longestDriveKm)
+            )
+        ]
+
+        let cols = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8)
+        ]
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("区间综合出行数据集合")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(TetePalette.textPrimary)
+
+            LazyVGrid(columns: cols, spacing: 8) {
+                ForEach(items) { cell in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 4) {
+                            Image(systemName: cell.icon)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(cell.iconColor)
+                            Text(cell.label)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        Text(cell.value)
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
+    // MARK: - 5. Daily FSD Breakdown Mini-Chart across Selected Multi-Day Window
+
+    private var dailyBreakdownChartCard: some View {
+        let items = dailyTrendItems
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("区间每日里程与 FSD 分布")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                Spacer()
+                HStack(spacing: 10) {
+                    HStack(spacing: 4) {
+                        Circle().fill(TetePalette.accent).frame(width: 7, height: 7)
+                        Text("FSD")
+                            .font(.system(size: 11))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                    HStack(spacing: 4) {
+                        Circle().fill(TetePalette.textTertiary.opacity(0.45)).frame(width: 7, height: 7)
+                        Text("人工/其他")
+                            .font(.system(size: 11))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                }
+            }
+
+            Chart {
+                ForEach(items) { item in
+                    BarMark(
+                        x: .value("日期", item.primaryLabel),
+                        y: .value("里程", item.fsdKm)
+                    )
+                    .foregroundStyle(TetePalette.accent)
+
+                    BarMark(
+                        x: .value("日期", item.primaryLabel),
+                        y: .value("里程", item.otherKm)
+                    )
+                    .foregroundStyle(TetePalette.textTertiary.opacity(0.32))
+                }
+            }
+            .frame(height: 155)
+        }
+        .surfaceCard(padding: 16)
+    }
+
+    // MARK: - 6. Matched Trips Collection List
+
+    private func matchedDrivesCollectionSection(
+        sum: MultiDriveCollectionSummary,
+        scrollProxy: ScrollViewProxy
+    ) -> some View {
+        let list = sortedMatchedDrives
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("包含行程明细 (\(list.count))")
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                Spacer()
+                Menu {
+                    ForEach(MultiDriveListSortMode.allCases) { mode in
+                        Button {
+                            listSortMode = mode
+                        } label: {
+                            HStack {
+                                Text(mode.title)
+                                if listSortMode == mode {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(listSortMode.title)
+                            .font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(TetePalette.accentSoft, in: Capsule())
+                }
+            }
+
+            LazyVStack(spacing: 12) {
+                ForEach(list) { drive in
+                    VStack(spacing: 0) {
+                        NavigationLink {
+                            DriveDetailView(drive: drive)
+                        } label: {
+                            DriveRowCard(drive: drive)
+                        }
+                        .buttonStyle(PressableScaleStyle())
+                        .overlay(alignment: .bottomLeading) {
+                            if trackCache[drive.id]?.count ?? 0 >= 2 {
+                                let isFocused = (highlightedDriveID == drive.id)
+                                Button {
+                                    #if os(iOS)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    #endif
+                                    highlightedDriveID = isFocused ? nil : drive.id
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
+                                    }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: isFocused ? "eye.fill" : "location.magnifyingglass")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                        Text(isFocused ? "地图高亮中" : "地图定位")
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .foregroundStyle(isFocused ? Color.white : TetePalette.accent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(isFocused ? TetePalette.accent : TetePalette.accentSoft, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.leading, 14)
+                                .padding(.bottom, 10)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyRangeCard: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "calendar.badge.exclamationmark")
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(TetePalette.textTertiary)
+            Text("该时间区间内暂无符合条件的行程")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(TetePalette.textPrimary)
+            Text("可点击上方「近七天 / 近一月 / 当月」快捷按钮，或自由调整起止日期与精确时间。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(TetePalette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .surfaceCard(padding: 16)
+    }
+
+    // MARK: - Helpers
+
+    private func applyQuickPreset(_ preset: MultiDriveQuickRange) {
+        isProgrammaticDateSync = true
+        quickRange = preset
+        highlightedDriveID = nil
+        let now = Date()
+        if preset == .daily {
+            // If today has no drives yet, still anchor to today unless user steps back
+            dailyAnchorDate = now
+        }
+        let win = preset.resolveWindow(referenceNow: now, dailyAnchor: dailyAnchorDate)
+        startDate = win.start
+        endDate = win.end
+        DispatchQueue.main.async {
+            self.isProgrammaticDateSync = false
+        }
+    }
+
+    private func stepDailyAnchor(byDays delta: Int) {
+        let cal = Calendar.current
+        guard let nextDay = cal.date(byAdding: .day, value: delta, to: dailyAnchorDate) else { return }
+        isProgrammaticDateSync = true
+        dailyAnchorDate = nextDay
+        quickRange = .daily
+        highlightedDriveID = nil
+        let win = MultiDriveQuickRange.daily.resolveWindow(referenceNow: Date(), dailyAnchor: nextDay, calendar: cal)
+        startDate = win.start
+        endDate = win.end
+        DispatchQueue.main.async {
+            self.isProgrammaticDateSync = false
+        }
+    }
+
+    private func formatDailyAnchorTitle(_ date: Date) -> String {
+        let cal = Calendar.current
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "yyyy年MM月dd日"
+        let base = df.string(from: date)
+        if cal.isDateInToday(date) { return "\(base) (今天)" }
+        if cal.isDateInYesterday(date) { return "\(base) (昨天)" }
+        return base
+    }
+
+    private func formatMinutes(_ mins: Int) -> String {
+        if mins < 60 { return "\(mins) 分钟" }
+        let h = mins / 60
+        let m = mins % 60
+        return m > 0 ? "\(h)h \(m)m" : "\(h) 小时"
+    }
+
+    private func loadMissingTracksIfNeeded() async {
+        guard store.config.isConfigured else { return }
+        let neededIDs = summary.matchedDrives.map(\.id).filter { trackCache[$0] == nil }
+        guard !neededIDs.isEmpty else { return }
+
+        isLoadingTracks = true
+        let fetched = (try? await store.grafana.fetchMultiDriveTracks(config: store.config, driveIDs: neededIDs)) ?? [:]
+        var updated = trackCache
+        for id in neededIDs {
+            updated[id] = fetched[id] ?? []
+        }
+        trackCache = updated
+        isLoadingTracks = false
+    }
+}
+
+// MARK: - MapKit Combined Multi-Trip Polyline Renderer
+
+#if os(iOS)
+struct MultiDriveMapTrail {
+    let driveID: Int
+    let fsdPercentage: Double?
+    let points: [DriveTrackPoint]
+}
+
+final class MultiTripRouteOverlay: NSObject, MKOverlay {
+    struct Segment {
+        let start: MKMapPoint
+        let end: MKMapPoint
+        let speedKmh: Int
+    }
+
+    struct RenderedTrail {
+        let driveID: Int
+        let fsdPercentage: Double?
+        let segments: [Segment]
+        let startCoord: CLLocationCoordinate2D
+        let endCoord: CLLocationCoordinate2D
+        let boundingRect: MKMapRect
+    }
+
+    let coordinate: CLLocationCoordinate2D
+    let boundingMapRect: MKMapRect
+    let trails: [RenderedTrail]
+
+    init(rawTrails: [MultiDriveMapTrail]) {
+        var outTrails: [RenderedTrail] = []
+        outTrails.reserveCapacity(rawTrails.count)
+
+        var globalMinX = Double.greatestFiniteMagnitude
+        var globalMinY = Double.greatestFiniteMagnitude
+        var globalMaxX = -Double.greatestFiniteMagnitude
+        var globalMaxY = -Double.greatestFiniteMagnitude
+
+        for trail in rawTrails where trail.points.count >= 2 {
+            let gcjPts: [(coord: CLLocationCoordinate2D, spd: Int)] = trail.points.map { pt in
+                let g = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
+                return (CLLocationCoordinate2D(latitude: g.latitude, longitude: g.longitude), pt.speedKmh)
+            }
+            var segs: [Segment] = []
+            segs.reserveCapacity(gcjPts.count - 1)
+            var tMinX = Double.greatestFiniteMagnitude
+            var tMinY = Double.greatestFiniteMagnitude
+            var tMaxX = -Double.greatestFiniteMagnitude
+            var tMaxY = -Double.greatestFiniteMagnitude
+
+            for i in 0..<(gcjPts.count - 1) {
+                let p0 = MKMapPoint(gcjPts[i].coord)
+                let p1 = MKMapPoint(gcjPts[i + 1].coord)
+                let avgSpd = (gcjPts[i].spd + gcjPts[i + 1].spd) / 2
+                segs.append(Segment(start: p0, end: p1, speedKmh: avgSpd))
+                tMinX = min(tMinX, p0.x, p1.x)
+                tMinY = min(tMinY, p0.y, p1.y)
+                tMaxX = max(tMaxX, p0.x, p1.x)
+                tMaxY = max(tMaxY, p0.y, p1.y)
+            }
+
+            globalMinX = min(globalMinX, tMinX)
+            globalMinY = min(globalMinY, tMinY)
+            globalMaxX = max(globalMaxX, tMaxX)
+            globalMaxY = max(globalMaxY, tMaxY)
+
+            let tPad = 1800.0
+            let tRect = MKMapRect(
+                x: tMinX - tPad,
+                y: tMinY - tPad,
+                width: max(400, (tMaxX - tMinX) + tPad * 2),
+                height: max(400, (tMaxY - tMinY) + tPad * 2)
+            )
+            outTrails.append(
+                RenderedTrail(
+                    driveID: trail.driveID,
+                    fsdPercentage: trail.fsdPercentage,
+                    segments: segs,
+                    startCoord: gcjPts.first!.coord,
+                    endCoord: gcjPts.last!.coord,
+                    boundingRect: tRect
+                )
+            )
+        }
+
+        if outTrails.isEmpty || !globalMinX.isFinite {
+            self.coordinate = CLLocationCoordinate2D(latitude: 30.58, longitude: 114.27)
+            self.boundingMapRect = .world
+            self.trails = []
+        } else {
+            let pad = 2800.0
+            let rect = MKMapRect(
+                x: globalMinX - pad,
+                y: globalMinY - pad,
+                width: max(500, (globalMaxX - globalMinX) + pad * 2),
+                height: max(500, (globalMaxY - globalMinY) + pad * 2)
+            )
+            self.boundingMapRect = rect
+            self.coordinate = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
+            self.trails = outTrails
+        }
+        super.init()
+    }
+}
+
+final class MultiTripRouteOverlayRenderer: MKOverlayRenderer {
+    private let multiOverlay: MultiTripRouteOverlay
+    private let colorMode: MultiDriveMapColorMode
+    private let highlightedDriveID: Int?
+
+    init(
+        multiOverlay: MultiTripRouteOverlay,
+        colorMode: MultiDriveMapColorMode,
+        highlightedDriveID: Int?
+    ) {
+        self.multiOverlay = multiOverlay
+        self.colorMode = colorMode
+        self.highlightedDriveID = highlightedDriveID
+        super.init(overlay: multiOverlay)
+    }
+
+    private static func fsdTrailColor(percentage: Double?, alpha: CGFloat) -> UIColor {
+        guard let pct = percentage else {
+            return UIColor(red: 16/255, green: 185/255, blue: 129/255, alpha: alpha)
+        }
+        if pct >= 80.0 {
+            return UIColor(red: 37/255, green: 99/255, blue: 235/255, alpha: alpha)
+        } else if pct >= 35.0 {
+            return UIColor(red: 6/255, green: 182/255, blue: 212/255, alpha: alpha)
+        } else {
+            return UIColor(red: 245/255, green: 158/255, blue: 11/255, alpha: alpha)
+        }
+    }
+
+    private static func speedColor(_ speed: Int, alpha: CGFloat) -> UIColor {
+        if speed < 20 {
+            return UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: alpha)
+        } else if speed < 38 {
+            return UIColor(red: 249/255, green: 115/255, blue: 22/255, alpha: alpha)
+        } else if speed < 55 {
+            return UIColor(red: 234/255, green: 179/255, blue: 8/255, alpha: alpha)
+        } else if speed < 80 {
+            return UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: alpha)
+        } else {
+            return UIColor(red: 14/255, green: 165/255, blue: 233/255, alpha: alpha)
+        }
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        guard !multiOverlay.trails.isEmpty else { return }
+
+        let baseCoreW = max(1.8, (multiOverlay.trails.count > 20 ? 4.0 : 4.8) / zoomScale)
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+
+        // Draw non-highlighted trails first, then highlighted trail on top
+        let orderedTrails: [MultiTripRouteOverlay.RenderedTrail]
+        if let hl = highlightedDriveID {
+            orderedTrails = multiOverlay.trails.filter { $0.driveID != hl } + multiOverlay.trails.filter { $0.driveID == hl }
+        } else {
+            orderedTrails = multiOverlay.trails
+        }
+
+        for trail in orderedTrails where !trail.segments.isEmpty {
+            let isDimmed = (highlightedDriveID != nil && trail.driveID != highlightedDriveID)
+            let isFocused = (highlightedDriveID != nil && trail.driveID == highlightedDriveID)
+            let alpha: CGFloat = isDimmed ? 0.22 : 0.94
+            let lineW = isFocused ? (baseCoreW * 1.32) : baseCoreW
+
+            let fullPath = CGMutablePath()
+            for (idx, seg) in trail.segments.enumerated() {
+                let p0 = point(for: seg.start)
+                let p1 = point(for: seg.end)
+                if idx == 0 { fullPath.move(to: p0) }
+                fullPath.addLine(to: p1)
+            }
+
+            // Outer contrast casing
+            context.setStrokeColor(UIColor(white: 0.06, alpha: isDimmed ? 0.10 : 0.28).cgColor)
+            context.setLineWidth(lineW * 1.34)
+            context.addPath(fullPath)
+            context.strokePath()
+
+            switch colorMode {
+            case .fsdRatio:
+                context.setStrokeColor(Self.fsdTrailColor(percentage: trail.fsdPercentage, alpha: alpha).cgColor)
+                context.setLineWidth(lineW)
+                context.addPath(fullPath)
+                context.strokePath()
+            case .speedGradient:
+                context.setLineWidth(lineW)
+                for seg in trail.segments {
+                    let p0 = point(for: seg.start)
+                    let p1 = point(for: seg.end)
+                    context.setStrokeColor(Self.speedColor(seg.speedKmh, alpha: alpha).cgColor)
+                    context.move(to: p0)
+                    context.addLine(to: p1)
+                    context.strokePath()
+                }
+            }
+        }
+
+        context.restoreGState()
+    }
+}
+
+struct MultiDriveRouteMapView: UIViewRepresentable {
+    let trails: [MultiDriveMapTrail]
+    let colorMode: MultiDriveMapColorMode
+    let highlightedDriveID: Int?
+    let peakPoint: DriveTrackPoint?
+    let maxSpeedKmh: Int
+    let recenterSeed: Int
+    let isDark: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView()
+        map.delegate = context.coordinator
+        map.isRotateEnabled = false
+        return map
+    }
+
+    func updateUIView(_ map: MKMapView, context: Context) {
+        map.overrideUserInterfaceStyle = isDark ? .dark : .light
+        guard !trails.isEmpty else { return }
+
+        let trailSig = "\(trails.map(\.driveID))-\(trails.reduce(0) { $0 + $1.points.count })-\(colorMode.rawValue)-\(highlightedDriveID ?? -1)-\(maxSpeedKmh)"
+        let needsRebuild = (context.coordinator.lastTrailSignature != trailSig)
+        let needsRecenter = (context.coordinator.lastRecenterSeed != recenterSeed)
+            || (context.coordinator.lastHighlightedID != highlightedDriveID)
+            || (context.coordinator.lastDriveSetKey != "\(trails.map(\.driveID))")
+
+        context.coordinator.colorMode = colorMode
+        context.coordinator.highlightedDriveID = highlightedDriveID
+
+        if needsRebuild {
+            context.coordinator.lastTrailSignature = trailSig
+            map.removeOverlays(map.overlays)
+            map.removeAnnotations(map.annotations)
+
+            let overlay = MultiTripRouteOverlay(rawTrails: trails)
+            context.coordinator.currentOverlay = overlay
+            map.addOverlay(overlay)
+
+            var anns: [RouteBadgeAnnotation] = []
+            if let hl = highlightedDriveID,
+               let focused = overlay.trails.first(where: { $0.driveID == hl }) {
+                anns.append(RouteBadgeAnnotation(coordinate: focused.startCoord, kind: .start))
+                anns.append(RouteBadgeAnnotation(coordinate: focused.endCoord, kind: .end))
+            } else {
+                if let firstTrail = overlay.trails.first {
+                    anns.append(RouteBadgeAnnotation(coordinate: firstTrail.startCoord, kind: .start))
+                }
+                if let lastTrail = overlay.trails.last {
+                    anns.append(RouteBadgeAnnotation(coordinate: lastTrail.endCoord, kind: .end))
+                }
+                if maxSpeedKmh > 0, let pk = peakPoint {
+                    let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: pk.latitude, longitude: pk.longitude)
+                    anns.append(
+                        RouteBadgeAnnotation(
+                            coordinate: CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude),
+                            kind: .peakSpeed(maxSpeedKmh)
+                        )
+                    )
+                }
+            }
+            map.addAnnotations(anns)
+        }
+
+        if needsRecenter, let overlay = context.coordinator.currentOverlay {
+            let hadPriorSet = context.coordinator.lastDriveSetKey != nil
+            context.coordinator.lastDriveSetKey = "\(trails.map(\.driveID))"
+            context.coordinator.lastRecenterSeed = recenterSeed
+            context.coordinator.lastHighlightedID = highlightedDriveID
+
+            let targetRect: MKMapRect
+            if let hl = highlightedDriveID,
+               let focused = overlay.trails.first(where: { $0.driveID == hl }) {
+                targetRect = focused.boundingRect
+            } else {
+                targetRect = overlay.boundingMapRect
+            }
+            map.setVisibleMapRect(
+                targetRect,
+                edgePadding: UIEdgeInsets(top: 46, left: 34, bottom: 46, right: 34),
+                animated: hadPriorSet
+            )
+        }
+    }
+
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        var lastTrailSignature: String?
+        var lastDriveSetKey: String?
+        var lastRecenterSeed: Int = -1
+        var lastHighlightedID: Int? = nil
+        var colorMode: MultiDriveMapColorMode = .fsdRatio
+        var highlightedDriveID: Int? = nil
+        var currentOverlay: MultiTripRouteOverlay?
+
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let multi = overlay as? MultiTripRouteOverlay {
+                return MultiTripRouteOverlayRenderer(
+                    multiOverlay: multi,
+                    colorMode: colorMode,
+                    highlightedDriveID: highlightedDriveID
+                )
+            }
+            return MKOverlayRenderer(overlay: overlay)
+        }
+
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            guard let badge = annotation as? RouteBadgeAnnotation else { return nil }
+            let reuseID = "MultiRouteBadgeAnnotation"
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
+                ?? MKAnnotationView(annotation: badge, reuseIdentifier: reuseID)
+            view.annotation = badge
+            view.canShowCallout = false
+            view.displayPriority = .required
+
+            switch badge.kind {
+            case .start:
+                view.image = Self.renderCircleBadge(text: "起", fill: UIColor(red: 22/255, green: 163/255, blue: 74/255, alpha: 1.0))
+                view.centerOffset = CGPoint(x: 0, y: -14)
+                view.zPriority = .defaultSelected
+            case .end:
+                view.image = Self.renderCircleBadge(text: "终", fill: UIColor(red: 37/255, green: 99/255, blue: 235/255, alpha: 1.0))
+                view.centerOffset = CGPoint(x: 0, y: -14)
+                view.zPriority = .defaultSelected
+            case .peakSpeed(let kmh):
+                view.image = Self.renderPeakPill(kmh: kmh)
+                view.centerOffset = CGPoint(x: 0, y: -18)
+                view.zPriority = .max
+            }
+            return view
+        }
+
+        private static func renderCircleBadge(text: String, fill: UIColor) -> UIImage {
+            let sz = CGSize(width: 30, height: 34)
+            return UIGraphicsImageRenderer(size: sz).image { ctx in
+                let cg = ctx.cgContext
+                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 4, color: UIColor.black.withAlphaComponent(0.28).cgColor)
+                let circleRect = CGRect(x: 2, y: 1, width: 26, height: 26)
+                let tipPath = UIBezierPath()
+                tipPath.move(to: CGPoint(x: 11, y: 24))
+                tipPath.addLine(to: CGPoint(x: 15, y: 32))
+                tipPath.addLine(to: CGPoint(x: 19, y: 24))
+                tipPath.close()
+                UIColor.white.setFill()
+                tipPath.fill()
+                UIBezierPath(ovalIn: circleRect).fill()
+                cg.setShadow(offset: .zero, blur: 0, color: nil)
+
+                let inner = circleRect.insetBy(dx: 2.0, dy: 2.0)
+                fill.setFill()
+                UIBezierPath(ovalIn: inner).fill()
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 12, weight: .bold),
+                    .foregroundColor: UIColor.white
+                ]
+                let ns = text as NSString
+                let tSz = ns.size(withAttributes: attrs)
+                ns.draw(
+                    at: CGPoint(x: inner.midX - tSz.width / 2.0, y: inner.midY - tSz.height / 2.0),
+                    withAttributes: attrs
+                )
+            }
+        }
+
+        private static func renderPeakPill(kmh: Int) -> UIImage {
+            let label = "极速 \(kmh)km/h" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 11.5, weight: .bold),
+                .foregroundColor: UIColor(white: 0.10, alpha: 1.0)
+            ]
+            let tSz = label.size(withAttributes: attrs)
+            let pillW = tSz.width + 18
+            let pillH: CGFloat = 24
+            let canvasSz = CGSize(width: pillW + 8, height: pillH + 10)
+            return UIGraphicsImageRenderer(size: canvasSz).image { ctx in
+                let cg = ctx.cgContext
+                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(0.24).cgColor)
+                let pillRect = CGRect(x: 4, y: 2, width: pillW, height: pillH)
+                UIColor.white.setFill()
+                UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2.0).fill()
+
+                let pointer = UIBezierPath()
+                pointer.move(to: CGPoint(x: canvasSz.width / 2.0 - 4, y: pillRect.maxY - 1))
+                pointer.addLine(to: CGPoint(x: canvasSz.width / 2.0, y: pillRect.maxY + 5))
+                pointer.addLine(to: CGPoint(x: canvasSz.width / 2.0 + 4, y: pillRect.maxY - 1))
+                pointer.close()
+                pointer.fill()
+
+                cg.setShadow(offset: .zero, blur: 0, color: nil)
+                label.draw(
+                    at: CGPoint(x: pillRect.midX - tSz.width / 2.0, y: pillRect.midY - tSz.height / 2.0),
+                    withAttributes: attrs
+                )
+            }
+        }
+    }
+}
+#endif
