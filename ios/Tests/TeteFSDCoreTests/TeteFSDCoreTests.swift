@@ -706,4 +706,175 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(resolvedCustom?.totalCost ?? 0, 24.0, accuracy: 0.001)
         XCTAssertEqual(resolvedCustom?.unitPricePerKwh ?? 0, 0.80, accuracy: 0.0001)
     }
+
+    func testHubeiTimeOfUseHomePricingFastSuperchargerClassificationAndDetailedAddresses() {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        func dt(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int = 0) -> Date {
+            cal.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+        }
+
+        let schedule = ChargeTariffSchedule.hubeiStateGridDefault
+        XCTAssertTrue(schedule.isEnabled)
+        XCTAssertEqual(schedule.valleyPrice, 0.43, accuracy: 0.0001)
+        XCTAssertEqual(schedule.flatPrice, 0.58, accuracy: 0.0001)
+        XCTAssertEqual(schedule.peakPrice, 0.68, accuracy: 0.0001)
+        XCTAssertEqual(schedule.sharpPeakPrice, 0.78, accuracy: 0.0001)
+        XCTAssertEqual(schedule.fastDCPrice, 1.00, accuracy: 0.0001)
+        XCTAssertEqual(schedule.superchargerPrice, 1.50, accuracy: 0.0001)
+
+        // 1. Tesla Home Wall Connector (11 kW, fast_charger_present=false, fast_charger_brand="Tesla", fast_charger_type="ACSingleWireCAN")
+        //    must classify as .homeAC (NOT .supercharger!) and bill 23:01 -> 03:29 at 100% Valley 0.43 RMB/kWh
+        let nightHomeCharge = ChargeRecord(
+            id: 101,
+            startDate: dt(2026, 12, 11, 23, 1),
+            endDate: dt(2026, 12, 12, 3, 29),
+            address: "武汉市汉阳区洲头街道两湖路·龙湖春江彼岸",
+            energyAddedKwh: 40.0,
+            startSoc: 25,
+            endSoc: 85,
+            durationMin: 268,
+            maxPowerKw: 11.0,
+            isFastCharger: false,
+            fastChargerBrand: "Tesla",
+            fastChargerType: "ACSingleWireCAN"
+        )
+        XCTAssertEqual(nightHomeCharge.detectedChargerTier, .homeAC)
+        let nightResolved = ChargePricingResolver.resolve(
+            for: nightHomeCharge,
+            overrides: [:],
+            defaultUnitPrice: nil,
+            tariffSchedule: schedule,
+            timeZone: tz
+        )
+        XCTAssertEqual(nightResolved?.source, .homeTimeOfUse)
+        XCTAssertEqual(nightResolved?.chargerTier, .homeAC)
+        XCTAssertEqual(nightResolved?.unitPricePerKwh ?? 0, 0.43, accuracy: 0.0001)
+        XCTAssertEqual(nightResolved?.totalCost ?? 0, 17.20, accuracy: 0.001)
+        XCTAssertEqual(nightResolved?.rateDetailLabel, "家充·谷段")
+
+        // 2. Cross-period Home AC Charge: 21:00 -> 01:00 (4 hours total):
+        //    - 21:00-22:00 (1h Sharp Peak @ 0.78)
+        //    - 22:00-23:00 (1h Peak @ 0.68)
+        //    - 23:00-01:00 (2h Valley @ 0.43)
+        //    Weighted unit price = (1*0.78 + 1*0.68 + 2*0.43) / 4 = 2.32 / 4 = 0.5800 RMB/kWh
+        let crossBandHomeCharge = ChargeRecord(
+            id: 102,
+            startDate: dt(2026, 12, 11, 21, 0),
+            endDate: dt(2026, 12, 12, 1, 0),
+            address: "武汉市汉阳区洲头街道两湖路",
+            energyAddedKwh: 28.0,
+            startSoc: 40,
+            endSoc: 80,
+            durationMin: 240,
+            maxPowerKw: 7.0,
+            isFastCharger: false
+        )
+        let crossResolved = ChargePricingResolver.resolve(
+            for: crossBandHomeCharge,
+            overrides: [:],
+            defaultUnitPrice: nil,
+            tariffSchedule: schedule,
+            timeZone: tz
+        )
+        XCTAssertEqual(crossResolved?.unitPricePerKwh ?? 0, 0.58, accuracy: 0.0001)
+        XCTAssertEqual(crossResolved?.totalCost ?? 0, 28.0 * 0.58, accuracy: 0.001)
+        XCTAssertEqual(crossResolved?.touBreakdown?.sharpPeakFraction ?? 0, 0.25, accuracy: 0.001)
+        XCTAssertEqual(crossResolved?.touBreakdown?.peakFraction ?? 0, 0.25, accuracy: 0.001)
+        XCTAssertEqual(crossResolved?.touBreakdown?.valleyFraction ?? 0, 0.50, accuracy: 0.001)
+
+        // 3. Daytime Flat (10:00 -> 12:00 => 0.58) & Evening Peak (17:30 -> 19:30 => 0.68)
+        let flatHome = ChargeRecord(
+            id: 103, startDate: dt(2026, 12, 12, 10, 0), endDate: dt(2026, 12, 12, 12, 0),
+            address: "家", energyAddedKwh: 10.0, startSoc: 50, endSoc: 65, durationMin: 120, maxPowerKw: 7.0, isFastCharger: false
+        )
+        let peakHome = ChargeRecord(
+            id: 104, startDate: dt(2026, 12, 12, 17, 30), endDate: dt(2026, 12, 12, 19, 30),
+            address: "家", energyAddedKwh: 10.0, startSoc: 50, endSoc: 65, durationMin: 120, maxPowerKw: 7.0, isFastCharger: false
+        )
+        XCTAssertEqual(
+            ChargePricingResolver.resolve(for: flatHome, overrides: [:], defaultUnitPrice: nil, tariffSchedule: schedule, timeZone: tz)?.unitPricePerKwh ?? 0,
+            0.58, accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            ChargePricingResolver.resolve(for: peakHome, overrides: [:], defaultUnitPrice: nil, tariffSchedule: schedule, timeZone: tz)?.unitPricePerKwh ?? 0,
+            0.68, accuracy: 0.0001
+        )
+
+        // 4. Third-Party GB/T DC Fast Charger (40 kW, fast_charger_present=true, fast_charger_type="Gb") => 1.00 RMB/kWh
+        let fastCharge = ChargeRecord(
+            id: 105,
+            startDate: dt(2026, 10, 5, 14, 20),
+            endDate: dt(2026, 10, 5, 14, 38),
+            address: "孝感市孝南区新华街道长征南路",
+            energyAddedKwh: 10.9,
+            startSoc: 45,
+            endSoc: 61,
+            durationMin: 18,
+            maxPowerKw: 40.0,
+            isFastCharger: true,
+            fastChargerBrand: "<invalid>",
+            fastChargerType: "Gb"
+        )
+        XCTAssertEqual(fastCharge.detectedChargerTier, .fastDC)
+        let fastResolved = ChargePricingResolver.resolve(for: fastCharge, overrides: [:], defaultUnitPrice: nil, tariffSchedule: schedule, timeZone: tz)
+        XCTAssertEqual(fastResolved?.unitPricePerKwh ?? 0, 1.00, accuracy: 0.0001)
+        XCTAssertEqual(fastResolved?.totalCost ?? 0, 10.90, accuracy: 0.001)
+
+        // 5. Tesla Supercharger (180 kW DC, fast_charger_present=true, fast_charger_brand="Tesla") => 1.50 RMB/kWh
+        let superCharge = ChargeRecord(
+            id: 106,
+            startDate: dt(2026, 12, 12, 15, 0),
+            endDate: dt(2026, 12, 12, 15, 25),
+            address: "武汉恒隆广场超级充电站",
+            energyAddedKwh: 42.0,
+            startSoc: 18,
+            endSoc: 80,
+            durationMin: 25,
+            maxPowerKw: 180.0,
+            isFastCharger: true,
+            fastChargerBrand: "Tesla",
+            fastChargerType: "MCSingleWireCAN"
+        )
+        XCTAssertEqual(superCharge.detectedChargerTier, .supercharger)
+        let superResolved = ChargePricingResolver.resolve(for: superCharge, overrides: [:], defaultUnitPrice: nil, tariffSchedule: schedule, timeZone: tz)
+        XCTAssertEqual(superResolved?.unitPricePerKwh ?? 0, 1.50, accuracy: 0.0001)
+        XCTAssertEqual(superResolved?.totalCost ?? 0, 63.00, accuracy: 0.001)
+
+        // 6. Detailed Nominatim Chinese Address Assembly & Deduplication
+        let mallAddr = TeslaMateAddressFormatter.format(
+            displayName: "游艺路, 武汉恒隆广场, 游艺社区, 六角亭街道, 硚口区, 武汉市, 湖北省, 430022, 中国",
+            state: "湖北省",
+            city: "硚口区",
+            neighbourhood: "游艺社区",
+            road: "游艺路",
+            poiName: "游艺路",
+            fallback: "游艺路"
+        )
+        XCTAssertEqual(mallAddr, "武汉市硚口区六角亭街道游艺路·武汉恒隆广场")
+
+        let homeEstateAddr = TeslaMateAddressFormatter.format(
+            displayName: "两湖路, 龙湖春江彼岸, 洲头街道, 汉阳区, 武汉市, 湖北省, 430052, 中国",
+            state: "湖北省",
+            city: "汉阳区",
+            neighbourhood: "洲头街道",
+            road: "两湖路",
+            poiName: "两湖路",
+            fallback: "两湖路"
+        )
+        XCTAssertEqual(homeEstateAddr, "武汉市汉阳区洲头街道两湖路·龙湖春江彼岸")
+
+        let roadOnlyAddr = TeslaMateAddressFormatter.format(
+            displayName: "才汇巷, 梨园街道, 洪山区, 武汉市, 湖北省, 430077, 中国",
+            state: "湖北省",
+            city: "洪山区",
+            neighbourhood: "梨园街道",
+            road: "才汇巷",
+            houseNumber: "18",
+            poiName: "才汇巷",
+            fallback: "才汇巷"
+        )
+        XCTAssertEqual(roadOnlyAddr, "武汉市洪山区梨园街道才汇巷18号")
+    }
 }

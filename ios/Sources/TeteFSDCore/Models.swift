@@ -268,6 +268,97 @@ public struct DriveTrackPoint: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public enum ChargerTier: String, Codable, CaseIterable, Identifiable, Sendable {
+    case homeAC = "homeAC"
+    case fastDC = "fastDC"
+    case supercharger = "supercharger"
+
+    public var id: String { rawValue }
+
+    public var shortTitle: String {
+        switch self {
+        case .homeAC: return "家充"
+        case .fastDC: return "快充"
+        case .supercharger: return "超充"
+        }
+    }
+
+    public var fullTitle: String {
+        switch self {
+        case .homeAC: return "居民家充 (交流慢充)"
+        case .fastDC: return "直流快充"
+        case .supercharger: return "超级充电"
+        }
+    }
+}
+
+public enum HomeTariffBand: String, Codable, CaseIterable, Identifiable, Sendable {
+    case valley = "valley"
+    case flat = "flat"
+    case peak = "peak"
+    case sharpPeak = "sharpPeak"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .valley: return "谷段"
+        case .flat: return "平段"
+        case .peak: return "峰段"
+        case .sharpPeak: return "尖段"
+        }
+    }
+
+    public var timeSlotDescription: String {
+        switch self {
+        case .valley: return "23:00 - 次日07:00"
+        case .flat: return "07:00 - 17:00"
+        case .peak: return "17:00 - 20:00 / 22:00 - 23:00"
+        case .sharpPeak: return "20:00 - 22:00"
+        }
+    }
+}
+
+/// 国网湖北省电力有限公司 · 居民充电桩分时电价 + 快充/超充默认单价配置
+public struct ChargeTariffSchedule: Codable, Equatable, Sendable {
+    public var isEnabled: Bool
+    public var valleyPrice: Double      // 谷段 23:00-次日07:00: 0.43 元/度
+    public var flatPrice: Double        // 平段 07:00-17:00: 0.58 元/度
+    public var peakPrice: Double        // 峰段 17:00-20:00, 22:00-23:00: 0.68 元/度
+    public var sharpPeakPrice: Double   // 尖段 20:00-22:00: 0.78 元/度
+    public var fastDCPrice: Double      // 快充默认: 1.00 元/度
+    public var superchargerPrice: Double // 超充默认: 1.50 元/度
+
+    public init(
+        isEnabled: Bool = true,
+        valleyPrice: Double = 0.43,
+        flatPrice: Double = 0.58,
+        peakPrice: Double = 0.68,
+        sharpPeakPrice: Double = 0.78,
+        fastDCPrice: Double = 1.00,
+        superchargerPrice: Double = 1.50
+    ) {
+        self.isEnabled = isEnabled
+        self.valleyPrice = max(0, valleyPrice)
+        self.flatPrice = max(0, flatPrice)
+        self.peakPrice = max(0, peakPrice)
+        self.sharpPeakPrice = max(0, sharpPeakPrice)
+        self.fastDCPrice = max(0, fastDCPrice)
+        self.superchargerPrice = max(0, superchargerPrice)
+    }
+
+    public static let hubeiStateGridDefault = ChargeTariffSchedule()
+
+    public func price(for band: HomeTariffBand) -> Double {
+        switch band {
+        case .valley: return valleyPrice
+        case .flat: return flatPrice
+        case .peak: return peakPrice
+        case .sharpPeak: return sharpPeakPrice
+        }
+    }
+}
+
 public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
     public var id: Int
     public var startDate: Date
@@ -284,6 +375,10 @@ public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
     public var cost: Double?
     public var latitude: Double?
     public var longitude: Double?
+    public var maxPowerKw: Double?
+    public var isFastCharger: Bool?
+    public var fastChargerBrand: String?
+    public var fastChargerType: String?
 
     public init(
         id: Int,
@@ -300,7 +395,11 @@ public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
         outsideTempAvg: Double? = nil,
         cost: Double? = nil,
         latitude: Double? = nil,
-        longitude: Double? = nil
+        longitude: Double? = nil,
+        maxPowerKw: Double? = nil,
+        isFastCharger: Bool? = nil,
+        fastChargerBrand: String? = nil,
+        fastChargerType: String? = nil
     ) {
         self.id = id
         self.startDate = startDate
@@ -317,6 +416,47 @@ public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
         self.cost = cost
         self.latitude = latitude
         self.longitude = longitude
+        self.maxPowerKw = maxPowerKw
+        self.isFastCharger = isFastCharger
+        self.fastChargerBrand = fastChargerBrand
+        self.fastChargerType = fastChargerType
+    }
+
+    public var estimatedPowerKw: Double {
+        let peak = maxPowerKw ?? 0
+        let avg: Double = durationMin > 0 ? (energyAddedKwh / (Double(durationMin) / 60.0)) : 0
+        return max(peak, avg)
+    }
+
+    /// Automatically classifies Home AC (e.g. 3.5/7/11 kW Tesla Wall Connector where `fast_charger_present == false` and `fast_charger_type == "ACSingleWireCAN"`) vs third-party DC Fast Charger vs Tesla Supercharger.
+    public var detectedChargerTier: ChargerTier {
+        let lowerAddr = address.lowercased()
+        let lowerType = (fastChargerType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerBrand = (fastChargerBrand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let power = estimatedPowerKw
+
+        if lowerAddr.contains("超充") || lowerAddr.contains("超级充电") || lowerAddr.contains("supercharger") {
+            return .supercharger
+        }
+
+        // Tesla Home Wall Connector reports fast_charger_present = false, fast_charger_brand = "Tesla", fast_charger_type = "ACSingleWireCAN", power <= 11.5 kW
+        let isExplicitAC = (lowerType.contains("ac") && isFastCharger != true && power < 18.0)
+        if isExplicitAC {
+            return .homeAC
+        }
+
+        let isDC = (isFastCharger == true) || (power >= 18.0) || (lowerType == "gb" || lowerType == "combo" || lowerType == "chademo" || lowerType == "mcsinglewirecan")
+        if isDC {
+            if lowerBrand == "tesla" || power >= 110.0 {
+                return .supercharger
+            }
+            return .fastDC
+        }
+
+        if lowerAddr.contains("快充") {
+            return .fastDC
+        }
+        return .homeAC
     }
 
     public var addedRangeKm: Double? {
@@ -375,16 +515,46 @@ public struct ChargeCostOverride: Codable, Equatable, Sendable {
     }
 }
 
+public struct HomeTimeOfUseBreakdown: Equatable, Sendable {
+    public let weightedUnitPrice: Double
+    public let valleyFraction: Double
+    public let flatFraction: Double
+    public let peakFraction: Double
+    public let sharpPeakFraction: Double
+
+    public var activeBands: [HomeTariffBand] {
+        var bands: [HomeTariffBand] = []
+        if sharpPeakFraction > 0.01 { bands.append(.sharpPeak) }
+        if peakFraction > 0.01 { bands.append(.peak) }
+        if flatFraction > 0.01 { bands.append(.flat) }
+        if valleyFraction > 0.01 { bands.append(.valley) }
+        return bands
+    }
+
+    public var summaryLabel: String {
+        if valleyFraction >= 0.985 { return "家充·谷段" }
+        if flatFraction >= 0.985 { return "家充·平段" }
+        if peakFraction >= 0.985 { return "家充·峰段" }
+        if sharpPeakFraction >= 0.985 { return "家充·尖段" }
+        let names = activeBands.map { String($0.title.prefix(1)) }.joined(separator: "+")
+        return names.isEmpty ? "家充分时" : "家充分时(\(names))"
+    }
+}
+
 public struct ResolvedChargeCost: Equatable, Sendable {
     public enum Source: String, Equatable, Sendable {
         case customOverride = "customOverride"
         case databaseCost = "databaseCost"
+        case homeTimeOfUse = "homeTimeOfUse"
+        case tierDefault = "tierDefault"
         case defaultPrice = "defaultPrice"
 
         public var label: String {
             switch self {
             case .customOverride: return "手动改价"
             case .databaseCost: return "记录原价"
+            case .homeTimeOfUse: return "家充分时"
+            case .tierDefault: return "默认电价"
             case .defaultPrice: return "默认单价"
             }
         }
@@ -394,16 +564,32 @@ public struct ResolvedChargeCost: Equatable, Sendable {
     public let unitPricePerKwh: Double
     public let energyKwh: Double
     public let source: Source
+    public let chargerTier: ChargerTier
+    public let rateDetailLabel: String
+    public let touBreakdown: HomeTimeOfUseBreakdown?
 
-    public init(totalCost: Double, unitPricePerKwh: Double, energyKwh: Double, source: Source) {
+    public init(
+        totalCost: Double,
+        unitPricePerKwh: Double,
+        energyKwh: Double,
+        source: Source,
+        chargerTier: ChargerTier = .homeAC,
+        rateDetailLabel: String = "",
+        touBreakdown: HomeTimeOfUseBreakdown? = nil
+    ) {
         self.totalCost = totalCost
         self.unitPricePerKwh = unitPricePerKwh
         self.energyKwh = energyKwh
         self.source = source
+        self.chargerTier = chargerTier
+        self.rateDetailLabel = rateDetailLabel.isEmpty ? source.label : rateDetailLabel
+        self.touBreakdown = touBreakdown
     }
 }
 
 public enum ChargePricingResolver {
+    private static let shanghaiTimeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+
     public static func parseDecimalInput(_ raw: String) -> Double? {
         let cleaned = raw
             .replacingOccurrences(of: "¥", with: "")
@@ -432,39 +618,393 @@ public enum ChargePricingResolver {
         return trimmed
     }
 
+    /// Returns the State Grid Hubei residential EV tariff band at a specific instant in `timeZone` (`Asia/Shanghai` by default).
+    public static func tariffBand(at date: Date, timeZone: TimeZone? = nil) -> HomeTariffBand {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone ?? shanghaiTimeZone
+        let hour = cal.component(.hour, from: date)
+        if hour >= 23 || hour < 7 {
+            return .valley
+        } else if hour < 17 {
+            return .flat
+        } else if hour < 20 {
+            return .peak
+        } else if hour < 22 {
+            return .sharpPeak
+        } else {
+            return .peak // 22:00 - 23:00
+        }
+    }
+
+    /// Integrates `[startDate, endDate]` across exact daily State Grid Hubei tariff boundaries (`07:00, 17:00, 20:00, 22:00, 23:00, 24:00`).
+    public static func calculateHomeTimeOfUse(
+        startDate: Date,
+        endDate: Date?,
+        durationMin: Int,
+        schedule: ChargeTariffSchedule,
+        timeZone: TimeZone? = nil
+    ) -> HomeTimeOfUseBreakdown {
+        let tz = timeZone ?? shanghaiTimeZone
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+
+        let resolvedEnd: Date = {
+            if let e = endDate, e.timeIntervalSince(startDate) >= 1.0 {
+                return e
+            }
+            if durationMin > 0 {
+                return startDate.addingTimeInterval(Double(durationMin) * 60.0)
+            }
+            return startDate
+        }()
+
+        let totalSpan = resolvedEnd.timeIntervalSince(startDate)
+        guard totalSpan >= 1.0 else {
+            let band = tariffBand(at: startDate, timeZone: tz)
+            return HomeTimeOfUseBreakdown(
+                weightedUnitPrice: schedule.price(for: band),
+                valleyFraction: band == .valley ? 1.0 : 0.0,
+                flatFraction: band == .flat ? 1.0 : 0.0,
+                peakFraction: band == .peak ? 1.0 : 0.0,
+                sharpPeakFraction: band == .sharpPeak ? 1.0 : 0.0
+            )
+        }
+
+        // Daily band intervals in hours from local midnight:
+        // [0, 7): valley, [7, 17): flat, [17, 20): peak, [20, 22): sharpPeak, [22, 23): peak, [23, 24): valley
+        let dailySegments: [(startHour: Int, endHour: Int, band: HomeTariffBand)] = [
+            (0, 7, .valley),
+            (7, 17, .flat),
+            (17, 20, .peak),
+            (20, 22, .sharpPeak),
+            (22, 23, .peak),
+            (23, 24, .valley)
+        ]
+
+        var valleySec = 0.0
+        var flatSec = 0.0
+        var peakSec = 0.0
+        var sharpSec = 0.0
+
+        var dayCursor = cal.startOfDay(for: startDate)
+        var safetyCounter = 0
+        while dayCursor < resolvedEnd && safetyCounter < 14 {
+            safetyCounter += 1
+            guard let nextDay = cal.date(byAdding: .day, value: 1, to: dayCursor) else { break }
+
+            for seg in dailySegments {
+                let segStart: Date
+                if seg.startHour == 0 {
+                    segStart = dayCursor
+                } else {
+                    segStart = cal.date(bySettingHour: seg.startHour, minute: 0, second: 0, of: dayCursor) ?? dayCursor.addingTimeInterval(Double(seg.startHour) * 3600.0)
+                }
+                let segEnd: Date
+                if seg.endHour == 24 {
+                    segEnd = nextDay
+                } else {
+                    segEnd = cal.date(bySettingHour: seg.endHour, minute: 0, second: 0, of: dayCursor) ?? dayCursor.addingTimeInterval(Double(seg.endHour) * 3600.0)
+                }
+
+                let overlapStart = max(startDate, segStart)
+                let overlapEnd = min(resolvedEnd, segEnd)
+                let overlap = overlapEnd.timeIntervalSince(overlapStart)
+                if overlap > 0 {
+                    switch seg.band {
+                    case .valley: valleySec += overlap
+                    case .flat: flatSec += overlap
+                    case .peak: peakSec += overlap
+                    case .sharpPeak: sharpSec += overlap
+                    }
+                }
+            }
+            dayCursor = nextDay
+        }
+
+        let accumTotal = valleySec + flatSec + peakSec + sharpSec
+        guard accumTotal > 0.001 else {
+            let band = tariffBand(at: startDate, timeZone: tz)
+            return HomeTimeOfUseBreakdown(
+                weightedUnitPrice: schedule.price(for: band),
+                valleyFraction: band == .valley ? 1.0 : 0.0,
+                flatFraction: band == .flat ? 1.0 : 0.0,
+                peakFraction: band == .peak ? 1.0 : 0.0,
+                sharpPeakFraction: band == .sharpPeak ? 1.0 : 0.0
+            )
+        }
+
+        let fValley = valleySec / accumTotal
+        let fFlat = flatSec / accumTotal
+        let fPeak = peakSec / accumTotal
+        let fSharp = sharpSec / accumTotal
+
+        let weightedPrice =
+            fValley * schedule.valleyPrice +
+            fFlat * schedule.flatPrice +
+            fPeak * schedule.peakPrice +
+            fSharp * schedule.sharpPeakPrice
+
+        return HomeTimeOfUseBreakdown(
+            weightedUnitPrice: weightedPrice,
+            valleyFraction: fValley,
+            flatFraction: fFlat,
+            peakFraction: fPeak,
+            sharpPeakFraction: fSharp
+        )
+    }
+
     public static func resolve(
         for charge: ChargeRecord,
         overrides: [Int: ChargeCostOverride],
         defaultUnitPrice: Double?,
-        billingBasis: ChargeBillingBasis = .energyAdded
+        billingBasis: ChargeBillingBasis = .energyAdded,
+        tariffSchedule: ChargeTariffSchedule? = nil,
+        timeZone: TimeZone? = nil
     ) -> ResolvedChargeCost? {
         let kwh = charge.billableEnergyKwh(basis: billingBasis)
+        let tier = charge.detectedChargerTier
+
         if let custom = overrides[charge.id] {
             let unit = custom.unitPricePerKwh ?? computeUnitPrice(totalCost: custom.totalCost, energyKwh: kwh)
             return ResolvedChargeCost(
                 totalCost: custom.totalCost,
                 unitPricePerKwh: unit,
                 energyKwh: kwh,
-                source: .customOverride
+                source: .customOverride,
+                chargerTier: tier,
+                rateDetailLabel: "手动改价"
             )
         }
-        if let dbCost = charge.cost, dbCost.isFinite, dbCost >= 0 {
+        if let dbCost = charge.cost, dbCost.isFinite, dbCost > 0.0001 {
             return ResolvedChargeCost(
                 totalCost: dbCost,
                 unitPricePerKwh: computeUnitPrice(totalCost: dbCost, energyKwh: kwh),
                 energyKwh: kwh,
-                source: .databaseCost
+                source: .databaseCost,
+                chargerTier: tier,
+                rateDetailLabel: "记录原价"
             )
+        }
+        if let schedule = tariffSchedule, schedule.isEnabled {
+            switch tier {
+            case .homeAC:
+                let tou = calculateHomeTimeOfUse(
+                    startDate: charge.startDate,
+                    endDate: charge.endDate,
+                    durationMin: charge.durationMin,
+                    schedule: schedule,
+                    timeZone: timeZone
+                )
+                return ResolvedChargeCost(
+                    totalCost: computeTotalCost(unitPrice: tou.weightedUnitPrice, energyKwh: kwh),
+                    unitPricePerKwh: tou.weightedUnitPrice,
+                    energyKwh: kwh,
+                    source: .homeTimeOfUse,
+                    chargerTier: .homeAC,
+                    rateDetailLabel: tou.summaryLabel,
+                    touBreakdown: tou
+                )
+            case .fastDC:
+                let unit = schedule.fastDCPrice
+                return ResolvedChargeCost(
+                    totalCost: computeTotalCost(unitPrice: unit, energyKwh: kwh),
+                    unitPricePerKwh: unit,
+                    energyKwh: kwh,
+                    source: .tierDefault,
+                    chargerTier: .fastDC,
+                    rateDetailLabel: "快充默认"
+                )
+            case .supercharger:
+                let unit = schedule.superchargerPrice
+                return ResolvedChargeCost(
+                    totalCost: computeTotalCost(unitPrice: unit, energyKwh: kwh),
+                    unitPricePerKwh: unit,
+                    energyKwh: kwh,
+                    source: .tierDefault,
+                    chargerTier: .supercharger,
+                    rateDetailLabel: "超充默认"
+                )
+            }
         }
         if let defPrice = defaultUnitPrice, defPrice.isFinite, defPrice >= 0 {
             return ResolvedChargeCost(
                 totalCost: computeTotalCost(unitPrice: defPrice, energyKwh: kwh),
                 unitPricePerKwh: defPrice,
                 energyKwh: kwh,
-                source: .defaultPrice
+                source: .defaultPrice,
+                chargerTier: tier,
+                rateDetailLabel: "默认单价"
             )
         }
         return nil
+    }
+}
+
+/// Converts OpenStreetMap Nominatim `addresses` rows from TeslaMate into detailed, natural Chinese addresses (e.g. `"武汉市汉阳区洲头街道两湖路 · 龙湖春江彼岸"` instead of bare `"两湖路"`).
+public enum TeslaMateAddressFormatter {
+    private static let countryTokens: Set<String> = ["中国", "中华人民共和国", "China", "CN", "PRC"]
+
+    private static func clean(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != "<invalid>" else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func isPostalCode(_ token: String) -> Bool {
+        guard (5...6).contains(token.count) else { return false }
+        return token.unicodeScalars.allSatisfy { CharacterSet.decimalDigits.contains($0) }
+    }
+
+    private static func isProvinceLevel(_ token: String, stateHint: String?) -> Bool {
+        if let st = stateHint, token == st { return true }
+        return token.hasSuffix("省")
+            || token.hasSuffix("自治区")
+            || token.hasSuffix("特别行政区")
+    }
+
+    private static func isAdminUnit(_ token: String) -> Bool {
+        let suffixes = ["市", "州", "盟", "地区", "区", "县", "旗", "街道", "镇", "乡", "苏木"]
+        return suffixes.contains { token.hasSuffix($0) } || token.contains("街道（") || token.contains("街道(")
+    }
+
+    private static func isResidentialQuarterNoise(_ token: String) -> Bool {
+        token.hasSuffix("社区") || token.hasSuffix("居委会") || token.hasSuffix("村委会")
+    }
+
+    public static func format(
+        geofence: String? = nil,
+        displayName: String? = nil,
+        state: String? = nil,
+        city: String? = nil,
+        county: String? = nil,
+        neighbourhood: String? = nil,
+        road: String? = nil,
+        houseNumber: String? = nil,
+        poiName: String? = nil,
+        fallback: String
+    ) -> String {
+        let cleanGeo = clean(geofence)
+        let cleanDisp = clean(displayName)
+        let cleanState = clean(state)
+        let cleanCity = clean(city)
+        let cleanCounty = clean(county)
+        let cleanNb = clean(neighbourhood)
+        let cleanRoad = clean(road)
+        let cleanHouse = clean(houseNumber)
+        let cleanPOI = clean(poiName)
+
+        let roadWithHouse: String? = {
+            guard let r = cleanRoad else { return nil }
+            guard let h = cleanHouse else { return r }
+            if r.contains(h) { return r }
+            let digitsOnly = h.unicodeScalars.allSatisfy { CharacterSet.decimalDigits.contains($0) || $0 == "-" }
+            return digitsOnly ? "\(r)\(h)号" : "\(r)\(h)"
+        }()
+
+        var detailed = ""
+
+        if let disp = cleanDisp {
+            // Nominatim display_name is ordered from finest (road/POI) -> coarsest (postcode, country)
+            let rawParts = disp
+                .replacingOccurrences(of: "，", with: ",")
+                .components(separatedBy: ",")
+                .compactMap { clean($0) }
+
+            var filtered = rawParts.filter { tok in
+                !countryTokens.contains(tok) && !isPostalCode(tok)
+            }
+            if filtered.count > 1 {
+                let withoutProv = filtered.filter { !isProvinceLevel($0, stateHint: cleanState) }
+                if !withoutProv.isEmpty {
+                    filtered = withoutProv
+                }
+            }
+
+            // Reverse into Chinese macroscopic -> microscopic order: [市, 区/县, 街道, 路名, 小区/商场]
+            var ordered: [String] = []
+            for tok in filtered.reversed() {
+                if ordered.last != tok {
+                    ordered.append(tok)
+                }
+            }
+
+            // Drop redundant "XX社区" when we already have subdistrict ("XX街道") + road/POI
+            let hasSubdistrict = ordered.contains { $0.contains("街道") || $0.hasSuffix("镇") || $0.hasSuffix("乡") }
+            if hasSubdistrict && ordered.count >= 4 {
+                let pruned = ordered.filter { !isResidentialQuarterNoise($0) }
+                if pruned.count >= 3 {
+                    ordered = pruned
+                }
+            }
+
+            // Clean bureaucratic duplicate like ["东湖生态旅游风景区", "东湖风景区街道（洪山）"] when no road exists
+            if cleanRoad == nil && ordered.count >= 3 {
+                let last = ordered[ordered.count - 1]
+                let prev = ordered[ordered.count - 2]
+                if (last.contains("街道（") || last.contains("街道(")) && prev.contains("风景区") {
+                    ordered.removeLast()
+                }
+            }
+
+            // Replace bare road token with road + houseNumber if houseNumber is present
+            if let r = cleanRoad, let rh = roadWithHouse, r != rh {
+                for i in ordered.indices where ordered[i] == r {
+                    ordered[i] = rh
+                }
+            }
+
+            // In Nominatim, polygon POI/estate (e.g. "龙湖春江彼岸", "武汉恒隆广场") often sits one level broader than the matched road segment ("两湖路", "游艺路").
+            // Swap `[..., POI, road]` -> `[..., road, "· POI"]` for natural Chinese reading order!
+            if ordered.count >= 2 {
+                let lastIdx = ordered.count - 1
+                let prevIdx = ordered.count - 2
+                let lastTok = ordered[lastIdx]
+                let prevTok = ordered[prevIdx]
+                let lastIsRoad = (lastTok == cleanRoad || lastTok == roadWithHouse)
+                if lastIsRoad && !isAdminUnit(prevTok) && !isResidentialQuarterNoise(prevTok) && prevTok != lastTok {
+                    ordered[prevIdx] = lastTok
+                    ordered[lastIdx] = "·\(prevTok)"
+                } else if !lastIsRoad && (prevTok == cleanRoad || prevTok == roadWithHouse) && !isAdminUnit(lastTok) {
+                    ordered[lastIdx] = "·\(lastTok)"
+                }
+            }
+
+            detailed = ordered.joined()
+        } else {
+            // Structured fallback when display_name is absent
+            var parts: [String] = []
+            for candidate in [cleanCity, cleanCounty, cleanNb, roadWithHouse] {
+                if let c = candidate, !parts.contains(c) {
+                    parts.append(c)
+                }
+            }
+            if let poi = cleanPOI, poi != cleanRoad, poi != roadWithHouse, !parts.contains(poi) {
+                if parts.isEmpty {
+                    parts.append(poi)
+                } else {
+                    parts.append("·\(poi)")
+                }
+            }
+            detailed = parts.joined()
+        }
+
+        if let geo = cleanGeo {
+            if detailed.isEmpty || detailed == geo {
+                return geo
+            }
+            if detailed.contains(geo) {
+                return detailed
+            }
+            return "\(geo)·\(detailed)"
+        }
+
+        if !detailed.isEmpty {
+            return detailed
+        }
+        return clean(fallback) ?? "未知位置"
     }
 }
 

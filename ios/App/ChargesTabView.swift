@@ -6,15 +6,79 @@ import TeteFSDCore
 struct ChargesTabView: View {
     @EnvironmentObject var store: AppStore
     @State private var editingChargeForCost: ChargeRecord?
+    @State private var selectedYear: Int? = nil
+    @State private var selectedMonth: Int? = nil
+
+    private struct YearMonthPair: Hashable, Identifiable {
+        let year: Int
+        let month: Int
+        var id: String { "\(year)-\(month)" }
+    }
+
+    private var shanghaiCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        return cal
+    }
+
+    private var availableYears: [Int] {
+        let cal = shanghaiCalendar
+        let years = Set(store.charges.map { cal.component(.year, from: $0.startDate) })
+        return years.sorted(by: >)
+    }
+
+    private var availableMonthsInSelectedYear: [Int] {
+        let cal = shanghaiCalendar
+        let targetYear = selectedYear ?? availableYears.first
+        guard let yr = targetYear else { return [] }
+        let months = Set(
+            store.charges
+                .filter { cal.component(.year, from: $0.startDate) == yr }
+                .map { cal.component(.month, from: $0.startDate) }
+        )
+        return months.sorted(by: >)
+    }
+
+    private var availableYearMonthPairs: [YearMonthPair] {
+        let cal = shanghaiCalendar
+        var seen = Set<YearMonthPair>()
+        var ordered: [YearMonthPair] = []
+        for chg in store.charges {
+            let p = YearMonthPair(
+                year: cal.component(.year, from: chg.startDate),
+                month: cal.component(.month, from: chg.startDate)
+            )
+            if seen.insert(p).inserted {
+                ordered.append(p)
+            }
+        }
+        return ordered.sorted { a, b in
+            if a.year != b.year { return a.year > b.year }
+            return a.month > b.month
+        }
+    }
+
+    private var filteredCharges: [ChargeRecord] {
+        let cal = shanghaiCalendar
+        return store.charges.filter { chg in
+            if let yr = selectedYear, cal.component(.year, from: chg.startDate) != yr {
+                return false
+            }
+            if let mo = selectedMonth, cal.component(.month, from: chg.startDate) != mo {
+                return false
+            }
+            return true
+        }
+    }
 
     private var totalEnergyKwh: Double {
-        store.charges.map(\.energyAddedKwh).reduce(0, +)
+        filteredCharges.map(\.energyAddedKwh).reduce(0, +)
     }
 
     private var resolvedTotalCost: Double? {
         var sum = 0.0
         var hasAny = false
-        for chg in store.charges {
+        for chg in filteredCharges {
             if let c = store.resolvedCost(for: chg) {
                 sum += c.totalCost
                 hasAny = true
@@ -23,19 +87,52 @@ struct ChargesTabView: View {
         return hasAny ? sum : nil
     }
 
+    private var summaryPeriodTitle: String {
+        if let yr = selectedYear, let mo = selectedMonth {
+            return "\(yr)年\(mo)月 补充能量"
+        } else if let yr = selectedYear {
+            return "\(yr)年全年 补充能量"
+        } else if let mo = selectedMonth {
+            return "\(mo)月 补充能量"
+        }
+        return "累计补充能量"
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
+                    if !store.charges.isEmpty {
+                        yearMonthFilterBar
+                    }
                     summaryCard
-                    LazyVStack(spacing: 12) {
-                        ForEach(store.charges) { chg in
-                            NavigationLink {
-                                ChargeDetailView(charge: chg)
-                            } label: {
-                                chargeCard(chg)
+                    if filteredCharges.isEmpty {
+                        VStack(spacing: 8) {
+                            Text("该时段暂无充电记录")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Button("查看全部记录") {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    selectedYear = nil
+                                    selectedMonth = nil
+                                }
                             }
-                            .buttonStyle(PressableScaleStyle())
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(24)
+                        .surfaceCard(padding: 16)
+                    } else {
+                        LazyVStack(spacing: 12) {
+                            ForEach(filteredCharges) { chg in
+                                NavigationLink {
+                                    ChargeDetailView(charge: chg)
+                                } label: {
+                                    chargeCard(chg)
+                                }
+                                .buttonStyle(PressableScaleStyle())
+                            }
                         }
                     }
                 }
@@ -54,59 +151,310 @@ struct ChargesTabView: View {
         }
     }
 
-    private var summaryCard: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("累计补充能量")
-                    .font(.system(size: 12))
-                    .foregroundStyle(TetePalette.textSecondary)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(String(format: "%.1f", totalEnergyKwh))
-                        .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.emerald)
-                    Text("kWh")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(TetePalette.emerald)
+    private var yearMonthFilterBar: some View {
+        let cal = shanghaiCalendar
+        let multiYear = availableYears.count > 1
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Year Filter Pills
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    filterChip(
+                        title: "全部 (\(store.charges.count))",
+                        selected: selectedYear == nil && selectedMonth == nil
+                    ) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            selectedYear = nil
+                            selectedMonth = nil
+                        }
+                    }
+
+                    ForEach(availableYears, id: \.self) { yr in
+                        let count = store.charges.filter { cal.component(.year, from: $0.startDate) == yr }.count
+                        let isSelected = (selectedYear == yr && selectedMonth == nil) || (selectedYear == yr && multiYear)
+                        filterChip(
+                            title: "\(yr)年 (\(count))",
+                            selected: isSelected
+                        ) {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                if selectedYear == yr && selectedMonth == nil {
+                                    selectedYear = nil
+                                } else {
+                                    selectedYear = yr
+                                    if let mo = selectedMonth {
+                                        let hasMo = store.charges.contains {
+                                            cal.component(.year, from: $0.startDate) == yr &&
+                                            cal.component(.month, from: $0.startDate) == mo
+                                        }
+                                        if !hasMo { selectedMonth = nil }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            Spacer(minLength: 8)
+            // Row 2: Month Filter Pills (works in 1 tap whether a year is selected or across all years!)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    filterChip(
+                        title: selectedYear != nil ? "全年" : "全部月份",
+                        selected: selectedMonth == nil,
+                        compact: true
+                    ) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            selectedMonth = nil
+                        }
+                    }
 
-            VStack(alignment: .trailing, spacing: 6) {
-                Text(store.defaultChargeUnitPrice != nil ? "累计费用 · \(store.charges.count) 次" : "累计费用（可在设置配默认单价）")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineLimit(1)
-                if let totalCost = resolvedTotalCost {
-                    Text(String(format: "¥%.2f", totalCost))
-                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.textPrimary)
-                } else {
-                    Text("\(store.charges.count) 次 · ¥--")
-                        .font(.system(size: 19, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.textPrimary)
+                    if let yr = selectedYear {
+                        ForEach(availableMonthsInSelectedYear, id: \.self) { mo in
+                            let count = store.charges.filter {
+                                cal.component(.year, from: $0.startDate) == yr &&
+                                cal.component(.month, from: $0.startDate) == mo
+                            }.count
+                            filterChip(
+                                title: "\(mo)月 (\(count))",
+                                selected: selectedMonth == mo,
+                                compact: true
+                            ) {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    selectedMonth = (selectedMonth == mo) ? nil : mo
+                                }
+                            }
+                        }
+                    } else if !multiYear, let onlyYear = availableYears.first {
+                        ForEach(availableMonthsInSelectedYear, id: \.self) { mo in
+                            let count = store.charges.filter {
+                                cal.component(.year, from: $0.startDate) == onlyYear &&
+                                cal.component(.month, from: $0.startDate) == mo
+                            }.count
+                            filterChip(
+                                title: "\(mo)月 (\(count))",
+                                selected: selectedMonth == mo,
+                                compact: true
+                            ) {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    if selectedMonth == mo {
+                                        selectedMonth = nil
+                                        selectedYear = nil
+                                    } else {
+                                        selectedYear = onlyYear
+                                        selectedMonth = mo
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(availableYearMonthPairs) { pair in
+                            let count = store.charges.filter {
+                                cal.component(.year, from: $0.startDate) == pair.year &&
+                                cal.component(.month, from: $0.startDate) == pair.month
+                            }.count
+                            let shortYr = pair.year % 100
+                            let isSel = (selectedYear == pair.year && selectedMonth == pair.month)
+                            filterChip(
+                                title: String(format: "%02d年%d月 (%d)", shortYr, pair.month, count),
+                                selected: isSel,
+                                compact: true
+                            ) {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    if isSel {
+                                        selectedMonth = nil
+                                    } else {
+                                        selectedYear = pair.year
+                                        selectedMonth = pair.month
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func filterChip(title: String, selected: Bool, compact: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(selected ? Color.white : TetePalette.textSecondary)
+                .padding(.horizontal, compact ? 10 : 12)
+                .padding(.vertical, compact ? 5.5 : 7)
+                .background(
+                    selected ? TetePalette.accent : TetePalette.card,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(selected ? Color.clear : TetePalette.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var summaryCard: some View {
+        let avgUnitPrice: Double? = {
+            guard let cost = resolvedTotalCost, totalEnergyKwh > 0.01 else { return nil }
+            return cost / totalEnergyKwh
+        }()
+
+        // Tier breakdown for the active filter window
+        var homeCount = 0; var homeCost = 0.0
+        var fastCount = 0; var fastCost = 0.0
+        var superCount = 0; var superCost = 0.0
+        for chg in filteredCharges {
+            let resolved = store.resolvedCost(for: chg)
+            let tier = resolved?.chargerTier ?? chg.detectedChargerTier
+            let c = resolved?.totalCost ?? 0
+            switch tier {
+            case .homeAC: homeCount += 1; homeCost += c
+            case .fastDC: fastCount += 1; fastCost += c
+            case .supercharger: superCount += 1; superCost += c
+            }
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(summaryPeriodTitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(String(format: "%.1f", totalEnergyKwh))
+                            .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.emerald)
+                        Text("kWh")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(TetePalette.emerald)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 5) {
+                    if let avg = avgUnitPrice {
+                        Text(String(format: "共 %d 次 · 均 ¥%.2f/度", filteredCharges.count, avg))
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("累计费用 · \(filteredCharges.count) 次")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(TetePalette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    if let totalCost = resolvedTotalCost {
+                        Text(String(format: "¥%.2f", totalCost))
+                            .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                    } else {
+                        Text("\(filteredCharges.count) 次 · ¥--")
+                            .font(.system(size: 19, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                    }
+                }
+            }
+
+            if !filteredCharges.isEmpty && resolvedTotalCost != nil {
+                HStack(spacing: 8) {
+                    if homeCount > 0 {
+                        tierSummaryPill(
+                            label: "家充 \(homeCount)次",
+                            costText: String(format: "¥%.1f", homeCost),
+                            tint: TetePalette.emerald
+                        )
+                    }
+                    if fastCount > 0 {
+                        tierSummaryPill(
+                            label: "快充 \(fastCount)次",
+                            costText: String(format: "¥%.1f", fastCost),
+                            tint: TetePalette.accent
+                        )
+                    }
+                    if superCount > 0 {
+                        tierSummaryPill(
+                            label: "超充 \(superCount)次",
+                            costText: String(format: "¥%.1f", superCost),
+                            tint: Color.red
+                        )
+                    }
+                    Spacer(minLength: 0)
                 }
             }
         }
         .surfaceCard(padding: 18)
     }
 
+    private func tierSummaryPill(label: String, costText: String, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(tint).frame(width: 5.5, height: 5.5)
+            Text("\(label) · \(costText)")
+                .font(.system(size: 10.8, weight: .semibold).monospacedDigit())
+                .foregroundStyle(TetePalette.textSecondary)
+        }
+        .padding(.horizontal, 8.5)
+        .padding(.vertical, 4)
+        .background(TetePalette.subtle, in: Capsule())
+    }
+
+    private func tierTint(for tier: ChargerTier) -> Color {
+        switch tier {
+        case .homeAC: return TetePalette.emerald
+        case .fastDC: return TetePalette.accent
+        case .supercharger: return Color.red
+        }
+    }
+
     private func chargeCard(_ chg: ChargeRecord) -> some View {
         let costInfo = store.resolvedCost(for: chg)
+        let tier = costInfo?.chargerTier ?? chg.detectedChargerTier
+        let badgeLabel: String = {
+            if let info = costInfo, info.source == .homeTimeOfUse {
+                return info.rateDetailLabel
+            }
+            return tier.shortTitle
+        }()
+        let tColor = tierTint(for: tier)
+
         return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .center, spacing: 8) {
-                Text(chg.address)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
-                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(TetePalette.emerald)
-                    .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(TetePalette.textTertiary)
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(badgeLabel)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(tColor)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(tColor.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        if let costInfo {
+                            Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(TetePalette.textTertiary)
+                        }
+                    }
+
+                    Text(chg.address)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(alignment: .center, spacing: 5) {
+                    Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
+                        .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(TetePalette.emerald)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textTertiary)
+                }
             }
 
             HStack(alignment: .center, spacing: 8) {

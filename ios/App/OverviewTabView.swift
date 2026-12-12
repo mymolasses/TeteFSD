@@ -700,9 +700,10 @@ struct OverviewTabView: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(latest.startAddress) → \(latest.endAddress)")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(TetePalette.textPrimary)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                             Text("\(latest.startDate.formatted(.dateTime.month().day().hour().minute())) · \(String(format: "%.1f km", latest.distanceKm)) · \(latest.durationMin) 分钟")
                                 .font(.system(size: 11.5).monospacedDigit())
                                 .foregroundStyle(TetePalette.textSecondary)
@@ -762,9 +763,10 @@ struct OverviewTabView: View {
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(latestCharge.address.isEmpty ? "最近一次补能" : "最近一次补能 · \(latestCharge.address)")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(TetePalette.textPrimary)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                             Text(latestCharge.startDate.formatted(.dateTime.month().day().hour().minute()))
                                 .font(.system(size: 11).monospacedDigit())
                                 .foregroundStyle(TetePalette.textSecondary)

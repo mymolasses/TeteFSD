@@ -201,28 +201,30 @@ struct DriveRowCard: View {
                 eraBadge
             }
 
-            HStack(spacing: 12) {
-                VStack(spacing: 3) {
-                    Circle()
-                        .fill(TetePalette.emerald)
-                        .frame(width: 6.5, height: 6.5)
-                    Rectangle()
-                        .fill(TetePalette.hairline)
-                        .frame(width: 1, height: 15)
-                    Circle()
-                        .fill(era == .telemetryTracked ? TetePalette.accent : (era == .fsdBeforeTelemetry ? TetePalette.emerald : TetePalette.textTertiary))
-                        .frame(width: 6.5, height: 6.5)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(drive.startAddress)
-                        .font(.system(size: 14.5, weight: .medium))
-                        .foregroundStyle(TetePalette.textPrimary)
-                        .lineLimit(1)
-                    Text(drive.endAddress)
-                        .font(.system(size: 14.5, weight: .medium))
-                        .foregroundStyle(TetePalette.textPrimary)
-                        .lineLimit(1)
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle()
+                            .fill(TetePalette.emerald)
+                            .frame(width: 6.5, height: 6.5)
+                            .offset(y: -1)
+                        Text(drive.startAddress)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(TetePalette.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle()
+                            .fill(era == .telemetryTracked ? TetePalette.accent : (era == .fsdBeforeTelemetry ? TetePalette.emerald : TetePalette.textTertiary))
+                            .frame(width: 6.5, height: 6.5)
+                            .offset(y: -1)
+                        Text(drive.endAddress)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(TetePalette.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
                 }
                 Spacer(minLength: 8)
 

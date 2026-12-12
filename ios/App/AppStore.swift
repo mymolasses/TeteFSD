@@ -18,6 +18,9 @@ final class AppStore: ObservableObject {
     @Published var defaultChargeUnitPriceText: String {
         didSet { UserDefaults.standard.set(defaultChargeUnitPriceText, forKey: defaultChargeUnitPriceKey) }
     }
+    @Published var chargeTariffSchedule: ChargeTariffSchedule {
+        didSet { saveChargeTariffSchedule() }
+    }
     @Published var chargeBillingBasis: ChargeBillingBasis {
         didSet { UserDefaults.standard.set(chargeBillingBasis.rawValue, forKey: chargeBillingBasisKey) }
     }
@@ -44,6 +47,7 @@ final class AppStore: ObservableObject {
     private let configKey = "tetefsd.appConfig.v1"
     private let customCarNameKey = "tetefsd.customCarName.v1"
     private let defaultChargeUnitPriceKey = "tetefsd.charge.defaultUnitPrice.v1"
+    private let chargeTariffScheduleKey = "tetefsd.charge.tariffSchedule.v1"
     private let chargeBillingBasisKey = "tetefsd.charge.billingBasis.v1"
     private let chargeCostOverridesKey = "tetefsd.charge.costOverrides.v1"
     private let cacheFileName = "tetefsd_dashboard_cache_v1.json"
@@ -57,7 +61,8 @@ final class AppStore: ObservableObject {
             for: charge,
             overrides: chargeCostOverrides,
             defaultUnitPrice: defaultChargeUnitPrice,
-            billingBasis: chargeBillingBasis
+            billingBasis: chargeBillingBasis,
+            tariffSchedule: chargeTariffSchedule
         )
     }
 
@@ -124,6 +129,12 @@ final class AppStore: ObservableObject {
     init() {
         self.customCarName = UserDefaults.standard.string(forKey: "tetefsd.customCarName.v1") ?? ""
         self.defaultChargeUnitPriceText = UserDefaults.standard.string(forKey: "tetefsd.charge.defaultUnitPrice.v1") ?? ""
+        if let rawTariff = UserDefaults.standard.data(forKey: "tetefsd.charge.tariffSchedule.v1"),
+           let decodedTariff = try? JSONDecoder().decode(ChargeTariffSchedule.self, from: rawTariff) {
+            self.chargeTariffSchedule = decodedTariff
+        } else {
+            self.chargeTariffSchedule = .hubeiStateGridDefault
+        }
         let rawBasis = UserDefaults.standard.string(forKey: "tetefsd.charge.billingBasis.v1") ?? ""
         self.chargeBillingBasis = ChargeBillingBasis(rawValue: rawBasis) ?? .energyAdded
         if let rawOverrides = UserDefaults.standard.data(forKey: "tetefsd.charge.costOverrides.v1"),
@@ -196,6 +207,12 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func saveChargeTariffSchedule() {
+        if let encoded = try? JSONEncoder().encode(chargeTariffSchedule) {
+            UserDefaults.standard.set(encoded, forKey: chargeTariffScheduleKey)
+        }
+    }
+
     func bootstrap() async {
         NotificationManager.shared.configure()
         notificationsAuthorized = await NotificationManager.shared.requestAuthorization()
@@ -210,7 +227,7 @@ final class AppStore: ObservableObject {
 
         async let ovTask = try? grafana.fetchOverview(config: config)
         async let drvTask = try? grafana.fetchDrives(config: config, limit: 5000)
-        async let chgTask = try? grafana.fetchCharges(config: config, limit: 200)
+        async let chgTask = try? grafana.fetchCharges(config: config, limit: 2000)
         async let updTask = try? grafana.fetchFirmwareUpdates(config: config, limit: 60)
         async let sumTask = try? companion.fetchFSDSummary(config: config)
         async let fltTask = try? companion.fetchFleetStatus(config: config)

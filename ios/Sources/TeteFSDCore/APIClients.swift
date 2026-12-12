@@ -54,10 +54,31 @@ public actor GrafanaClient {
 
     public func fetchDrives(config: AppConfiguration, limit: Int = 60) async throws -> [DriveRecord] {
         let cid = config.carID
+        let richAddressColumns = """
+            sg.name AS start_geofence,
+            sa.display_name AS start_display_name,
+            sa.state AS start_state,
+            sa.city AS start_city,
+            sa.county AS start_county,
+            sa.neighbourhood AS start_neighbourhood,
+            sa.road AS start_road,
+            sa.house_number AS start_house_number,
+            sa.name AS start_poi_name,
+            eg.name AS end_geofence,
+            ea.display_name AS end_display_name,
+            ea.state AS end_state,
+            ea.city AS end_city,
+            ea.county AS end_county,
+            ea.neighbourhood AS end_neighbourhood,
+            ea.road AS end_road,
+            ea.house_number AS end_house_number,
+            ea.name AS end_poi_name,
+            """
         let sqlWithDualFSD = """
             SELECT d.id, d.start_date, d.end_date,
                    COALESCE(sg.name, sa.name, sa.road, '起点') AS start_addr,
                    COALESCE(eg.name, ea.name, ea.road, '终点') AS end_addr,
+                   \(richAddressColumns)
                    d.distance, d.duration_min,
                    sp.battery_level AS start_soc, ep.battery_level AS end_soc,
                    d.speed_max,
@@ -88,6 +109,7 @@ public actor GrafanaClient {
                 SELECT d.id, d.start_date, d.end_date,
                        COALESCE(sg.name, sa.name, sa.road, '起点') AS start_addr,
                        COALESCE(eg.name, ea.name, ea.road, '终点') AS end_addr,
+                       \(richAddressColumns)
                        d.distance, d.duration_min,
                        sp.battery_level AS start_soc, ep.battery_level AS end_soc,
                        d.speed_max,
@@ -204,9 +226,18 @@ public actor GrafanaClient {
 
     public func fetchCharges(config: AppConfiguration, limit: Int = 40) async throws -> [ChargeRecord] {
         let cid = config.carID
-        let sql = """
+        let richSQL = """
             SELECT cp.id, cp.start_date, cp.end_date,
                    COALESCE(g.name, a.name, a.road, '充电地点') AS address,
+                   g.name AS geofence_name,
+                   a.display_name AS addr_display_name,
+                   a.state AS addr_state,
+                   a.city AS addr_city,
+                   a.county AS addr_county,
+                   a.neighbourhood AS addr_neighbourhood,
+                   a.road AS addr_road,
+                   a.house_number AS addr_house_number,
+                   a.name AS addr_poi_name,
                    COALESCE(cp.charge_energy_added, 0) AS charge_energy_added,
                    cp.charge_energy_used,
                    COALESCE(cp.start_battery_level, 0) AS start_battery_level,
@@ -214,20 +245,59 @@ public actor GrafanaClient {
                    COALESCE(cp.duration_min, 0) AS duration_min,
                    cp.start_rated_range_km, cp.end_rated_range_km,
                    cp.outside_temp_avg, cp.cost,
-                   p.latitude, p.longitude
+                   p.latitude, p.longitude,
+                   cs.max_power_kw,
+                   cs.is_fast_charger,
+                   cs.fast_charger_brand,
+                   cs.fast_charger_type
             FROM charging_processes cp
             LEFT JOIN addresses a ON a.id = cp.address_id
             LEFT JOIN geofences g ON g.id = cp.geofence_id
             LEFT JOIN positions p ON p.id = cp.position_id
+            LEFT JOIN LATERAL (
+              SELECT MAX(c.charger_power) AS max_power_kw,
+                     BOOL_OR(COALESCE(c.fast_charger_present, false)) AS is_fast_charger,
+                     MAX(NULLIF(c.fast_charger_brand, '')) AS fast_charger_brand,
+                     MAX(NULLIF(c.fast_charger_type, '')) AS fast_charger_type
+              FROM charges c
+              WHERE c.charging_process_id = cp.id
+            ) cs ON TRUE
             WHERE cp.car_id = \(cid) AND cp.end_date IS NOT NULL
             ORDER BY cp.start_date DESC
             LIMIT \(limit);
             """
-        let data = try await executeQueries(
-            config: config,
-            queries: [makeQuery(refId: "charges", uid: config.datasourceUID, sql: sql)]
-        )
-        return try GrafanaDecoder.decodeCharges(from: data, refId: "charges")
+        do {
+            let data = try await executeQueries(
+                config: config,
+                queries: [makeQuery(refId: "charges", uid: config.datasourceUID, sql: richSQL)]
+            )
+            return try GrafanaDecoder.decodeCharges(from: data, refId: "charges")
+        } catch {
+            let fallbackSQL = """
+                SELECT cp.id, cp.start_date, cp.end_date,
+                       COALESCE(g.name, a.name, a.road, '充电地点') AS address,
+                       COALESCE(cp.charge_energy_added, 0) AS charge_energy_added,
+                       cp.charge_energy_used,
+                       COALESCE(cp.start_battery_level, 0) AS start_battery_level,
+                       COALESCE(cp.end_battery_level, 0) AS end_battery_level,
+                       COALESCE(cp.duration_min, 0) AS duration_min,
+                       cp.start_rated_range_km, cp.end_rated_range_km,
+                       cp.outside_temp_avg, cp.cost,
+                       p.latitude, p.longitude
+                FROM charging_processes cp
+                LEFT JOIN addresses a ON a.id = cp.address_id
+                LEFT JOIN geofences g ON g.id = cp.geofence_id
+                LEFT JOIN positions p ON p.id = cp.position_id
+                WHERE cp.car_id = \(cid) AND cp.end_date IS NOT NULL
+                ORDER BY cp.start_date DESC
+                LIMIT \(limit);
+                """
+            let data = try await executeQueries(
+                config: config,
+                queries: [makeQuery(refId: "charges", uid: config.datasourceUID, sql: fallbackSQL)]
+            )
+            return try GrafanaDecoder.decodeCharges(from: data, refId: "charges")
+        }
     }
 
     public func fetchChargeCurve(config: AppConfiguration, chargeID: Int) async throws -> [ChargeCurvePoint] {

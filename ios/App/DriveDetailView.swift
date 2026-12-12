@@ -474,11 +474,17 @@ struct DriveDetailView: View {
                     spacing: 8
                 ) {
                     ForEach(cells) { item in
-                        bentoCell(icon: item.icon, tint: item.tint, label: item.label, value: item.value)
+                        bentoCell(
+                            icon: item.icon,
+                            tint: item.tint,
+                            label: item.label,
+                            value: item.value,
+                            isAddress: item.id >= 16
+                        )
                     }
                 }
             } else {
-                // Compact 4-metric strip + Start -> End bar (Screenshot 3 compact mode)
+                // Compact 4-metric strip
                 HStack {
                     compactColumn(label: "时长", value: "\(drive.durationMin) 分钟")
                     Spacer()
@@ -490,8 +496,11 @@ struct DriveDetailView: View {
                 }
                 .padding(12)
                 .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
 
-                HStack(spacing: 6) {
+            // Full-width 2-row detailed start & end addresses (never truncated!)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text("起")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(TetePalette.emerald)
@@ -500,10 +509,11 @@ struct DriveDetailView: View {
                     Text(drive.startAddress)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(TetePalette.textPrimary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10))
-                        .foregroundStyle(TetePalette.textTertiary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text("终")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(Color.red)
@@ -512,14 +522,19 @@ struct DriveDetailView: View {
                     Text(drive.endAddress)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(TetePalette.textPrimary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
             }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .surfaceCard(padding: 16)
     }
 
-    private func bentoCell(icon: String, tint: Color, label: String, value: String) -> some View {
+    private func bentoCell(icon: String, tint: Color, label: String, value: String, isAddress: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Image(systemName: icon)
@@ -531,14 +546,14 @@ struct DriveDetailView: View {
                     .lineLimit(1)
             }
             Text(value)
-                .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                .font(.system(size: isAddress ? 11.5 : 13.5, weight: .bold).monospacedDigit())
                 .foregroundStyle(TetePalette.textPrimary)
-                .lineLimit(1)
+                .lineLimit(isAddress ? 2 : 1)
                 .minimumScaleFactor(0.75)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 

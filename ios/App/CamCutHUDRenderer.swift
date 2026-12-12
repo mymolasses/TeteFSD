@@ -453,15 +453,8 @@ enum CamCutHUDRenderer {
         )
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: UIColor(white: isPlainText ? 0.99 : 0.96, alpha: isPlainText ? 0.96 : 0.94)
+            .foregroundColor: UIColor(white: isPlainText ? 1.0 : 0.96, alpha: isPlainText ? 0.98 : 0.94)
         ]
-        if isPlainText {
-            let textShadow = NSShadow()
-            textShadow.shadowColor = UIColor.black.withAlphaComponent(0.86)
-            textShadow.shadowOffset = CGSize(width: 0, height: 1.1 * s)
-            textShadow.shadowBlurRadius = 3.6 * s
-            attrs[.shadow] = textShadow
-        }
 
         let dotD = 5.2 * s
         let padX = isPlainText ? (2.5 * s) : (8.0 * s)
@@ -636,7 +629,12 @@ enum CamCutHUDRenderer {
             } else {
                 drawX = textLeftX
             }
-            lines[0].draw(at: CGPoint(x: drawX, y: pillRect.midY - finalSz.height / 2.0), withAttributes: resolvedLineAttrs[0])
+            let pt = CGPoint(x: drawX, y: pillRect.midY - finalSz.height / 2.0)
+            if isPlainText {
+                drawStrokedHUDLine(in: ctx, text: lines[0], at: pt, baseAttrs: resolvedLineAttrs[0], contrastBoost: 1.0, scale: s)
+            } else {
+                lines[0].draw(at: pt, withAttributes: resolvedLineAttrs[0])
+            }
         } else {
             var curY = pillRect.midY - totalTextH / 2.0
             for (idx, line) in lines.enumerated() {
@@ -649,7 +647,12 @@ enum CamCutHUDRenderer {
                 } else {
                     drawX = pillRect.minX + padX
                 }
-                line.draw(at: CGPoint(x: drawX, y: curY), withAttributes: resolvedLineAttrs[idx])
+                let pt = CGPoint(x: drawX, y: curY)
+                if isPlainText {
+                    drawStrokedHUDLine(in: ctx, text: line, at: pt, baseAttrs: resolvedLineAttrs[idx], contrastBoost: 1.0, scale: s)
+                } else {
+                    line.draw(at: pt, withAttributes: resolvedLineAttrs[idx])
+                }
                 curY += finalSz.height + lineGap
             }
         }
@@ -1580,11 +1583,9 @@ enum CamCutHUDRenderer {
             }
         }
 
-        let needsTextShadow = !isOutside && (alpha < 0.35)
+        // Progressive optical contrast boost when status bar floats over live video with low/transparent background opacity (0% ~ 62%)
+        let lowBgBoost: CGFloat = isOutside ? 0.0 : max(0.0, min(1.0, (0.62 - alpha) / 0.62))
         ctx.saveGState()
-        if needsTextShadow {
-            ctx.setShadow(offset: CGSize(width: 0, height: 1.5 * s), blur: 4 * s, color: UIColor.black.withAlphaComponent(0.75).cgColor)
-        }
 
         let cScale = isCorner ? (s * 0.86) : s
         let hasIntegratedStrip = isOutside && (integratedTimeText != nil || integratedWatermarkText != nil)
@@ -1603,7 +1604,7 @@ enum CamCutHUDRenderer {
         let midX = mainControlsRect.midX
         let midY = mainControlsRect.midY
 
-        // 1. Far Left: ONLY D and R Gears (CamCut bordered translucent badge for active gear, muted dim for inactive)
+        // 1. Far Left: ONLY D and R Gears (high-contrast dark-glass badge core when bar background is transparent)
         let cellW = 15.0 * cScale
         let cellH = 19.5 * cScale
         let cellGap = 3.5 * cScale
@@ -1619,51 +1620,105 @@ enum CamCutHUDRenderer {
                 let borderCol: UIColor
                 let textCol: UIColor
                 if g == .reverse {
-                    fillCol = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.24)
-                    borderCol = UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.88)
-                    textCol = UIColor(red: 252/255, green: 129/255, blue: 129/255, alpha: 1.0)
+                    fillCol = blendColor(
+                        from: UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.24),
+                        to: UIColor(red: 64/255, green: 14/255, blue: 20/255, alpha: 0.84),
+                        t: lowBgBoost
+                    )
+                    borderCol = blendColor(
+                        from: UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.88),
+                        to: UIColor(red: 255/255, green: 122/255, blue: 122/255, alpha: 0.98),
+                        t: lowBgBoost
+                    )
+                    textCol = blendColor(
+                        from: UIColor(red: 252/255, green: 129/255, blue: 129/255, alpha: 1.0),
+                        to: UIColor(red: 255/255, green: 196/255, blue: 196/255, alpha: 1.0),
+                        t: lowBgBoost
+                    )
                 } else {
-                    fillCol = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.24)
-                    borderCol = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.88)
-                    textCol = UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 1.0)
+                    fillCol = blendColor(
+                        from: UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.24),
+                        to: UIColor(red: 10/255, green: 24/255, blue: 52/255, alpha: 0.84),
+                        t: lowBgBoost
+                    )
+                    borderCol = blendColor(
+                        from: UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 0.88),
+                        to: UIColor(red: 112/255, green: 190/255, blue: 255/255, alpha: 0.98),
+                        t: lowBgBoost
+                    )
+                    textCol = blendColor(
+                        from: UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 1.0),
+                        to: UIColor(red: 196/255, green: 230/255, blue: 255/255, alpha: 1.0),
+                        t: lowBgBoost
+                    )
                 }
                 ctx.saveGState()
+                if lowBgBoost > 0.02 {
+                    ctx.setShadow(
+                        offset: CGSize(width: 0, height: 1.0 * cScale),
+                        blur: 3.2 * cScale,
+                        color: UIColor.black.withAlphaComponent(0.72 * lowBgBoost).cgColor
+                    )
+                }
                 ctx.setFillColor(fillCol.cgColor)
                 ctx.addPath(badgePath.cgPath)
                 ctx.fillPath()
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
                 ctx.setStrokeColor(borderCol.cgColor)
-                ctx.setLineWidth(1.1 * cScale)
+                ctx.setLineWidth((1.1 + 0.25 * lowBgBoost) * cScale)
                 ctx.addPath(badgePath.cgPath)
                 ctx.strokePath()
                 ctx.restoreGState()
 
                 drawCenteredText(
+                    in: ctx,
                     g.label,
-                    in: cellRect,
+                    rect: cellRect,
                     font: .systemFont(ofSize: 11.0 * cScale, weight: .bold),
-                    color: textCol
+                    color: textCol,
+                    contrastBoost: lowBgBoost * 0.35,
+                    scale: cScale
                 )
             } else {
+                let inactiveGearCol = UIColor(
+                    white: 0.48 + 0.42 * lowBgBoost,
+                    alpha: 0.68 + 0.26 * lowBgBoost
+                )
                 drawCenteredText(
+                    in: ctx,
                     g.label,
-                    in: cellRect,
-                    font: .systemFont(ofSize: 10.5 * cScale, weight: .semibold),
-                    color: UIColor(white: 0.48, alpha: 0.68)
+                    rect: cellRect,
+                    font: .systemFont(ofSize: 10.5 * cScale, weight: lowBgBoost > 0.35 ? .bold : .semibold),
+                    color: inactiveGearCol,
+                    contrastBoost: lowBgBoost,
+                    scale: cScale
                 )
             }
             gx += cellW + cellGap
         }
 
-        // 2. Far Right: 100% Vertically Level (平齐) Tesla Ribbed Brake & Accelerator Pedals with comfortable spacing
+        // 2. Far Right: 100% Vertically Level (平齐) Tesla Ribbed Brake & Accelerator Pedals with crisp high-contrast contours
         let pedalBoxH = 19.0 * cScale
         let accelW = 8.6 * cScale
         let accelRect = CGRect(x: rightX - accelW, y: midY - pedalBoxH / 2.0, width: accelW, height: pedalBoxH)
-        drawCamCutAcceleratorBar(in: ctx, rect: accelRect, throttle: frame.acceleratorPedal, scale: cScale)
+        drawCamCutAcceleratorBar(
+            in: ctx,
+            rect: accelRect,
+            throttle: frame.acceleratorPedal,
+            contrastBoost: lowBgBoost,
+            scale: cScale
+        )
 
         let pedalGap = 11.4 * cScale
         let brakeW = 17.4 * cScale
         let brakeRect = CGRect(x: accelRect.minX - pedalGap - brakeW, y: midY - pedalBoxH / 2.0, width: brakeW, height: pedalBoxH)
-        drawCamCutBrakePedal(in: ctx, rect: brakeRect, pressed: frame.brakeApplied, scale: cScale)
+        drawCamCutBrakePedal(
+            in: ctx,
+            rect: brakeRect,
+            pressed: frame.brakeApplied,
+            contrastBoost: lowBgBoost,
+            scale: cScale
+        )
 
         // 3. DEAD-CENTER Steering Wheel (exact barRect.midX!)
         let wheelCenter = CGPoint(x: midX, y: midY)
@@ -1674,16 +1729,20 @@ enum CamCutHUDRenderer {
             radius: wheelR,
             angleDeg: frame.steeringAngleDeg,
             isAutonomous: frame.autopilotState.isAutonomous,
+            contrastBoost: lowBgBoost,
             scale: cScale
         )
 
         // 4. Tightly Grouped Symmetric Speed (Left of Wheel) & Autopilot Text (Right of Wheel) + Close Turn-Signal Arrows
         let speedInt = Int(frame.speedKmh.rounded())
         let speedText = "\(speedInt) KM/H" as NSString
-        let speedFont = UIFont.monospacedDigitSystemFont(ofSize: 12.2 * cScale, weight: .medium)
+        let speedFont = UIFont.monospacedDigitSystemFont(
+            ofSize: 12.2 * cScale,
+            weight: lowBgBoost > 0.30 ? .semibold : .medium
+        )
         let speedAttrs: [NSAttributedString.Key: Any] = [
             .font: speedFont,
-            .foregroundColor: UIColor(white: 0.96, alpha: 1.0)
+            .foregroundColor: UIColor(white: 0.96 + 0.04 * lowBgBoost, alpha: 1.0)
         ]
         let speedSz = speedText.size(withAttributes: speedAttrs)
 
@@ -1692,16 +1751,31 @@ enum CamCutHUDRenderer {
         switch frame.autopilotState {
         case .selfDriving, .autosteer:
             modeString = "自动驾驶"
-            modeColor = UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0)
+            modeColor = blendColor(
+                from: UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1.0),
+                to: UIColor(red: 122/255, green: 202/255, blue: 255/255, alpha: 1.0),
+                t: lowBgBoost
+            )
         case .tacc:
             modeString = "定速巡航"
-            modeColor = UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.95)
+            modeColor = blendColor(
+                from: UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 0.95),
+                to: UIColor(red: 152/255, green: 214/255, blue: 255/255, alpha: 1.0),
+                t: lowBgBoost
+            )
         case .none:
             modeString = "手动驾驶"
-            modeColor = UIColor(white: 0.56, alpha: 0.90)
+            modeColor = blendColor(
+                from: UIColor(white: 0.56, alpha: 0.90),
+                to: UIColor(red: 232/255, green: 238/255, blue: 246/255, alpha: 0.96),
+                t: lowBgBoost
+            )
         }
         let modeText = modeString as NSString
-        let modeFont = UIFont.systemFont(ofSize: 12.0 * cScale, weight: .semibold)
+        let modeFont = UIFont.systemFont(
+            ofSize: 12.0 * cScale,
+            weight: lowBgBoost > 0.30 ? .bold : .semibold
+        )
         let modeAttrs: [NSAttributedString.Key: Any] = [
             .font: modeFont,
             .foregroundColor: modeColor
@@ -1714,16 +1788,44 @@ enum CamCutHUDRenderer {
 
         let leftSlotRight = midX - wheelR - innerGap
         let speedDrawX = leftSlotRight - speedSz.width
-        speedText.draw(at: CGPoint(x: speedDrawX, y: midY - speedSz.height / 2.0), withAttributes: speedAttrs)
+        drawStrokedHUDLine(
+            in: ctx,
+            text: speedText,
+            at: CGPoint(x: speedDrawX, y: midY - speedSz.height / 2.0),
+            baseAttrs: speedAttrs,
+            contrastBoost: lowBgBoost,
+            scale: cScale
+        )
 
         let rightSlotLeft = midX + wheelR + innerGap
-        modeText.draw(at: CGPoint(x: rightSlotLeft, y: midY - modeSz.height / 2.0), withAttributes: modeAttrs)
+        drawStrokedHUDLine(
+            in: ctx,
+            text: modeText,
+            at: CGPoint(x: rightSlotLeft, y: midY - modeSz.height / 2.0),
+            baseAttrs: modeAttrs,
+            contrastBoost: lowBgBoost,
+            scale: cScale
+        )
 
         // Symmetric CamCut Turn-Signal Arrows closely framing the center cluster
         let leftArrowCenter = CGPoint(x: midX - arrowOffset, y: midY)
         let rightArrowCenter = CGPoint(x: midX + arrowOffset, y: midY)
-        drawCamCutTurnArrow(in: ctx, center: leftArrowCenter, scale: cScale, pointingLeft: true, active: frame.blinkerLeft)
-        drawCamCutTurnArrow(in: ctx, center: rightArrowCenter, scale: cScale, pointingLeft: false, active: frame.blinkerRight)
+        drawCamCutTurnArrow(
+            in: ctx,
+            center: leftArrowCenter,
+            scale: cScale,
+            pointingLeft: true,
+            active: frame.blinkerLeft,
+            contrastBoost: lowBgBoost
+        )
+        drawCamCutTurnArrow(
+            in: ctx,
+            center: rightArrowCenter,
+            scale: cScale,
+            pointingLeft: false,
+            active: frame.blinkerRight,
+            contrastBoost: lowBgBoost
+        )
 
         // 5. Optional Zero-Occlusion Integrated Metadata Strip (Left: Live Recording Clock | Right: Vehicle · Firmware · FSD Version)
         if hasIntegratedStrip && metaStripH >= 12.0 {
@@ -1820,7 +1922,8 @@ enum CamCutHUDRenderer {
         center: CGPoint,
         scale s: CGFloat,
         pointingLeft: Bool,
-        active: Bool
+        active: Bool,
+        contrastBoost: CGFloat = 0.0
     ) {
         let dir: CGFloat = pointingLeft ? -1.0 : 1.0
         let halfW: CGFloat = 6.4 * s
@@ -1840,16 +1943,43 @@ enum CamCutHUDRenderer {
         path.addLine(to: CGPoint(x: neckX, y: center.y + headH))
         path.closeSubpath()
 
+        // Outer dark halo casing pass when background opacity is low/transparent so arrow edges stay razor-sharp on bright sky
+        if contrastBoost > 0.02 {
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 0.9 * s),
+                blur: 2.5 * s,
+                color: UIColor.black.withAlphaComponent(0.62 * contrastBoost).cgColor
+            )
+            ctx.setStrokeColor(UIColor(red: 6/255, green: 9/255, blue: 16/255, alpha: 0.88 * contrastBoost).cgColor)
+            ctx.setLineWidth((1.0 + 2.2 * contrastBoost) * s)
+            ctx.setLineJoin(.round)
+            ctx.addPath(path)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
         ctx.saveGState()
         let fillCol: UIColor
+        let strokeCol: UIColor
         if active {
             fillCol = UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 1.0)
+            strokeCol = blendColor(
+                from: fillCol,
+                to: UIColor(red: 134/255, green: 239/255, blue: 172/255, alpha: 1.0),
+                t: contrastBoost * 0.65
+            )
             ctx.setShadow(offset: .zero, blur: 6 * s, color: fillCol.cgColor)
         } else {
-            fillCol = UIColor(red: 100/255, green: 108/255, blue: 122/255, alpha: 0.72)
+            fillCol = blendColor(
+                from: UIColor(red: 100/255, green: 108/255, blue: 122/255, alpha: 0.72),
+                to: UIColor(red: 206/255, green: 216/255, blue: 230/255, alpha: 0.95),
+                t: contrastBoost
+            )
+            strokeCol = fillCol
         }
         ctx.setFillColor(fillCol.cgColor)
-        ctx.setStrokeColor(fillCol.cgColor)
+        ctx.setStrokeColor(strokeCol.cgColor)
         ctx.setLineWidth(1.0 * s)
         ctx.setLineJoin(.round)
         ctx.addPath(path)
@@ -1861,6 +1991,7 @@ enum CamCutHUDRenderer {
         in ctx: CGContext,
         rect: CGRect,
         pressed: Bool,
+        contrastBoost: CGFloat = 0.0,
         scale s: CGFloat
     ) {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -1878,9 +2009,13 @@ enum CamCutHUDRenderer {
         let stalkStart = CGPoint(x: padRect.minX + padW * 0.62, y: padRect.minY + 0.8 * s)
         let stalkEnd = CGPoint(x: rect.maxX - 0.6 * s, y: rect.minY + 0.6 * s)
         let stalkBaseCol = pressed
-            ? UIColor(red: 235/255, green: 64/255, blue: 64/255, alpha: 0.90)
-            : UIColor(red: 108/255, green: 116/255, blue: 132/255, alpha: 0.85)
-        let stalkTipCol = stalkBaseCol.withAlphaComponent(0.05)
+            ? UIColor(red: 235/255, green: 64/255, blue: 64/255, alpha: 0.92)
+            : blendColor(
+                from: UIColor(red: 108/255, green: 116/255, blue: 132/255, alpha: 0.85),
+                to: UIColor(red: 186/255, green: 196/255, blue: 214/255, alpha: 0.95),
+                t: contrastBoost
+            )
+        let stalkTipCol = stalkBaseCol.withAlphaComponent(0.05 + 0.12 * contrastBoost)
 
         let stalkLine = CGMutablePath()
         stalkLine.move(to: stalkStart)
@@ -1894,6 +2029,20 @@ enum CamCutHUDRenderer {
             lineJoin: .round,
             miterLimit: 4
         )
+        if contrastBoost > 0.02 {
+            let stalkHalo = stalkLine.copy(
+                strokingWithWidth: (2.35 + 2.0 * contrastBoost) * s,
+                lineCap: .round,
+                lineJoin: .round,
+                miterLimit: 4
+            )
+            ctx.saveGState()
+            ctx.setFillColor(UIColor(red: 6/255, green: 9/255, blue: 16/255, alpha: 0.72 * contrastBoost).cgColor)
+            ctx.addPath(stalkHalo)
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+
         ctx.saveGState()
         ctx.addPath(strokedStalk)
         ctx.clip()
@@ -1923,21 +2072,53 @@ enum CamCutHUDRenderer {
         padPath.addArc(tangent1End: tl, tangent2End: tr, radius: topR)
         padPath.closeSubpath()
 
+        // Outer dark casing stroke so pedal pad stands out crisply against bright white/cyan sky
+        if contrastBoost > 0.02 {
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0 * s),
+                blur: 2.8 * s,
+                color: UIColor.black.withAlphaComponent(0.68 * contrastBoost).cgColor
+            )
+            ctx.setStrokeColor(UIColor(red: 6/255, green: 9/255, blue: 16/255, alpha: 0.90 * contrastBoost).cgColor)
+            ctx.setLineWidth(2.8 * contrastBoost * s)
+            ctx.setLineJoin(.round)
+            ctx.addPath(padPath)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
         let topFill: UIColor
         let botFill: UIColor
         let rimColor: UIColor
         let ribColor: UIColor
 
         if pressed {
-            topFill = UIColor(red: 232/255, green: 56/255, blue: 56/255, alpha: 0.94)
-            botFill = UIColor(red: 185/255, green: 28/255, blue: 28/255, alpha: 0.94)
-            rimColor = UIColor(red: 255/255, green: 118/255, blue: 118/255, alpha: 1.0)
+            topFill = UIColor(red: 235/255, green: 58/255, blue: 58/255, alpha: 0.96)
+            botFill = UIColor(red: 185/255, green: 28/255, blue: 28/255, alpha: 0.96)
+            rimColor = UIColor(red: 255/255, green: 138/255, blue: 138/255, alpha: 1.0)
             ribColor = UIColor(red: 112/255, green: 16/255, blue: 16/255, alpha: 0.85)
         } else {
-            topFill = UIColor(red: 82/255, green: 88/255, blue: 102/255, alpha: 0.92)
-            botFill = UIColor(red: 60/255, green: 65/255, blue: 76/255, alpha: 0.92)
-            rimColor = UIColor(red: 120/255, green: 128/255, blue: 144/255, alpha: 0.95)
-            ribColor = UIColor(red: 40/255, green: 44/255, blue: 52/255, alpha: 0.88)
+            topFill = blendColor(
+                from: UIColor(red: 82/255, green: 88/255, blue: 102/255, alpha: 0.92),
+                to: UIColor(red: 68/255, green: 76/255, blue: 92/255, alpha: 0.96),
+                t: contrastBoost
+            )
+            botFill = blendColor(
+                from: UIColor(red: 60/255, green: 65/255, blue: 76/255, alpha: 0.92),
+                to: UIColor(red: 42/255, green: 48/255, blue: 60/255, alpha: 0.97),
+                t: contrastBoost
+            )
+            rimColor = blendColor(
+                from: UIColor(red: 120/255, green: 128/255, blue: 144/255, alpha: 0.95),
+                to: UIColor(red: 222/255, green: 230/255, blue: 242/255, alpha: 0.98),
+                t: contrastBoost
+            )
+            ribColor = blendColor(
+                from: UIColor(red: 40/255, green: 44/255, blue: 52/255, alpha: 0.88),
+                to: UIColor(red: 158/255, green: 170/255, blue: 190/255, alpha: 0.62),
+                t: contrastBoost
+            )
         }
 
         ctx.saveGState()
@@ -1981,7 +2162,7 @@ enum CamCutHUDRenderer {
         // Crisp outer rim stroke
         ctx.saveGState()
         ctx.setStrokeColor(rimColor.cgColor)
-        ctx.setLineWidth(1.25 * s)
+        ctx.setLineWidth((1.25 + 0.15 * contrastBoost) * s)
         ctx.addPath(padPath)
         ctx.strokePath()
         ctx.restoreGState()
@@ -1991,6 +2172,7 @@ enum CamCutHUDRenderer {
         in ctx: CGContext,
         rect: CGRect,
         throttle: Double,
+        contrastBoost: CGFloat = 0.0,
         scale s: CGFloat
     ) {
         let clamped = min(1.0, max(0.0, throttle))
@@ -2022,24 +2204,66 @@ enum CamCutHUDRenderer {
             lineJoin: .round,
             miterLimit: 4
         )
+        if contrastBoost > 0.02 {
+            let stalkHalo = stalkLine.copy(
+                strokingWithWidth: (2.15 + 2.0 * contrastBoost) * s,
+                lineCap: .round,
+                lineJoin: .round,
+                miterLimit: 4
+            )
+            ctx.saveGState()
+            ctx.setFillColor(UIColor(red: 6/255, green: 9/255, blue: 16/255, alpha: 0.72 * contrastBoost).cgColor)
+            ctx.addPath(stalkHalo)
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+
         let stalkCol = (clamped > 0.04)
-            ? UIColor(red: 52/255, green: 211/255, blue: 153/255, alpha: 0.78)
-            : UIColor(red: 100/255, green: 108/255, blue: 124/255, alpha: 0.72)
+            ? UIColor(red: 52/255, green: 211/255, blue: 153/255, alpha: 0.85)
+            : blendColor(
+                from: UIColor(red: 100/255, green: 108/255, blue: 124/255, alpha: 0.72),
+                to: UIColor(red: 186/255, green: 196/255, blue: 214/255, alpha: 0.92),
+                t: contrastBoost
+            )
         ctx.saveGState()
         ctx.addPath(strokedStalk)
         ctx.clip()
         if let sGrad = CGGradient(
             colorsSpace: colorSpace,
-            colors: [stalkCol.cgColor, stalkCol.withAlphaComponent(0.04).cgColor] as CFArray,
+            colors: [stalkCol.cgColor, stalkCol.withAlphaComponent(0.05 + 0.10 * contrastBoost).cgColor] as CFArray,
             locations: [0.0, 1.0]
         ) {
             ctx.drawLinearGradient(sGrad, start: stalkStart, end: stalkEnd, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         }
         ctx.restoreGState()
 
+        // Outer dark casing stroke so accelerator pad stands out crisply against bright white/cyan sky
+        if contrastBoost > 0.02 {
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0 * s),
+                blur: 2.8 * s,
+                color: UIColor.black.withAlphaComponent(0.68 * contrastBoost).cgColor
+            )
+            ctx.setStrokeColor(UIColor(red: 6/255, green: 9/255, blue: 16/255, alpha: 0.90 * contrastBoost).cgColor)
+            ctx.setLineWidth(2.7 * contrastBoost * s)
+            ctx.setLineJoin(.round)
+            ctx.addPath(padPath)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
         // 2. Vertical rounded-rectangle accelerator pedal pad with progressive emerald fill & 3 vertical tread grooves
-        let idleTop = UIColor(red: 84/255, green: 90/255, blue: 104/255, alpha: 0.92)
-        let idleBot = UIColor(red: 62/255, green: 67/255, blue: 78/255, alpha: 0.92)
+        let idleTop = blendColor(
+            from: UIColor(red: 84/255, green: 90/255, blue: 104/255, alpha: 0.92),
+            to: UIColor(red: 68/255, green: 76/255, blue: 92/255, alpha: 0.96),
+            t: contrastBoost
+        )
+        let idleBot = blendColor(
+            from: UIColor(red: 62/255, green: 67/255, blue: 78/255, alpha: 0.92),
+            to: UIColor(red: 42/255, green: 48/255, blue: 60/255, alpha: 0.97),
+            t: contrastBoost
+        )
 
         ctx.saveGState()
         if clamped > 0.05 {
@@ -2078,8 +2302,8 @@ enum CamCutHUDRenderer {
                 width: padRect.width,
                 height: fillH
             )
-            let activeTop = UIColor(red: 52/255, green: 211/255, blue: 153/255, alpha: 0.95)
-            let activeBot = UIColor(red: 16/255, green: 185/255, blue: 129/255, alpha: 0.95)
+            let activeTop = UIColor(red: 52/255, green: 211/255, blue: 153/255, alpha: 0.96)
+            let activeBot = UIColor(red: 16/255, green: 185/255, blue: 129/255, alpha: 0.96)
             if let aGrad = CGGradient(
                 colorsSpace: colorSpace,
                 colors: [activeTop.cgColor, activeBot.cgColor] as CFArray,
@@ -2095,7 +2319,14 @@ enum CamCutHUDRenderer {
         }
 
         // 3 vertical anti-slip tread grooves inside the accelerator pedal
-        ctx.setStrokeColor(UIColor(red: 34/255, green: 38/255, blue: 46/255, alpha: 0.76).cgColor)
+        let accelRibColor: UIColor = (clamped > 0.35)
+            ? UIColor(red: 12/255, green: 54/255, blue: 38/255, alpha: 0.72)
+            : blendColor(
+                from: UIColor(red: 34/255, green: 38/255, blue: 46/255, alpha: 0.76),
+                to: UIColor(red: 158/255, green: 170/255, blue: 190/255, alpha: 0.62),
+                t: contrastBoost
+            )
+        ctx.setStrokeColor(accelRibColor.cgColor)
         ctx.setLineWidth(0.95 * s)
         ctx.setLineCap(.round)
         for frac: CGFloat in [0.27, 0.50, 0.73] {
@@ -2108,11 +2339,15 @@ enum CamCutHUDRenderer {
 
         // Outer metallic / active emerald rim
         let rimColor = (clamped > 0.08)
-            ? UIColor(red: 110/255, green: 231/255, blue: 183/255, alpha: 0.96)
-            : UIColor(red: 120/255, green: 128/255, blue: 144/255, alpha: 0.95)
+            ? UIColor(red: 126/255, green: 238/255, blue: 192/255, alpha: 0.98)
+            : blendColor(
+                from: UIColor(red: 120/255, green: 128/255, blue: 144/255, alpha: 0.95),
+                to: UIColor(red: 222/255, green: 230/255, blue: 242/255, alpha: 0.98),
+                t: contrastBoost
+            )
         ctx.saveGState()
         ctx.setStrokeColor(rimColor.cgColor)
-        ctx.setLineWidth(1.2 * s)
+        ctx.setLineWidth((1.2 + 0.15 * contrastBoost) * s)
         ctx.addPath(padPath)
         ctx.strokePath()
         ctx.restoreGState()
@@ -2124,15 +2359,49 @@ enum CamCutHUDRenderer {
         radius r: CGFloat,
         angleDeg: Double,
         isAutonomous: Bool,
+        contrastBoost: CGFloat = 0.0,
         scale s: CGFloat
     ) {
         let wheelColor = isAutonomous
             ? UIColor.white
-            : UIColor(white: 0.80, alpha: 0.92)
+            : UIColor(white: 0.80 + 0.16 * contrastBoost, alpha: 0.92 + 0.06 * contrastBoost)
 
         ctx.saveGState()
         ctx.translateBy(x: center.x, y: center.y)
         ctx.rotate(by: CGFloat(angleDeg * Double.pi / 180.0))
+
+        // Sculpted Tesla 3-spoke airbag hub + side & bottom spokes
+        let hubPath = CGMutablePath()
+        hubPath.move(to: CGPoint(x: -r * 0.88, y: -r * 0.08))
+        hubPath.addQuadCurve(to: CGPoint(x: r * 0.88, y: -r * 0.08), control: CGPoint(x: 0, y: -r * 0.22))
+        hubPath.addLine(to: CGPoint(x: r * 0.88, y: r * 0.14))
+        hubPath.addQuadCurve(to: CGPoint(x: r * 0.17, y: r * 0.26), control: CGPoint(x: r * 0.42, y: r * 0.16))
+        hubPath.addLine(to: CGPoint(x: r * 0.14, y: r * 0.88))
+        hubPath.addLine(to: CGPoint(x: -r * 0.14, y: r * 0.88))
+        hubPath.addLine(to: CGPoint(x: -r * 0.17, y: r * 0.26))
+        hubPath.addQuadCurve(to: CGPoint(x: -r * 0.88, y: r * 0.14), control: CGPoint(x: -r * 0.42, y: r * 0.16))
+        hubPath.closeSubpath()
+
+        // High-contrast dark outer casing ring & spoke halo when bar background is transparent
+        if contrastBoost > 0.02 {
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0 * s),
+                blur: 2.8 * s,
+                color: UIColor.black.withAlphaComponent(0.72 * contrastBoost).cgColor
+            )
+            let darkHalo = UIColor(red: 6/255, green: 10/255, blue: 18/255, alpha: 0.88 * contrastBoost)
+            ctx.setStrokeColor(darkHalo.cgColor)
+            ctx.setFillColor(darkHalo.cgColor)
+            ctx.setLineWidth((1.85 + 2.2 * contrastBoost) * s)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.strokeEllipse(in: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
+            ctx.setLineWidth(2.1 * contrastBoost * s)
+            ctx.addPath(hubPath)
+            ctx.drawPath(using: .fillStroke)
+            ctx.restoreGState()
+        }
 
         if isAutonomous {
             ctx.setShadow(
@@ -2151,37 +2420,71 @@ enum CamCutHUDRenderer {
         // Outer steering wheel rim
         ctx.strokeEllipse(in: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
 
-        // Sculpted Tesla 3-spoke airbag hub + side & bottom spokes
-        let hubPath = CGMutablePath()
-        hubPath.move(to: CGPoint(x: -r * 0.88, y: -r * 0.08))
-        hubPath.addQuadCurve(to: CGPoint(x: r * 0.88, y: -r * 0.08), control: CGPoint(x: 0, y: -r * 0.22))
-        hubPath.addLine(to: CGPoint(x: r * 0.88, y: r * 0.14))
-        hubPath.addQuadCurve(to: CGPoint(x: r * 0.17, y: r * 0.26), control: CGPoint(x: r * 0.42, y: r * 0.16))
-        hubPath.addLine(to: CGPoint(x: r * 0.14, y: r * 0.88))
-        hubPath.addLine(to: CGPoint(x: -r * 0.14, y: r * 0.88))
-        hubPath.addLine(to: CGPoint(x: -r * 0.17, y: r * 0.26))
-        hubPath.addQuadCurve(to: CGPoint(x: -r * 0.88, y: r * 0.14), control: CGPoint(x: -r * 0.42, y: r * 0.16))
-        hubPath.closeSubpath()
-
         ctx.addPath(hubPath)
         ctx.fillPath()
 
         ctx.restoreGState()
     }
 
+    private static func blendColor(from c0: UIColor, to c1: UIColor, t rawT: CGFloat) -> UIColor {
+        let t = min(1.0, max(0.0, rawT))
+        if t <= 0.001 { return c0 }
+        if t >= 0.999 { return c1 }
+        var r0: CGFloat = 0, g0: CGFloat = 0, b0: CGFloat = 0, a0: CGFloat = 0
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        c0.getRed(&r0, green: &g0, blue: &b0, alpha: &a0)
+        c1.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        return UIColor(
+            red: r0 + (r1 - r0) * t,
+            green: g0 + (g1 - g0) * t,
+            blue: b0 + (b1 - b0) * t,
+            alpha: a0 + (a1 - a0) * t
+        )
+    }
+
+    /// 2-pass high-contrast HUD text renderer:
+    /// Pass 1 draws an outer dark stroke + tight drop shadow (`strokeWidth > 0`), and Pass 2 draws the full-weight un-thinned foreground glyphs on top.
+    private static func drawStrokedHUDLine(
+        in ctx: CGContext,
+        text: NSString,
+        at point: CGPoint,
+        baseAttrs: [NSAttributedString.Key: Any],
+        contrastBoost: CGFloat,
+        scale s: CGFloat
+    ) {
+        if contrastBoost > 0.02 {
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0 * s),
+                blur: 2.8 * s,
+                color: UIColor.black.withAlphaComponent(0.82 * contrastBoost).cgColor
+            )
+            var strokeAttrs = baseAttrs
+            let darkOutline = UIColor(red: 5/255, green: 8/255, blue: 15/255, alpha: min(0.94, 0.92 * contrastBoost))
+            strokeAttrs[.strokeColor] = darkOutline
+            strokeAttrs[.foregroundColor] = darkOutline
+            strokeAttrs[.strokeWidth] = NSNumber(value: Double(3.8 * contrastBoost))
+            strokeAttrs.removeValue(forKey: .shadow)
+            text.draw(at: point, withAttributes: strokeAttrs)
+            ctx.restoreGState()
+        }
+        text.draw(at: point, withAttributes: baseAttrs)
+    }
+
     private static func drawCenteredText(
+        in ctx: CGContext,
         _ text: String,
-        in rect: CGRect,
+        rect: CGRect,
         font: UIFont,
-        color: UIColor
+        color: UIColor,
+        contrastBoost: CGFloat = 0.0,
+        scale s: CGFloat = 1.0
     ) {
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         let str = text as NSString
         let sz = str.size(withAttributes: attrs)
-        str.draw(
-            at: CGPoint(x: rect.midX - sz.width / 2.0, y: rect.midY - sz.height / 2.0),
-            withAttributes: attrs
-        )
+        let pt = CGPoint(x: rect.midX - sz.width / 2.0, y: rect.midY - sz.height / 2.0)
+        drawStrokedHUDLine(in: ctx, text: str, at: pt, baseAttrs: attrs, contrastBoost: contrastBoost, scale: s)
     }
 }
 #endif

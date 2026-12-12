@@ -16,10 +16,23 @@ struct ChargeDetailView: View {
     @State private var showCostEditor = false
 
     private var peakPowerKw: Double {
-        let m = curve.map(\.powerKw).max() ?? 0
+        let m = max(charge.maxPowerKw ?? 0, curve.map(\.powerKw).max() ?? 0)
         if m > 0.1 { return m }
         let hrs = Double(max(1, charge.durationMin)) / 60.0
         return charge.energyAddedKwh / hrs
+    }
+
+    private var resolvedTier: ChargerTier {
+        if peakPowerKw >= 110.0 { return .supercharger }
+        if charge.detectedChargerTier != .homeAC { return charge.detectedChargerTier }
+        if peakPowerKw >= 22.0 { return .fastDC }
+        if curve.contains(where: {
+            guard let t = $0.fastChargerType?.lowercased(), !t.isEmpty, t != "<invalid>" else { return false }
+            return !t.contains("ac")
+        }) {
+            return .fastDC
+        }
+        return .homeAC
     }
 
     private var avgPowerKw: Double {
@@ -36,8 +49,7 @@ struct ChargeDetailView: View {
     }
 
     private var isFastCharger: Bool {
-        if peakPowerKw >= 22.0 { return true }
-        return curve.contains { ($0.fastChargerType?.isEmpty == false) && $0.fastChargerType != "<invalid>" }
+        resolvedTier != .homeAC
     }
 
     var body: some View {
@@ -94,21 +106,25 @@ struct ChargeDetailView: View {
     private func stationMapCard(lat: Double, lon: Double) -> some View {
         let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: lat, longitude: lon)
         let coord = CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude)
+        let tier = resolvedTier
+        let tierColor: Color = (tier == .supercharger) ? .red : (tier == .fastDC ? TetePalette.accent : TetePalette.emerald)
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(alignment: .top, spacing: 8) {
                 Image(systemName: isFastCharger ? "bolt.circle.fill" : "powerplug.fill")
-                    .foregroundStyle(TetePalette.emerald)
+                    .foregroundStyle(tierColor)
+                    .padding(.top, 2)
                 Text(charge.address)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(TetePalette.textPrimary)
-                    .lineLimit(1)
-                Spacer()
-                Text(isFastCharger ? "直流超充/快充" : "交流慢充")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(TetePalette.emerald)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                Text(tier.fullTitle)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(tierColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(TetePalette.emerald.opacity(0.14), in: Capsule())
+                    .background(tierColor.opacity(0.14), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
             }
             #if os(iOS)
             SinglePinMapView(coordinate: coord, title: charge.address, isDark: colorScheme == .dark)
@@ -208,7 +224,7 @@ struct ChargeDetailView: View {
         let currText = maxCurrentA > 0 ? "\(maxCurrentA) A" : "--"
         let costInfo = store.resolvedCost(for: charge)
         let costText = costInfo.map { String(format: "¥%.2f", $0.totalCost) } ?? "点击设置"
-        let costSub = costInfo.map { String(format: "¥%.2f/度 · %@", $0.unitPricePerKwh, $0.source.label) } ?? "未配置单价"
+        let costSub = costInfo.map { String(format: "¥%.2f/度 · %@", $0.unitPricePerKwh, $0.rateDetailLabel) } ?? "未配置单价"
 
         let cells: [ChargeBentoItem] = [
             ChargeBentoItem(id: 0, icon: "clock.fill", tint: TetePalette.accent, label: "充电时长", value: "\(charge.durationMin) 分钟"),
@@ -486,28 +502,40 @@ struct ChargeCostEditorSheet: View {
     }
 
     private let unitPresets: [(label: String, value: String)] = [
-        ("谷电 0.38", "0.38"),
-        ("家充 0.56", "0.56"),
-        ("平电 0.68", "0.68"),
-        ("快充 1.10", "1.10"),
-        ("超充 1.60", "1.60")
+        ("谷段 0.43", "0.43"),
+        ("平段 0.58", "0.58"),
+        ("峰段 0.68", "0.68"),
+        ("尖段 0.78", "0.78"),
+        ("快充 1.00", "1.00"),
+        ("超充 1.50", "1.50")
     ]
+
+    private var autoResolvedWithoutOverride: ResolvedChargeCost? {
+        ChargePricingResolver.resolve(
+            for: charge,
+            overrides: [:],
+            defaultUnitPrice: store.defaultChargeUnitPrice,
+            billingBasis: store.chargeBillingBasis,
+            tariffSchedule: store.chargeTariffSchedule
+        )
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // 1. Charge Record Summary Banner
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                    // 1. Charge Record Summary Banner + Automatic TOU / Tier Pricing Explanation
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
                             Text(charge.address.isEmpty ? "充电记录" : charge.address)
-                                .font(.system(size: 15, weight: .bold))
+                                .font(.system(size: 14.5, weight: .bold))
                                 .foregroundStyle(TetePalette.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
+                                .lineLimit(2)
+                            Spacer(minLength: 6)
                             Text("\(charge.startSoc)% → \(charge.endSoc)%")
                                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(TetePalette.emerald)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
 
                         HStack {
@@ -518,6 +546,22 @@ struct ChargeCostEditorSheet: View {
                             Text(String(format: "计费电量 %.2f kWh（%@）", billableKwh, store.chargeBillingBasis.shortTitle))
                                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(TetePalette.accent)
+                        }
+
+                        if let autoInfo = autoResolvedWithoutOverride {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.badge.checkmark.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(TetePalette.emerald)
+                                Text(autoPricingHintText(autoInfo))
+                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .lineLimit(2)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
                     }
                     .surfaceCard(padding: 15)
@@ -635,10 +679,10 @@ struct ChargeCostEditorSheet: View {
                     if store.chargeCostOverrides[charge.id] != nil {
                         Button {
                             store.clearCustomChargeCost(chargeID: charge.id)
-                            store.showToast("已恢复按默认单价计算")
+                            store.showToast("已恢复按自动分时 / 默认电价计算")
                             dismiss()
                         } label: {
-                            Text("清除本次单独改价（恢复默认单价）")
+                            Text("清除本次单独改价（恢复自动分时/默认电价）")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(Color.orange)
                                 .frame(maxWidth: .infinity, minHeight: 42)
@@ -669,7 +713,7 @@ struct ChargeCostEditorSheet: View {
             .onAppear {
                 guard !didBootstrap else { return }
                 didBootstrap = true
-                alsoSetAsDefaultPrice = (store.defaultChargeUnitPrice == nil)
+                alsoSetAsDefaultPrice = false
                 if let resolved = store.resolvedCost(for: charge) {
                     unitPriceText = ChargePricingResolver.formatUnitPriceInput(resolved.unitPricePerKwh)
                     totalCostText = String(format: "%.2f", resolved.totalCost)
@@ -677,6 +721,19 @@ struct ChargeCostEditorSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func autoPricingHintText(_ info: ResolvedChargeCost) -> String {
+        if let tou = info.touBreakdown {
+            var parts: [String] = []
+            if tou.valleyFraction > 0.005 { parts.append(String(format: "谷%.0f%%", tou.valleyFraction * 100)) }
+            if tou.flatFraction > 0.005 { parts.append(String(format: "平%.0f%%", tou.flatFraction * 100)) }
+            if tou.peakFraction > 0.005 { parts.append(String(format: "峰%.0f%%", tou.peakFraction * 100)) }
+            if tou.sharpPeakFraction > 0.005 { parts.append(String(format: "尖%.0f%%", tou.sharpPeakFraction * 100)) }
+            let detail = parts.joined(separator: " + ")
+            return String(format: "自动匹配：%@（%@）· 折合 ¥%.2f/度 → ¥%.2f", info.rateDetailLabel, detail, info.unitPricePerKwh, info.totalCost)
+        }
+        return String(format: "自动匹配：%@ · ¥%.2f/度 → ¥%.2f", info.rateDetailLabel, info.unitPricePerKwh, info.totalCost)
     }
 
     private func saveAction() {

@@ -59,12 +59,36 @@ public enum GrafanaDecoder {
                   let startDate = asDate(row["start_date"]) else {
                 return nil
             }
+            let startFormatted = TeslaMateAddressFormatter.format(
+                geofence: asString(row["start_geofence"]),
+                displayName: asString(row["start_display_name"]),
+                state: asString(row["start_state"]),
+                city: asString(row["start_city"]),
+                county: asString(row["start_county"]),
+                neighbourhood: asString(row["start_neighbourhood"]),
+                road: asString(row["start_road"]),
+                houseNumber: asString(row["start_house_number"]),
+                poiName: asString(row["start_poi_name"]),
+                fallback: asString(row["start_addr"]) ?? "未知起点"
+            )
+            let endFormatted = TeslaMateAddressFormatter.format(
+                geofence: asString(row["end_geofence"]),
+                displayName: asString(row["end_display_name"]),
+                state: asString(row["end_state"]),
+                city: asString(row["end_city"]),
+                county: asString(row["end_county"]),
+                neighbourhood: asString(row["end_neighbourhood"]),
+                road: asString(row["end_road"]),
+                houseNumber: asString(row["end_house_number"]),
+                poiName: asString(row["end_poi_name"]),
+                fallback: asString(row["end_addr"]) ?? "未知终点"
+            )
             return DriveRecord(
                 id: id,
                 startDate: startDate,
                 endDate: asDate(row["end_date"]),
-                startAddress: asString(row["start_addr"]) ?? "未知起点",
-                endAddress: asString(row["end_addr"]) ?? "未知终点",
+                startAddress: startFormatted,
+                endAddress: endFormatted,
                 distanceKm: asDouble(row["distance"]) ?? 0,
                 durationMin: asInt(row["duration_min"]) ?? 0,
                 startSoc: asInt(row["start_soc"]),
@@ -147,11 +171,23 @@ public enum GrafanaDecoder {
                   let startDate = asDate(row["start_date"]) else {
                 return nil
             }
+            let detailedAddress = TeslaMateAddressFormatter.format(
+                geofence: asString(row["geofence_name"]),
+                displayName: asString(row["addr_display_name"]),
+                state: asString(row["addr_state"]),
+                city: asString(row["addr_city"]),
+                county: asString(row["addr_county"]),
+                neighbourhood: asString(row["addr_neighbourhood"]),
+                road: asString(row["addr_road"]),
+                houseNumber: asString(row["addr_house_number"]),
+                poiName: asString(row["addr_poi_name"]),
+                fallback: asString(row["address"]) ?? "充电站"
+            )
             return ChargeRecord(
                 id: id,
                 startDate: startDate,
                 endDate: asDate(row["end_date"]),
-                address: asString(row["address"]) ?? "充电站",
+                address: detailedAddress,
                 energyAddedKwh: asDouble(row["charge_energy_added"]) ?? 0,
                 startSoc: asInt(row["start_battery_level"]) ?? 0,
                 endSoc: asInt(row["end_battery_level"]) ?? 0,
@@ -162,7 +198,11 @@ public enum GrafanaDecoder {
                 outsideTempAvg: asDouble(row["outside_temp_avg"]),
                 cost: asDouble(row["cost"]),
                 latitude: asDouble(row["latitude"]),
-                longitude: asDouble(row["longitude"])
+                longitude: asDouble(row["longitude"]),
+                maxPowerKw: asDouble(row["max_power_kw"]),
+                isFastCharger: asBool(row["is_fast_charger"]),
+                fastChargerBrand: asString(row["fast_charger_brand"]),
+                fastChargerType: asString(row["fast_charger_type"])
             )
         }
     }
@@ -272,6 +312,22 @@ public enum GrafanaDecoder {
             return trimmed.isEmpty ? nil : trimmed
         }
         return nil
+    }
+
+    public static func asBool(_ val: Any?) -> Bool? {
+        switch val {
+        case let b as Bool: return b
+        case let i as Int: return i != 0
+        case let n as NSNumber: return n.boolValue
+        case let s as String:
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "t", "1", "yes": return true
+            case "false", "f", "0", "no": return false
+            default: return nil
+            }
+        default:
+            return nil
+        }
     }
 
     public static func asDate(_ val: Any?) -> Date? {
