@@ -57,6 +57,7 @@ public struct DashcamSEIFrame: Equatable, Sendable {
     public var accelXMps2: Double
     public var accelYMps2: Double
     public var accelZMps2: Double
+    public var longitudinalMotionMps2: Double?
 
     public init(
         timestampSec: Double,
@@ -74,7 +75,8 @@ public struct DashcamSEIFrame: Equatable, Sendable {
         headingDeg: Double,
         accelXMps2: Double,
         accelYMps2: Double,
-        accelZMps2: Double
+        accelZMps2: Double,
+        longitudinalMotionMps2: Double? = nil
     ) {
         self.timestampSec = timestampSec
         self.frameSeqNo = frameSeqNo
@@ -92,6 +94,7 @@ public struct DashcamSEIFrame: Equatable, Sendable {
         self.accelXMps2 = accelXMps2
         self.accelYMps2 = accelYMps2
         self.accelZMps2 = accelZMps2
+        self.longitudinalMotionMps2 = longitudinalMotionMps2
     }
 
     public var speedKmh: Double {
@@ -774,14 +777,122 @@ public enum DashcamCameraAngle: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum DashcamClipCategory: String, CaseIterable, Identifiable, Sendable {
+    case saved = "saved"
+    case sentry = "sentry"
+    case recent = "recent"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .saved: return "手动保存"
+        case .sentry: return "哨兵模式"
+        case .recent: return "最近记录"
+        case .custom: return "其他片段"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .saved: return "保存"
+        case .sentry: return "哨兵"
+        case .recent: return "最近"
+        case .custom: return "片段"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .saved: return "bookmark.fill"
+        case .sentry: return "shield.lefthalf.filled"
+        case .recent: return "clock.arrow.circlepath"
+        case .custom: return "film"
+        }
+    }
+}
+
+public struct DashcamEventMetadata: Equatable, Sendable {
+    public let timestampRaw: String?
+    public let triggerDate: Date?
+    public let city: String?
+    public let street: String?
+    public let reasonRaw: String?
+    public let latitude: Double?
+    public let longitude: Double?
+
+    public init(
+        timestampRaw: String? = nil,
+        triggerDate: Date? = nil,
+        city: String? = nil,
+        street: String? = nil,
+        reasonRaw: String? = nil,
+        latitude: Double? = nil,
+        longitude: Double? = nil
+    ) {
+        self.timestampRaw = timestampRaw
+        self.triggerDate = triggerDate
+        self.city = city
+        self.street = street
+        self.reasonRaw = reasonRaw
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+
+    public var reasonChineseLabel: String? {
+        guard let r = reasonRaw?.lowercased(), !r.isEmpty else { return nil }
+        if r.contains("honk") { return "鸣笛触发保存" }
+        if r.contains("dashcam_icon") || r.contains("dashcam_panel") || r.contains("launcher_action") || r.contains("user_interaction") {
+            return "手动点击保存"
+        }
+        if r.contains("sentry_aware_accel") || r.contains("panic") || r.contains("intrusion") {
+            return "哨兵震动警报"
+        }
+        if r.contains("sentry") {
+            return "哨兵移动目标"
+        }
+        if r.contains("aeb") || r.contains("fcw") || r.contains("emergency") || r.contains("collision") {
+            return "紧急制动保存"
+        }
+        return nil
+    }
+
+    public var locationSummary: String? {
+        let c = city?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let s = street?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !c.isEmpty && !s.isEmpty { return "\(c)·\(s)" }
+        if !s.isEmpty { return s }
+        if !c.isEmpty { return c }
+        return nil
+    }
+}
+
 public struct DashcamEventClipGroup: Identifiable, Equatable, Sendable {
     public let id: String
+    public let timestampKey: String
     public let displayTitle: String
+    public let shortTimeLabel: String
     public let cameraURLs: [DashcamCameraAngle: URL]
 
-    public init(id: String, displayTitle: String, cameraURLs: [DashcamCameraAngle: URL]) {
+    public init(
+        id: String,
+        timestampKey: String? = nil,
+        displayTitle: String,
+        shortTimeLabel: String? = nil,
+        cameraURLs: [DashcamCameraAngle: URL]
+    ) {
         self.id = id
+        let ts = timestampKey ?? id
+        self.timestampKey = ts
         self.displayTitle = displayTitle
+        if let shortTimeLabel {
+            self.shortTimeLabel = shortTimeLabel
+        } else if let spaceIdx = displayTitle.lastIndex(of: " ") {
+            self.shortTimeLabel = String(displayTitle[displayTitle.index(after: spaceIdx)...])
+        } else {
+            self.shortTimeLabel = displayTitle
+        }
         self.cameraURLs = cameraURLs
     }
 
@@ -799,6 +910,47 @@ public struct DashcamEventClipGroup: Identifiable, Equatable, Sendable {
 
     public var availableAngles: [DashcamCameraAngle] {
         DashcamCameraAngle.allCases.filter { cameraURLs[$0] != nil }
+    }
+}
+
+public struct DashcamUSBEvent: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let category: DashcamClipCategory
+    public let displayTitle: String
+    public let subtitle: String
+    public let sortKey: String
+    /// Chronologically ordered (oldest -> newest) 1-minute multi-cam clip segments inside this event.
+    public let segments: [DashcamEventClipGroup]
+    /// Segment ID containing the trigger moment (for Saved/Sentry events) or newest segment (for Recent sessions).
+    public let defaultSegmentID: String
+    public let metadata: DashcamEventMetadata?
+
+    public init(
+        id: String,
+        category: DashcamClipCategory,
+        displayTitle: String,
+        subtitle: String,
+        sortKey: String,
+        segments: [DashcamEventClipGroup],
+        defaultSegmentID: String,
+        metadata: DashcamEventMetadata? = nil
+    ) {
+        self.id = id
+        self.category = category
+        self.displayTitle = displayTitle
+        self.subtitle = subtitle
+        self.sortKey = sortKey
+        self.segments = segments
+        self.defaultSegmentID = defaultSegmentID
+        self.metadata = metadata
+    }
+
+    public var maxCameraCount: Int {
+        segments.map { $0.availableAngles.count }.max() ?? 1
+    }
+
+    public var defaultSegment: DashcamEventClipGroup? {
+        segments.first(where: { $0.id == defaultSegmentID }) ?? segments.last
     }
 }
 
@@ -838,25 +990,37 @@ public struct TrajectoryPoint2D: Equatable, Sendable {
     }
 }
 
+public enum LongitudinalChevronMode: String, Equatable, Sendable {
+    case none = "none"
+    case decelerating = "decelerating" // Inverted downward V-chevrons (▼ / ⌄) flowing far -> near
+    case accelerating = "accelerating" // Upright forward V-chevrons (▲ / ⌃) flowing near -> far
+}
+
 public struct TrajectoryRibbon2D: Equatable, Sendable {
     public let leftEdge: [TrajectoryPoint2D]
     public let rightEdge: [TrajectoryPoint2D]
     public let centerLine: [TrajectoryPoint2D]
     public let isAutonomous: Bool
     public let isBraking: Bool
+    public let chevronMode: LongitudinalChevronMode
+    public let chevronIntensity: Double
 
     public init(
         leftEdge: [TrajectoryPoint2D],
         rightEdge: [TrajectoryPoint2D],
         centerLine: [TrajectoryPoint2D],
         isAutonomous: Bool,
-        isBraking: Bool
+        isBraking: Bool,
+        chevronMode: LongitudinalChevronMode = .none,
+        chevronIntensity: Double = 0.0
     ) {
         self.leftEdge = leftEdge
         self.rightEdge = rightEdge
         self.centerLine = centerLine
         self.isAutonomous = isAutonomous
         self.isBraking = isBraking
+        self.chevronMode = chevronMode
+        self.chevronIntensity = chevronIntensity
     }
 }
 
@@ -913,12 +1077,58 @@ public enum DashcamTrajectoryProjector {
         }
 
         let braking = frame.brakeApplied || frame.accelXMps2 <= -2.2
+        let (chevMode, chevIntensity) = resolveChevronState(for: frame)
         return TrajectoryRibbon2D(
             leftEdge: leftPts,
             rightEdge: rightPts,
             centerLine: centerPts,
             isAutonomous: frame.autopilotState.isAutonomous,
-            isBraking: braking
+            isBraking: braking,
+            chevronMode: chevMode,
+            chevronIntensity: chevIntensity
         )
+    }
+
+    private static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        let t = min(1.0, max(0.0, (x - edge0) / max(0.001, edge1 - edge0)))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    public static func resolveChevronState(for frame: DashcamSEIFrame) -> (mode: LongitudinalChevronMode, intensity: Double) {
+        // Hide dynamic chevrons when stationary / very low parking creep (< 1.2 m/s ~ 4.3 km/h) unless actively holding brake while rolling
+        guard frame.speedMps >= 1.1 else {
+            if frame.brakeApplied && frame.speedMps >= 0.35 {
+                return (.decelerating, 0.45)
+            }
+            return (.none, 0.0)
+        }
+
+        let aLong = frame.longitudinalMotionMps2 ?? frame.accelXMps2
+
+        // 1. Deceleration (▼ / ⌄): triggered by negative longitudinal G-force (regen / braking <= -0.56 m/s²) or physical brake pedal
+        let effectiveDecelMps2: Double = {
+            var d = aLong < 0 ? abs(aLong) : 0.0
+            if frame.brakeApplied {
+                d = max(d, 1.55)
+            }
+            return d
+        }()
+
+        if effectiveDecelMps2 >= 0.56 {
+            let ramp = smoothstep(0.56, 3.00, effectiveDecelMps2)
+            return (.decelerating, 0.24 + 0.76 * ramp)
+        }
+
+        // 2. Acceleration (▲ / ⌃): triggered by positive longitudinal acceleration (>= +0.54 m/s²) or brisk throttle pedal input
+        if !frame.brakeApplied {
+            let pedalBoost = frame.acceleratorPedal >= 0.34 ? (frame.acceleratorPedal - 0.20) * 2.8 : 0.0
+            let effectiveAccelMps2 = max(aLong, pedalBoost)
+            if effectiveAccelMps2 >= 0.54 {
+                let ramp = smoothstep(0.54, 2.60, effectiveAccelMps2)
+                return (.accelerating, 0.25 + 0.75 * ramp)
+            }
+        }
+
+        return (.none, 0.0)
     }
 }

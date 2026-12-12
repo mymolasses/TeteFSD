@@ -45,6 +45,7 @@ enum CamCutHUDRenderer {
         barOpacity: Double,
         showTrajectory: Bool,
         trajectoryStyle: DashcamTrajectoryStyle,
+        showAccelDecelChevrons: Bool = true,
         timeSeriesSlices: [DashcamTimeSeriesSlice],
         chartPlacement: DashcamChartPlacement,
         bottomChartMode: DashcamBottomChartMode,
@@ -89,7 +90,8 @@ enum CamCutHUDRenderer {
                 in: ctx,
                 viewportRect: trajRect,
                 frame: activeFrame,
-                style: trajectoryStyle
+                style: trajectoryStyle,
+                showAccelDecelChevrons: showAccelDecelChevrons
             )
             ctx.restoreGState()
         }
@@ -362,11 +364,35 @@ enum CamCutHUDRenderer {
         )
     }
 
+    private static func samplePolylineExtrapolated(_ pts: [TrajectoryPoint2D], at progress: Double) -> TrajectoryPoint2D {
+        let n = pts.count
+        guard n >= 2 else { return pts.first ?? TrajectoryPoint2D(xNorm: 0.5, yNorm: 1.0) }
+        if progress < 0.0 {
+            let p0 = pts[0]
+            let p1 = pts[1]
+            let scale = progress * Double(n - 1)
+            return TrajectoryPoint2D(
+                xNorm: p0.xNorm + (p1.xNorm - p0.xNorm) * scale,
+                yNorm: p0.yNorm + (p1.yNorm - p0.yNorm) * scale
+            )
+        } else if progress > 1.0 {
+            let pPrev = pts[n - 2]
+            let pLast = pts[n - 1]
+            let scale = (progress - 1.0) * Double(n - 1)
+            return TrajectoryPoint2D(
+                xNorm: pLast.xNorm + (pLast.xNorm - pPrev.xNorm) * scale,
+                yNorm: pLast.yNorm + (pLast.yNorm - pPrev.yNorm) * scale
+            )
+        }
+        return samplePolyline(pts, at: progress)
+    }
+
     private static func drawTrajectoryRibbon(
         in ctx: CGContext,
         viewportRect: CGRect,
         frame: DashcamSEIFrame,
-        style: DashcamTrajectoryStyle
+        style: DashcamTrajectoryStyle,
+        showAccelDecelChevrons: Bool
     ) {
         let ribbon = DashcamTrajectoryProjector.projectRibbon(for: frame, style: style)
         let count = ribbon.leftEdge.count
@@ -460,9 +486,179 @@ enum CamCutHUDRenderer {
         ctx.restoreGState()
         ctx.endTransparencyLayer()
 
-        if ribbon.isBraking {
+        if showAccelDecelChevrons && ribbon.chevronMode != .none && ribbon.chevronIntensity > 0.01 {
+            drawAccelDecelChevrons(
+                in: ctx,
+                ribbon: ribbon,
+                frame: frame,
+                isRainbow: isRainbow,
+                project: pt
+            )
+        } else if !showAccelDecelChevrons && ribbon.isBraking {
             drawBrakeNearGlow(in: ctx, nearPt: nearPt, farPt: farPt, colorSpace: colorSpace)
         }
+        ctx.restoreGState()
+    }
+
+    /// Renders 1:1 FSD v15 3D perspective-foreshortened curved V-chevrons clipped inside the trajectory ribbon:
+    /// - Decelerating (`▼` / `⌄`): 4 repeating full-width downward V-bands flowing far -> near (clips into a crisp inverted `▼` triangle at the top cut edge), shading the blue/rainbow ribbon in deep navy-slate (`~48%` peak darkening).
+    /// - Accelerating (`▲` / `⌃`): exact 180° longitudinal mirror — 4 repeating upward/forward V-bands flowing near -> far (clips into a forward `▲` triangle), highlighted in luminous ice-cyan / white thrust bands.
+    private static func drawAccelDecelChevrons(
+        in ctx: CGContext,
+        ribbon: TrajectoryRibbon2D,
+        frame: DashcamSEIFrame,
+        isRainbow: Bool,
+        project: (TrajectoryPoint2D) -> CGPoint
+    ) {
+        let count = ribbon.centerLine.count
+        guard count >= 3 else { return }
+
+        let yHorizon = 0.405
+        let yNear = max(yHorizon + 0.08, ribbon.centerLine[0].yNorm)
+        let yFar = max(yHorizon + 0.05, ribbon.centerLine[count - 1].yNorm)
+        let ySpan = max(0.05, yNear - yFar)
+
+        let invNear = 1.0 / (yNear - yHorizon)
+        let invFar = 1.0 / (yFar - yHorizon)
+
+        // Exact closed-form mapping from normalized 3D ground distance g in [0, 1] -> ribbon polyline parameter u in [0, 1]
+        func groundToRibbonU(_ g: Double) -> Double {
+            let invY = max(0.25, invNear + g * (invFar - invNear))
+            let targetY = yHorizon + (1.0 / invY)
+            return (yNear - targetY) / ySpan
+        }
+
+        // Interpolates (or extrapolates near ends) across leftEdge (-1) -> centerLine (0) -> rightEdge (+1)
+        func ribbonScreenPoint(u: Double, lateralV: Double) -> CGPoint {
+            let c = samplePolylineExtrapolated(ribbon.centerLine, at: u)
+            if abs(lateralV) < 0.0001 {
+                return project(c)
+            } else if lateralV < 0 {
+                let l = samplePolylineExtrapolated(ribbon.leftEdge, at: u)
+                let t = min(1.0, -lateralV)
+                return project(
+                    TrajectoryPoint2D(
+                        xNorm: c.xNorm + (l.xNorm - c.xNorm) * t,
+                        yNorm: c.yNorm + (l.yNorm - c.yNorm) * t
+                    )
+                )
+            } else {
+                let r = samplePolylineExtrapolated(ribbon.rightEdge, at: u)
+                let t = min(1.0, lateralV)
+                return project(
+                    TrajectoryPoint2D(
+                        xNorm: c.xNorm + (r.xNorm - c.xNorm) * t,
+                        yNorm: c.yNorm + (r.yNorm - c.yNorm) * t
+                    )
+                )
+            }
+        }
+
+        // Gently rounded central ~8.5% V-apex matching FSD v15 reference pixels
+        func roundedApexLateral(_ v: Double) -> Double {
+            let r = 0.085
+            return sqrt(v * v + r * r) - r
+        }
+
+        let intensity = min(1.0, max(0.0, ribbon.chevronIntensity))
+        let isDecel = (ribbon.chevronMode == .decelerating)
+        let lambdaG = 0.25 // 4.0 repeating perspective-foreshortened chevrons along the ribbon
+        let sweepG = 0.67 * lambdaG // ~43 deg 3D ground-plane wing sweepback
+        let dutyThicknessG = 0.47 * lambdaG // 47% filled chevron band / 53% base ribbon band
+
+        let cycleRateHz = isDecel ? 1.55 : 1.65
+        let rawScroll = (frame.timestampSec * cycleRateHz).truncatingRemainder(dividingBy: 1.0)
+        let scrollFrac = (rawScroll < 0) ? (rawScroll + 1.0) : rawScroll
+
+        let lateralSteps = 18
+        let lateralVs: [Double] = (0...lateralSteps).map { -1.0 + 2.0 * Double($0) / Double(lateralSteps) }
+
+        ctx.saveGState()
+        ctx.setShouldAntialias(true)
+
+        for m in -3...6 {
+            // Decel (▼) scrolls far -> near (decreasing g); Accel (▲) scrolls near -> far (increasing g)
+            let gApex: Double = isDecel
+                ? (Double(m) - scrollFrac) * lambdaG
+                : (Double(m) + scrollFrac) * lambdaG
+
+            // Quick reject if entire V-band is completely outside [-0.30, 1.35]
+            let gMinEst = gApex - sweepG - dutyThicknessG
+            let gMaxEst = gApex + sweepG + dutyThicknessG
+            if gMaxEst < -0.25 || gMinEst > 1.32 { continue }
+
+            let uCenter = groundToRibbonU(min(1.25, max(-0.25, gApex)))
+            // Keep strong visibility up to top edge so the clipped top ▼ / ▲ triangle wedge stays crisp, with gentle far feather
+            let farEnvelope: CGFloat = {
+                if uCenter <= 0.80 { return 1.0 }
+                let t = min(1.0, max(0.0, (uCenter - 0.80) / 0.28))
+                return CGFloat(0.42 + 0.58 * 0.5 * (1.0 + cos(t * .pi)))
+            }()
+
+            let bandPoly = CGMutablePath()
+            for (idx, v) in lateralVs.enumerated() {
+                let prof = roundedApexLateral(v)
+                let gLower = isDecel
+                    ? (gApex + sweepG * prof)
+                    : (gApex - sweepG * prof - dutyThicknessG)
+                let ptLower = ribbonScreenPoint(u: groundToRibbonU(gLower), lateralV: v)
+                if idx == 0 {
+                    bandPoly.move(to: ptLower)
+                } else {
+                    bandPoly.addLine(to: ptLower)
+                }
+            }
+            for v in lateralVs.reversed() {
+                let prof = roundedApexLateral(v)
+                let gUpper = isDecel
+                    ? (gApex + sweepG * prof + dutyThicknessG)
+                    : (gApex - sweepG * prof)
+                let ptUpper = ribbonScreenPoint(u: groundToRibbonU(gUpper), lateralV: v)
+                bandPoly.addLine(to: ptUpper)
+            }
+            bandPoly.closeSubpath()
+
+            if isDecel {
+                let peakAlpha: CGFloat = isRainbow ? 0.46 : (ribbon.isAutonomous ? 0.50 : 0.36)
+                let fillCol = UIColor(
+                    red: 4.0 / 255.0,
+                    green: 12.0 / 255.0,
+                    blue: 26.0 / 255.0,
+                    alpha: peakAlpha * CGFloat(intensity) * farEnvelope
+                )
+                ctx.setFillColor(fillCol.cgColor)
+                ctx.addPath(bandPoly)
+                ctx.fillPath()
+            } else {
+                // Acceleration (▲): subtle dark gap anchor + luminous forward thrust chevron band
+                let gapPoly = CGMutablePath()
+                for (idx, v) in lateralVs.enumerated() {
+                    let prof = roundedApexLateral(v)
+                    let gGapLow = gApex - sweepG * prof - lambdaG
+                    let p = ribbonScreenPoint(u: groundToRibbonU(gGapLow), lateralV: v)
+                    if idx == 0 { gapPoly.move(to: p) } else { gapPoly.addLine(to: p) }
+                }
+                for v in lateralVs.reversed() {
+                    let prof = roundedApexLateral(v)
+                    let gGapHigh = gApex - sweepG * prof - dutyThicknessG
+                    gapPoly.addLine(to: ribbonScreenPoint(u: groundToRibbonU(gGapHigh), lateralV: v))
+                }
+                gapPoly.closeSubpath()
+
+                let troughAlpha: CGFloat = (isRainbow ? 0.15 : 0.13) * CGFloat(intensity) * farEnvelope
+                ctx.setFillColor(UIColor(red: 5/255, green: 12/255, blue: 24/255, alpha: troughAlpha).cgColor)
+                ctx.addPath(gapPoly)
+                ctx.fillPath()
+
+                let highlightCol: UIColor = isRainbow
+                    ? UIColor(white: 1.0, alpha: 0.40 * CGFloat(intensity) * farEnvelope)
+                    : UIColor(red: 210/255, green: 243/255, blue: 255/255, alpha: 0.44 * CGFloat(intensity) * farEnvelope)
+                ctx.setFillColor(highlightCol.cgColor)
+                ctx.addPath(bandPoly)
+                ctx.fillPath()
+            }
+        }
+
         ctx.restoreGState()
     }
 

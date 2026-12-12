@@ -70,6 +70,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
     let statusBarOpacity: Double
     let showTrajectory: Bool
     let trajectoryStyle: DashcamTrajectoryStyle
+    let showAccelDecelChevrons: Bool
     let showTimeSeriesChart: Bool
     let chartMetrics: [DashcamChartMetric]
     let chartPlacement: DashcamChartPlacement
@@ -93,6 +94,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         statusBarOpacity: Double,
         showTrajectory: Bool,
         trajectoryStyle: DashcamTrajectoryStyle,
+        showAccelDecelChevrons: Bool = true,
         showTimeSeriesChart: Bool,
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
@@ -115,6 +117,7 @@ final class CamCutCompositionInstruction: NSObject, AVVideoCompositionInstructio
         self.statusBarOpacity = statusBarOpacity
         self.showTrajectory = showTrajectory
         self.trajectoryStyle = trajectoryStyle
+        self.showAccelDecelChevrons = showAccelDecelChevrons
         self.showTimeSeriesChart = showTimeSeriesChart
         self.chartMetrics = chartMetrics
         self.chartPlacement = chartPlacement
@@ -324,6 +327,7 @@ final class CamCutVideoCompositor: NSObject, AVVideoCompositing {
                         barOpacity: instruction.statusBarOpacity,
                         showTrajectory: instruction.showTrajectory,
                         trajectoryStyle: instruction.trajectoryStyle,
+                        showAccelDecelChevrons: instruction.showAccelDecelChevrons,
                         timeSeriesSlices: chartSlices,
                         chartPlacement: instruction.chartPlacement,
                         bottomChartMode: instruction.bottomChartMode,
@@ -467,6 +471,7 @@ enum CamCutVideoExporter {
         statusBarOpacity: Double,
         showTrajectory: Bool,
         trajectoryStyle: DashcamTrajectoryStyle,
+        showAccelDecelChevrons: Bool = true,
         showTimeSeriesChart: Bool,
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
@@ -642,6 +647,7 @@ enum CamCutVideoExporter {
             statusBarOpacity: statusBarOpacity,
             showTrajectory: showTrajectory,
             trajectoryStyle: trajectoryStyle,
+            showAccelDecelChevrons: showAccelDecelChevrons,
             showTimeSeriesChart: showTimeSeriesChart,
             chartMetrics: chartMetrics,
             chartPlacement: chartPlacement,

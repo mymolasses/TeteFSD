@@ -340,7 +340,43 @@ public enum DashcamSEIParser {
             }
         }
 
+        populateSmoothedLongitudinalMotion(&frames)
         return frames
+    }
+
+    /// Precomputes asymmetric EMA-smoothed longitudinal acceleration (`τ_attack = 0.16s`, `τ_release = 0.44s`) so road bumps never flicker chevrons while braking/acceleration decay glides smoothly like FSD v15.
+    public static func populateSmoothedLongitudinalMotion(_ frames: inout [DashcamSEIFrame]) {
+        guard frames.count >= 4 else { return }
+        let hasNativeIMU = frames.contains { abs($0.accelXMps2) > 0.02 }
+
+        var rawAccel = [Double](repeating: 0.0, count: frames.count)
+        if hasNativeIMU {
+            for i in frames.indices {
+                rawAccel[i] = frames[i].accelXMps2
+            }
+        } else {
+            // Fallback for older firmware omitting IMU field 14: central-difference dv/dt over ±4 frames
+            for i in frames.indices {
+                let lo = max(0, i - 4)
+                let hi = min(frames.count - 1, i + 4)
+                let dt = frames[hi].timestampSec - frames[lo].timestampSec
+                if dt > 0.05 {
+                    rawAccel[i] = (frames[hi].speedMps - frames[lo].speedMps) / dt
+                }
+            }
+        }
+
+        var ema = rawAccel[0]
+        frames[0].longitudinalMotionMps2 = ema
+        for i in 1..<frames.count {
+            let dt = max(0.005, min(0.5, frames[i].timestampSec - frames[i - 1].timestampSec))
+            let x = rawAccel[i]
+            let isIncreasingMagnitude = (abs(x) > abs(ema)) && (x * ema >= 0)
+            let tau = isIncreasingMagnitude ? 0.16 : 0.44
+            let alpha = 1.0 - exp(-dt / tau)
+            ema += alpha * (x - ema)
+            frames[i].longitudinalMotionMps2 = ema
+        }
     }
 
     // MARK: - Event Detection, Lookup, USB Grouping & Built-in Demo
@@ -405,38 +441,316 @@ public enum DashcamSEIParser {
         return dLow <= dHigh ? frames[low] : frames[high]
     }
 
+    private static func parseStemAngleAndPrefix(_ stem: String) -> (prefix: String, angle: DashcamCameraAngle) {
+        // Matches e.g. "2026-12-11_15-30-12-front", "2026-12-06_12-59-32-front_副本", "2026-12-11_15-30-12-left_repeater (1)"
+        let lower = stem.lowercased()
+        // Sort longest rawValue first ("right_repeater" before "back"/"front")
+        let orderedAngles = DashcamCameraAngle.allCases.sorted { $0.rawValue.count > $1.rawValue.count }
+        for angle in orderedAngles {
+            let token = "-\(angle.rawValue)"
+            if let range = lower.range(of: token, options: .backwards) {
+                let tail = lower[range.upperBound...]
+                let isCleanBoundary = tail.isEmpty || tail.first?.isLetter == false
+                if isCleanBoundary {
+                    let prefixEnd = stem.index(stem.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: range.lowerBound))
+                    let prefix = String(stem[..<prefixEnd])
+                    if !prefix.isEmpty {
+                        return (prefix, angle)
+                    }
+                }
+            }
+        }
+        return (stem, .front)
+    }
+
     public static func groupDirectoryClips(urls: [URL]) -> [DashcamEventClipGroup] {
-        let mp4s = urls.filter { $0.pathExtension.lowercased() == "mp4" }
+        let mp4s = urls.filter {
+            let name = $0.lastPathComponent
+            return !name.hasPrefix(".") && !name.hasPrefix("._") && $0.pathExtension.lowercased() == "mp4"
+        }
         var grouped: [String: [DashcamCameraAngle: URL]] = [:]
         var titles: [String: String] = [:]
 
         for url in mp4s {
             let stem = url.deletingPathExtension().lastPathComponent
-            var matchedAngle: DashcamCameraAngle?
-            var prefix = stem
-
-            for angle in DashcamCameraAngle.allCases {
-                let suffix = "-\(angle.rawValue)"
-                if stem.lowercased().hasSuffix(suffix) {
-                    matchedAngle = angle
-                    prefix = String(stem.dropLast(suffix.count))
-                    break
-                }
-            }
-
-            let angle = matchedAngle ?? .front
-            grouped[prefix, default: [:]][angle] = url
-            if titles[prefix] == nil {
-                titles[prefix] = formatTeslaTimestampPrefix(prefix)
+            let parsed = parseStemAngleAndPrefix(stem)
+            grouped[parsed.prefix, default: [:]][parsed.angle] = url
+            if titles[parsed.prefix] == nil {
+                titles[parsed.prefix] = formatTeslaTimestampPrefix(parsed.prefix)
             }
         }
 
         return grouped.keys.sorted(by: >).map { key in
             DashcamEventClipGroup(
                 id: key,
+                timestampKey: key,
                 displayTitle: titles[key] ?? key,
                 cameraURLs: grouped[key] ?? [:]
             )
+        }
+    }
+
+    public static func parseEventMetadataJSON(_ data: Data) -> DashcamEventMetadata? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        let tsRaw = obj["timestamp"] as? String
+        let city = obj["city"] as? String
+        let street = obj["street"] as? String
+        let reason = obj["reason"] as? String
+        let lat: Double? = {
+            if let d = obj["est_lat"] as? Double { return d }
+            if let s = obj["est_lat"] as? String { return Double(s) }
+            return nil
+        }()
+        let lon: Double? = {
+            if let d = obj["est_lon"] as? Double { return d }
+            if let s = obj["est_lon"] as? String { return Double(s) }
+            return nil
+        }()
+
+        var parsedDate: Date?
+        if let tsRaw, !tsRaw.isEmpty {
+            let iso = ISO8601DateFormatter()
+            parsedDate = iso.date(from: tsRaw)
+            if parsedDate == nil {
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.timeZone = .current
+                for fmt in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd_HH-mm-ss"] {
+                    df.dateFormat = fmt
+                    if let d = df.date(from: tsRaw) {
+                        parsedDate = d
+                        break
+                    }
+                }
+            }
+        }
+
+        return DashcamEventMetadata(
+            timestampRaw: tsRaw,
+            triggerDate: parsedDate,
+            city: city,
+            street: street,
+            reasonRaw: reason,
+            latitude: lat,
+            longitude: lon
+        )
+    }
+
+    /// Automatically classifies an entire Tesla USB drive (or any TeslaCam subfolder) into separated Events across:
+    /// - `SavedClips` (手动保存：按事件文件夹独立拆分为多条事件，解析 `event.json` 触发原因/地点并自动定位触发分钟片段)
+    /// - `SentryClips` (哨兵模式：按哨兵事件文件夹独立拆分为多条事件，自动定位哨兵触发分钟片段)
+    /// - `RecentClips` (最近记录：自动合并 6 机位，并按 `> 3 分钟` 时间断档自动切分为多段独立连续行程)
+    public static func scanTeslaCamUSB(
+        urls: [URL],
+        eventJSONByFolder: [String: Data] = [:]
+    ) -> [DashcamUSBEvent] {
+        let validMP4s = urls.filter {
+            let name = $0.lastPathComponent
+            return !name.hasPrefix(".") && !name.hasPrefix("._") && $0.pathExtension.lowercased() == "mp4"
+        }
+        guard !validMP4s.isEmpty else { return [] }
+
+        struct RawBucketKey: Hashable {
+            let category: DashcamClipCategory
+            let folderKey: String
+            let folderPath: String
+            let splitByGap: Bool
+        }
+
+        var bucketFiles: [RawBucketKey: [URL]] = [:]
+
+        for url in validMP4s {
+            let parentURL = url.deletingLastPathComponent().standardizedFileURL
+            let components = parentURL.pathComponents
+            let lowerComps = components.map { $0.lowercased() }
+
+            let key: RawBucketKey
+            if let savedIdx = lowerComps.lastIndex(of: "savedclips") {
+                if savedIdx + 1 < components.count {
+                    let eventFolder = components[savedIdx + 1]
+                    let eventFolderPath = NSString.path(withComponents: Array(components[...(savedIdx + 1)]))
+                    key = RawBucketKey(category: .saved, folderKey: eventFolder, folderPath: eventFolderPath, splitByGap: false)
+                } else {
+                    key = RawBucketKey(category: .saved, folderKey: "SavedClips", folderPath: parentURL.path, splitByGap: true)
+                }
+            } else if let sentryIdx = lowerComps.lastIndex(of: "sentryclips") {
+                if sentryIdx + 1 < components.count {
+                    let eventFolder = components[sentryIdx + 1]
+                    let eventFolderPath = NSString.path(withComponents: Array(components[...(sentryIdx + 1)]))
+                    key = RawBucketKey(category: .sentry, folderKey: eventFolder, folderPath: eventFolderPath, splitByGap: false)
+                } else {
+                    key = RawBucketKey(category: .sentry, folderKey: "SentryClips", folderPath: parentURL.path, splitByGap: true)
+                }
+            } else if lowerComps.contains("recentclips") {
+                key = RawBucketKey(category: .recent, folderKey: "RecentClips", folderPath: parentURL.path, splitByGap: true)
+            } else {
+                // User picked a standalone event subfolder (e.g. "2026-12-11_15-35-20") or custom folder directly
+                let parentName = parentURL.lastPathComponent
+                let looksLikeTeslaEventFolder = TeslaFirmwareFSDMapper.parseDashcamTimestamp(parentName) != nil
+                key = RawBucketKey(
+                    category: looksLikeTeslaEventFolder ? .saved : .custom,
+                    folderKey: parentName,
+                    folderPath: parentURL.path,
+                    splitByGap: !looksLikeTeslaEventFolder
+                )
+            }
+
+            bucketFiles[key, default: []].append(url)
+        }
+
+        // Normalize event.json lookup keys by standardized path
+        var normalizedMeta: [String: DashcamEventMetadata] = [:]
+        for (rawPath, data) in eventJSONByFolder {
+            let cleanPath = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+            if let parsed = parseEventMetadataJSON(data) {
+                normalizedMeta[cleanPath] = parsed
+            }
+        }
+
+        var outEvents: [DashcamUSBEvent] = []
+
+        for (bKey, files) in bucketFiles {
+            // Group 1-minute segments & 6 camera angles inside this bucket
+            var segCameras: [String: [DashcamCameraAngle: URL]] = [:]
+            for fileURL in files {
+                let stem = fileURL.deletingPathExtension().lastPathComponent
+                let parsed = parseStemAngleAndPrefix(stem)
+                segCameras[parsed.prefix, default: [:]][parsed.angle] = fileURL
+            }
+
+            // Sort segments chronologically (oldest -> newest)
+            let chronologicalPrefixes = segCameras.keys.sorted(by: <)
+            guard !chronologicalPrefixes.isEmpty else { continue }
+
+            if bKey.splitByGap {
+                // Split flat RecentClips (or flat folder) into distinct continuous sessions whenever clip gap > 180s (3 minutes)!
+                var sessions: [[String]] = []
+                var currentSession: [String] = []
+                var prevDate: Date?
+
+                for pfx in chronologicalPrefixes {
+                    let dt = TeslaFirmwareFSDMapper.parseDashcamTimestamp(pfx)
+                    if let prev = prevDate, let curr = dt, curr.timeIntervalSince(prev) > 180.0, !currentSession.isEmpty {
+                        sessions.append(currentSession)
+                        currentSession = [pfx]
+                    } else {
+                        currentSession.append(pfx)
+                    }
+                    if let dt { prevDate = dt }
+                }
+                if !currentSession.isEmpty {
+                    sessions.append(currentSession)
+                }
+
+                for sessionPrefixes in sessions {
+                    guard let firstPfx = sessionPrefixes.first, let lastPfx = sessionPrefixes.last else { continue }
+                    let eventID = "\(bKey.category.rawValue)::\(lastPfx)"
+                    let segments: [DashcamEventClipGroup] = sessionPrefixes.map { pfx in
+                        DashcamEventClipGroup(
+                            id: "\(eventID)::\(pfx)",
+                            timestampKey: pfx,
+                            displayTitle: formatTeslaTimestampPrefix(pfx),
+                            cameraURLs: segCameras[pfx] ?? [:]
+                        )
+                    }
+                    let firstTitle = formatTeslaTimestampPrefix(firstPfx)
+                    let lastShort = segments.last?.shortTimeLabel ?? ""
+                    let displayTitle: String
+                    if sessionPrefixes.count > 1, !lastShort.isEmpty {
+                        // Trim seconds on range display for crispness: "12-12 14:10 ~ 14:28"
+                        let startShort = String(firstTitle.prefix(11))
+                        let endShort = String(lastShort.prefix(5))
+                        displayTitle = "\(startShort) ~ \(endShort)"
+                    } else {
+                        displayTitle = firstTitle
+                    }
+                    let maxCams = segments.map { $0.availableAngles.count }.max() ?? 1
+                    let subtitle = sessionPrefixes.count > 1
+                        ? "连续记录 \(sessionPrefixes.count) 段 · \(maxCams) 机位"
+                        : "\(bKey.category.title) · \(maxCams) 机位"
+
+                    outEvents.append(
+                        DashcamUSBEvent(
+                            id: eventID,
+                            category: bKey.category,
+                            displayTitle: displayTitle,
+                            subtitle: subtitle,
+                            sortKey: lastPfx,
+                            segments: segments,
+                            defaultSegmentID: segments.last!.id,
+                            metadata: nil
+                        )
+                    )
+                }
+            } else {
+                // Dedicated Event subfolder (SavedClips/<timestamp>/ or SentryClips/<timestamp>/)
+                let eventID = "\(bKey.category.rawValue)::\(bKey.folderKey)"
+                let meta = normalizedMeta[URL(fileURLWithPath: bKey.folderPath).standardizedFileURL.path]
+                let segments: [DashcamEventClipGroup] = chronologicalPrefixes.map { pfx in
+                    DashcamEventClipGroup(
+                        id: "\(eventID)::\(pfx)",
+                        timestampKey: pfx,
+                        displayTitle: formatTeslaTimestampPrefix(pfx),
+                        cameraURLs: segCameras[pfx] ?? [:]
+                    )
+                }
+
+                // Determine trigger timestamp from event.json or folder name (e.g. "2026-12-11_15-35-20")
+                let triggerDate = meta?.triggerDate ?? TeslaFirmwareFSDMapper.parseDashcamTimestamp(bKey.folderKey)
+                var chosenSegID = segments.last!.id
+                if let trig = triggerDate {
+                    // Find the 1-minute clip whose start timestamp <= triggerDate (within 75s) or closest segment
+                    if let containing = segments.last(where: { seg in
+                        guard let sDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(seg.timestampKey) else { return false }
+                        return sDate <= trig.addingTimeInterval(5.0)
+                    }) {
+                        chosenSegID = containing.id
+                    }
+                }
+
+                let rawTitle = formatTeslaTimestampPrefix(bKey.folderKey)
+                let displayTitle = rawTitle.count >= 11 ? String(rawTitle.prefix(14)) : rawTitle
+                let maxCams = segments.map { $0.availableAngles.count }.max() ?? 1
+
+                var subParts: [String] = []
+                if let reasonLabel = meta?.reasonChineseLabel {
+                    subParts.append(reasonLabel)
+                } else {
+                    subParts.append(bKey.category.title)
+                }
+                if let loc = meta?.locationSummary {
+                    subParts.append(loc)
+                } else {
+                    subParts.append("\(maxCams)机位·\(segments.count)段")
+                }
+
+                let sortKey = TeslaFirmwareFSDMapper.parseDashcamTimestamp(bKey.folderKey) != nil
+                    ? bKey.folderKey
+                    : (chronologicalPrefixes.last ?? bKey.folderKey)
+
+                outEvents.append(
+                    DashcamUSBEvent(
+                        id: eventID,
+                        category: bKey.category,
+                        displayTitle: displayTitle,
+                        subtitle: subParts.joined(separator: " · "),
+                        sortKey: sortKey,
+                        segments: segments,
+                        defaultSegmentID: chosenSegID,
+                        metadata: meta
+                    )
+                )
+            }
+        }
+
+        // Newest events first
+        return outEvents.sorted { lhs, rhs in
+            if lhs.sortKey != rhs.sortKey {
+                return lhs.sortKey > rhs.sortKey
+            }
+            return lhs.id > rhs.id
         }
     }
 
@@ -464,16 +778,33 @@ public enum DashcamSEIParser {
             }
 
             let speedKmh: Double
-            if t < 18.5 {
-                speedKmh = 68.0 + 4.0 * sin(t * 0.4)
+            if t < 6.0 {
+                speedKmh = 46.0 + t * 3.8
+            } else if t < 18.5 {
+                speedKmh = 68.8 + 3.0 * sin((t - 6.0) * 0.4)
             } else if t < 21.5 {
                 speedKmh = max(36.0, 68.0 - (t - 18.5) * 10.5)
+            } else if t < 28.5 {
+                speedKmh = min(68.0, 36.5 + (t - 21.5) * 4.5)
             } else {
-                speedKmh = min(66.0, 36.5 + (t - 21.5) * 3.8)
+                speedKmh = 68.0 + 2.0 * sin(t * 0.5)
             }
 
-            let pedal = brake ? 0.0 : (0.18 + 0.14 * max(0, sin(t * 0.6)))
-            let accelX = brake ? -3.9 : 0.4 * cos(t * 0.5)
+            let pedal: Double
+            let accelX: Double
+            if brake {
+                pedal = 0.0
+                accelX = -3.9
+            } else if t < 6.0 {
+                pedal = 0.42
+                accelX = 1.65
+            } else if t >= 21.6 && t < 28.2 {
+                pedal = 0.46
+                accelX = 1.85
+            } else {
+                pedal = 0.18 + 0.08 * max(0, sin(t * 0.6))
+                accelX = 0.25 * cos(t * 0.5)
+            }
 
             out.append(
                 DashcamSEIFrame(
@@ -496,6 +827,7 @@ public enum DashcamSEIParser {
                 )
             )
         }
+        populateSmoothedLongitudinalMotion(&out)
         return out
     }
 

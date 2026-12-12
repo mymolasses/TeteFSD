@@ -10,6 +10,9 @@ import TeteFSDCore
 
 @MainActor
 final class CamCutStudioViewModel: ObservableObject {
+    @Published var usbEvents: [DashcamUSBEvent] = []
+    @Published var selectedCategoryFilter: DashcamClipCategory? = nil
+    @Published var selectedEventID: String?
     @Published var clipGroups: [DashcamEventClipGroup] = []
     @Published var selectedGroupID: String?
     @Published var multiCamLayout: DashcamMultiCamLayout = .single
@@ -46,6 +49,22 @@ final class CamCutStudioViewModel: ObservableObject {
 
     init() {
         loadBuiltInDemo()
+    }
+
+    var filteredUSBEvents: [DashcamUSBEvent] {
+        guard let cat = selectedCategoryFilter else { return usbEvents }
+        return usbEvents.filter { $0.category == cat }
+    }
+
+    var activeUSBEvent: DashcamUSBEvent? {
+        if let id = selectedEventID, let found = usbEvents.first(where: { $0.id == id }) {
+            return found
+        }
+        return filteredUSBEvents.first ?? usbEvents.first
+    }
+
+    func eventCount(for category: DashcamClipCategory) -> Int {
+        usbEvents.filter { $0.category == category }.count
     }
 
     var activeGroup: DashcamEventClipGroup? {
@@ -86,6 +105,9 @@ final class CamCutStudioViewModel: ObservableObject {
         isDemoMode = true
         isParsingSEI = false
         singleCameraAspectRatio = 1448.0 / 938.0
+        usbEvents = []
+        selectedCategoryFilter = nil
+        selectedEventID = nil
         clipGroups = []
         selectedGroupID = nil
         multiCamLayout = .single
@@ -97,7 +119,7 @@ final class CamCutStudioViewModel: ObservableObject {
         durationSec = 36.0
         trimStartSec = 0.0
         trimEndSec = 36.0
-        currentTimeSec = 14.5
+        currentTimeSec = 19.6
         lastExportedURL = nil
         activeClipDate = nil
         activeClipSoftwareTag = nil
@@ -139,26 +161,67 @@ final class CamCutStudioViewModel: ObservableObject {
         isParsingSEI = true
 
         folderScanTask = Task {
-            let groups = await Task.detached(priority: .userInitiated) {
-                let mp4URLs = Self.collectMP4Files(in: folderURL, maxDepth: 3)
-                return DashcamSEIParser.groupDirectoryClips(urls: mp4URLs)
+            let events = await Task.detached(priority: .userInitiated) {
+                let scanned = Self.collectTeslaCamFiles(in: folderURL, maxDepth: 6)
+                return DashcamSEIParser.scanTeslaCamUSB(
+                    urls: scanned.mp4s,
+                    eventJSONByFolder: scanned.eventJSONs
+                )
             }.value
             guard !Task.isCancelled else { return }
 
-            guard !groups.isEmpty else {
+            guard let firstEvent = events.first, !firstEvent.segments.isEmpty else {
                 self.isParsingSEI = false
                 self.releaseSecurityScope()
-                onToast("该文件夹下未找到 .mp4 行车记录仪视频", true)
+                onToast("该目录下未找到特斯拉行车记录仪 .mp4 视频", true)
                 return
             }
 
             self.isDemoMode = false
-            self.clipGroups = groups
-            let first = groups[0]
-            if first.availableAngles.count >= 3 && self.multiCamLayout == .single {
-                self.multiCamLayout = .tripleBlindSpot
+            self.usbEvents = events
+            self.selectedCategoryFilter = nil
+
+            let savedCnt = events.filter { $0.category == .saved }.count
+            let sentryCnt = events.filter { $0.category == .sentry }.count
+            let recentCnt = events.filter { $0.category == .recent }.count
+            var summaryParts: [String] = []
+            if savedCnt > 0 { summaryParts.append("保存 \(savedCnt)") }
+            if sentryCnt > 0 { summaryParts.append("哨兵 \(sentryCnt)") }
+            if recentCnt > 0 { summaryParts.append("最近 \(recentCnt)") }
+            let summaryToast = summaryParts.isEmpty
+                ? "已识别 \(events.count) 条行车记录"
+                : "已识别 \(events.count) 条记录（\(summaryParts.joined(separator: " · "))）"
+
+            self.selectUSBEvent(firstEvent, customSummaryToast: summaryToast, onToast: onToast)
+        }
+    }
+
+    func setCategoryFilter(_ category: DashcamClipCategory?, onToast: ((String, Bool) -> Void)? = nil) {
+        selectedCategoryFilter = category
+        let matching = filteredUSBEvents
+        guard let first = matching.first else { return }
+        if activeUSBEvent?.category != category && category != nil {
+            selectUSBEvent(first, onToast: onToast)
+        }
+    }
+
+    func selectUSBEvent(
+        _ event: DashcamUSBEvent,
+        customSummaryToast: String? = nil,
+        onToast: ((String, Bool) -> Void)? = nil
+    ) {
+        selectedEventID = event.id
+        clipGroups = event.segments
+        guard let targetSeg = event.defaultSegment ?? event.segments.last else { return }
+        if targetSeg.availableAngles.count >= 3 && multiCamLayout == .single {
+            multiCamLayout = .tripleBlindSpot
+        }
+        selectClipGroup(targetSeg) { msg, isErr in
+            if let summary = customSummaryToast, !isErr {
+                onToast?(summary, false)
+            } else {
+                onToast?(msg, isErr)
             }
-            self.selectClipGroup(first, onToast: onToast)
         }
     }
 
@@ -178,6 +241,9 @@ final class CamCutStudioViewModel: ObservableObject {
             return
         }
         isDemoMode = false
+        usbEvents = []
+        selectedCategoryFilter = nil
+        selectedEventID = nil
         clipGroups = [first]
         multiCamLayout = .single
         selectClipGroup(first, onToast: onToast)
@@ -219,7 +285,7 @@ final class CamCutStudioViewModel: ObservableObject {
 
             // Extract clip recording timestamp from TeslaCam filename or file metadata + check MP4 software metadata atom
             let fileCreation = (try? seiSourceURL.resourceValues(forKeys: [.creationDateKey]))?.creationDate
-            let parsedClipDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(group.id)
+            let parsedClipDate = TeslaFirmwareFSDMapper.parseDashcamTimestamp(group.timestampKey)
                 ?? TeslaFirmwareFSDMapper.parseDashcamTimestamp(seiSourceURL.lastPathComponent)
                 ?? fileCreation
 
@@ -338,6 +404,7 @@ final class CamCutStudioViewModel: ObservableObject {
         statusBarOpacity: Double,
         showTrajectory: Bool,
         trajectoryStyle: DashcamTrajectoryStyle,
+        showAccelDecelChevrons: Bool,
         showTimeSeriesChart: Bool,
         chartMetrics: [DashcamChartMetric],
         chartPlacement: DashcamChartPlacement,
@@ -389,6 +456,7 @@ final class CamCutStudioViewModel: ObservableObject {
                 statusBarOpacity: statusBarOpacity,
                 showTrajectory: showTrajectory,
                 trajectoryStyle: trajectoryStyle,
+                showAccelDecelChevrons: showAccelDecelChevrons,
                 showTimeSeriesChart: showTimeSeriesChart,
                 chartMetrics: chartMetrics,
                 chartPlacement: chartPlacement,
@@ -534,9 +602,16 @@ final class CamCutStudioViewModel: ObservableObject {
         return sourceURL
     }
 
-    nonisolated private static func collectMP4Files(in rootURL: URL, maxDepth: Int) -> [URL] {
-        var results: [URL] = []
+    nonisolated private static func collectTeslaCamFiles(
+        in rootURL: URL,
+        maxDepth: Int
+    ) -> (mp4s: [URL], eventJSONs: [String: Data]) {
+        var mp4s: [URL] = []
+        var eventJSONs: [String: Data] = [:]
         let fm = FileManager.default
+        let ignoredDirNames: Set<String> = [
+            "system volume information", "$recycle.bin", "boombox", "lightshow", "teslatrackmode"
+        ]
 
         func walk(_ dir: URL, depth: Int) {
             guard depth <= maxDepth,
@@ -547,17 +622,28 @@ final class CamCutStudioViewModel: ObservableObject {
                   ) else { return }
 
             for item in items {
+                let name = item.lastPathComponent
+                if name.hasPrefix(".") || name.hasPrefix("._") { continue }
                 let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 if isDir {
-                    walk(item, depth: depth + 1)
-                } else if item.pathExtension.lowercased() == "mp4" {
-                    results.append(item)
+                    if !ignoredDirNames.contains(name.lowercased()) {
+                        walk(item, depth: depth + 1)
+                    }
+                } else {
+                    let lowerName = name.lowercased()
+                    if item.pathExtension.lowercased() == "mp4" {
+                        mp4s.append(item)
+                    } else if lowerName == "event.json",
+                              let data = try? Data(contentsOf: item),
+                              data.count <= 32_768 {
+                        eventJSONs[dir.standardizedFileURL.path] = data
+                    }
                 }
             }
         }
 
         walk(rootURL, depth: 0)
-        return results
+        return (mp4s, eventJSONs)
     }
 }
 
@@ -569,6 +655,7 @@ struct CamCutTabView: View {
     @AppStorage("tetefsd.camcut.barOpacity") private var statusBarOpacity: Double = 0.78
     @AppStorage("tetefsd.camcut.showTrajectory") private var showTrajectory: Bool = true
     @AppStorage("tetefsd.camcut.trajectoryStyle") private var trajectoryStyleRaw: String = DashcamTrajectoryStyle.classicBlue.rawValue
+    @AppStorage("tetefsd.camcut.showTrajectoryChevrons") private var showTrajectoryChevrons: Bool = true
     @AppStorage("tetefsd.camcut.showChart") private var showTimeSeriesChart: Bool = true
     @AppStorage("tetefsd.camcut.chartMetricsCSV") private var chartMetricsCSV: String = "gForce,speed"
     @AppStorage("tetefsd.camcut.chartPlacement") private var chartPlacementRaw: String = DashcamChartPlacement.bottomDocked.rawValue
@@ -585,6 +672,7 @@ struct CamCutTabView: View {
     @AppStorage(DashcamExportFormatSpec.codecStorageKey) private var exportCodecRaw: String = DashcamExportCodec.h264.rawValue
     @AppStorage(DashcamExportFormatSpec.resolutionStorageKey) private var exportResolutionRaw: String = DashcamExportResolution.hd1080p.rawValue
     @State private var showInlineFormatPicker = false
+    @State private var expandUSBEventList = false
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -687,7 +775,9 @@ struct CamCutTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     importToolbarCard
-                    if vm.clipGroups.count > 1 {
+                    if !vm.usbEvents.isEmpty {
+                        usbLibraryBrowserCard
+                    } else if vm.clipGroups.count > 1 {
                         clipGroupStrip
                     }
                     previewCanvasCard
@@ -796,7 +886,266 @@ struct CamCutTabView: View {
         .buttonStyle(PressableScaleStyle())
     }
 
-    // MARK: - 2. Multi-Event USB Folder Strip
+    // MARK: - 2. Smart TeslaCam USB Library Browser (保存 / 哨兵 / 最近 分类 + 多条独立事件 + 事件内分段切换)
+
+    private func categoryTint(_ category: DashcamClipCategory) -> Color {
+        switch category {
+        case .saved: return TetePalette.accent
+        case .sentry: return Color(red: 239/255, green: 68/255, blue: 68/255)
+        case .recent: return TetePalette.emerald
+        case .custom: return Color.purple
+        }
+    }
+
+    private var usbLibraryBrowserCard: some View {
+        let visibleEvents = vm.filteredUSBEvents
+        let currentEvent = vm.activeUSBEvent
+        let standardCategories: [DashcamClipCategory] = [.saved, .sentry, .recent]
+        let hasCustom = vm.eventCount(for: .custom) > 0
+        let displayCategories = hasCustom ? (standardCategories + [.custom]) : standardCategories
+
+        return VStack(alignment: .leading, spacing: 12) {
+            // 1. Header Row
+            HStack(alignment: .center) {
+                HStack(spacing: 6) {
+                    Image(systemName: "externaldrive.fill.badge.checkmark")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Text("U 盘记录仪素材库")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text("\(vm.usbEvents.count) 条")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                        .foregroundStyle(TetePalette.accent)
+                }
+                Spacer()
+                if visibleEvents.count > 2 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            expandUSBEventList.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(expandUSBEventList ? "横向卡片" : "展开列表")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Image(systemName: expandUSBEventList ? "rectangle.grid.1x2" : "list.bullet")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // 2. Category Filter Bar (全部 / 手动保存 / 哨兵模式 / 最近记录)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    usbCategoryChip(
+                        title: "全部",
+                        icon: "square.grid.2x2.fill",
+                        count: vm.usbEvents.count,
+                        tint: TetePalette.accent,
+                        isSelected: vm.selectedCategoryFilter == nil
+                    ) {
+                        vm.setCategoryFilter(nil) { msg, err in store.showToast(msg, isError: err) }
+                    }
+
+                    ForEach(displayCategories) { cat in
+                        let cnt = vm.eventCount(for: cat)
+                        usbCategoryChip(
+                            title: cat.title,
+                            icon: cat.iconName,
+                            count: cnt,
+                            tint: categoryTint(cat),
+                            isSelected: vm.selectedCategoryFilter == cat
+                        ) {
+                            guard cnt > 0 else {
+                                store.showToast("当前 U 盘目录下暂无「\(cat.title)」视频", isError: false)
+                                return
+                            }
+                            vm.setCategoryFilter(cat) { msg, err in store.showToast(msg, isError: err) }
+                        }
+                        .opacity(cnt > 0 ? 1.0 : 0.48)
+                    }
+                }
+            }
+
+            // 3. Separated Multi-Event Cards (Horizontal Strip OR Expanded Vertical List)
+            if visibleEvents.isEmpty {
+                Text("该分类下暂无记录")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .padding(.vertical, 8)
+            } else if expandUSBEventList {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(spacing: 8) {
+                        ForEach(visibleEvents) { ev in
+                            usbEventItemCard(ev, isSelected: ev.id == currentEvent?.id, fullWidth: true)
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(visibleEvents) { ev in
+                            usbEventItemCard(ev, isSelected: ev.id == currentEvent?.id, fullWidth: false)
+                        }
+                    }
+                }
+            }
+
+            // 4. Per-Event 1-Minute Segment Selector (when current event contains >= 2 segments, e.g. 10-min Saved/Sentry event!)
+            if let ev = currentEvent, ev.segments.count > 1 {
+                Divider().overlay(TetePalette.hairline)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 0) {
+                        Text("当前记录分段（共 \(ev.segments.count) 段")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Text(ev.category != .recent ? " · ★ 为事件触发段）" : " · 按时间顺序排列）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(TetePalette.textTertiary)
+                        Spacer()
+                    }
+
+                    ScrollViewReader { segProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Array(ev.segments.enumerated()), id: \.element.id) { idx, seg in
+                                    let isSegSelected = (seg.id == vm.activeGroup?.id)
+                                    let isTriggerSeg = (ev.category != .recent && seg.id == ev.defaultSegmentID)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        vm.selectClipGroup(seg) { msg, err in
+                                            store.showToast(msg, isError: err)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if isTriggerSeg {
+                                                Image(systemName: "star.fill")
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(isSegSelected ? Color.yellow : categoryTint(ev.category))
+                                            }
+                                            Text("\(idx + 1). \(seg.shortTimeLabel)")
+                                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                        }
+                                        .foregroundStyle(isSegSelected ? Color.white : TetePalette.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            isSegSelected ? categoryTint(ev.category) : TetePalette.subtle,
+                                            in: Capsule()
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(seg.id)
+                                }
+                            }
+                        }
+                        .onAppear {
+                            if let activeID = vm.activeGroup?.id {
+                                DispatchQueue.main.async {
+                                    segProxy.scrollTo(activeID, anchor: .center)
+                                }
+                            }
+                        }
+                        .onChange(of: ev.id) { _ in
+                            if let activeID = vm.activeGroup?.id {
+                                DispatchQueue.main.async {
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        segProxy.scrollTo(activeID, anchor: .center)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
+    private func usbCategoryChip(
+        title: String,
+        icon: String,
+        count: Int,
+        tint: Color,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text("\(title) \(count)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(isSelected ? Color.white : TetePalette.textPrimary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(isSelected ? tint : TetePalette.subtle, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func usbEventItemCard(_ event: DashcamUSBEvent, isSelected: Bool, fullWidth: Bool) -> some View {
+        let tint = categoryTint(event.category)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            vm.selectUSBEvent(event) { msg, err in
+                store.showToast(msg, isError: err)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(event.category.shortBadge)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(isSelected ? tint : Color.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(isSelected ? Color.white : tint, in: Capsule())
+
+                    Text(event.displayTitle)
+                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(isSelected ? Color.white : TetePalette.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    Text("\(event.maxCameraCount)机位")
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : TetePalette.textSecondary)
+                }
+
+                HStack(spacing: 6) {
+                    Text(event.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.88) : TetePalette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if event.segments.count > 1 {
+                        Text("\(event.segments.count)段")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(isSelected ? Color.white.opacity(0.9) : TetePalette.textTertiary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(width: fullWidth ? nil : 212)
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+            .background(
+                isSelected ? tint : TetePalette.subtle,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
 
     private var clipGroupStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -909,6 +1258,7 @@ struct CamCutTabView: View {
                     barOpacity: statusBarOpacity,
                     showTrajectory: showTrajectory,
                     trajectoryStyle: trajectoryStyle,
+                    showAccelDecelChevrons: showTrajectoryChevrons,
                     timeSeriesSlices: liveSlices,
                     chartPlacement: chartPlacement,
                     bottomChartMode: bottomChartMode,
@@ -1458,6 +1808,21 @@ struct CamCutTabView: View {
                             .buttonStyle(.plain)
                         }
                     }
+
+                    Toggle(isOn: $showTrajectoryChevrons) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("加减速正/倒三角动态指示")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Text("减速时轨迹内向车头流动倒三角 ▼ · 加速时向前推进正三角 ▲")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                    }
+                    .tint(TetePalette.accent)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
 
@@ -1689,6 +2054,7 @@ struct CamCutTabView: View {
                         statusBarOpacity: statusBarOpacity,
                         showTrajectory: showTrajectory,
                         trajectoryStyle: trajectoryStyle,
+                        showAccelDecelChevrons: showTrajectoryChevrons,
                         showTimeSeriesChart: showTimeSeriesChart,
                         chartMetrics: selectedChartMetrics,
                         chartPlacement: chartPlacement,
@@ -1854,6 +2220,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
     let barOpacity: Double
     let showTrajectory: Bool
     let trajectoryStyle: DashcamTrajectoryStyle
+    let showAccelDecelChevrons: Bool
     let timeSeriesSlices: [DashcamTimeSeriesSlice]
     let chartPlacement: DashcamChartPlacement
     let bottomChartMode: DashcamBottomChartMode
@@ -1882,6 +2249,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         uiView.barOpacity = barOpacity
         uiView.showTrajectory = showTrajectory
         uiView.trajectoryStyle = trajectoryStyle
+        uiView.showAccelDecelChevrons = showAccelDecelChevrons
         uiView.timeSeriesSlices = timeSeriesSlices
         uiView.chartPlacement = chartPlacement
         uiView.bottomChartMode = bottomChartMode
@@ -1903,6 +2271,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
         var barOpacity: Double = 0.78
         var showTrajectory: Bool = true
         var trajectoryStyle: DashcamTrajectoryStyle = .classicBlue
+        var showAccelDecelChevrons: Bool = true
         var timeSeriesSlices: [DashcamTimeSeriesSlice] = []
         var chartPlacement: DashcamChartPlacement = .bottomDocked
         var bottomChartMode: DashcamBottomChartMode = .stackedLanes
@@ -1950,6 +2319,7 @@ private struct CamCutLiveOverlayRepresentable: UIViewRepresentable {
                 barOpacity: barOpacity,
                 showTrajectory: showTrajectory,
                 trajectoryStyle: trajectoryStyle,
+                showAccelDecelChevrons: showAccelDecelChevrons,
                 timeSeriesSlices: timeSeriesSlices,
                 chartPlacement: chartPlacement,
                 bottomChartMode: bottomChartMode,

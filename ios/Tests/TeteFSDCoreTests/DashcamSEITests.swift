@@ -253,6 +253,22 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertGreaterThan(sharpStartW, sharpEndW)
         XCTAssertGreaterThan(straightEndW, 0.16)
         XCTAssertGreaterThan(sharpEndW, 0.18)
+        XCTAssertEqual(straightRibbon.chevronMode, .none)
+
+        // Verify deceleration inverted triangle / chevron mode (▼)
+        var decelFrame = straightFSD
+        decelFrame.accelXMps2 = -2.2
+        let decelRibbon = DashcamTrajectoryProjector.projectRibbon(for: decelFrame)
+        XCTAssertEqual(decelRibbon.chevronMode, .decelerating)
+        XCTAssertGreaterThan(decelRibbon.chevronIntensity, 0.65)
+
+        // Verify acceleration upright triangle / chevron mode (▲)
+        var accelFrame = straightFSD
+        accelFrame.accelXMps2 = 1.8
+        accelFrame.acceleratorPedal = 0.45
+        let accelRibbon = DashcamTrajectoryProjector.projectRibbon(for: accelFrame)
+        XCTAssertEqual(accelRibbon.chevronMode, .accelerating)
+        XCTAssertGreaterThan(accelRibbon.chevronIntensity, 0.60)
     }
 
     func testGroupsTeslaCamUSBDirectoryClipsByTimestampPrefix() {
@@ -526,5 +542,77 @@ final class DashcamSEITests: XCTestCase {
         let hevc2kSpec = DashcamExportFormatSpec(container: .mov, codec: .hevc, resolution: .qhd2k)
         XCTAssertEqual(hevc2kSpec.summaryBadge, "MOV · HEVC · 2K")
         XCTAssertEqual(hevc2kSpec.resolution.maxPixelEdge, 2560.0, accuracy: 0.1)
+    }
+
+    func testTeslaCamUSBScannerClassifiesSavedSentryRecentAndSeparatesMultipleEvents() {
+        let urls: [URL] = [
+            // macOS AppleDouble junk file (must be ignored!)
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30/._2026-12-12_10-04-00-front.mp4"),
+
+            // Saved Event #1 (2 segments x 4 cameras, trigger at 10:05:25 => 2nd segment 10-05-00 is trigger segment!)
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30/2026-12-12_10-04-00-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30/2026-12-12_10-04-00-back.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30/2026-12-12_10-05-00-front.MP4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30/2026-12-12_10-05-00-back.MP4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30/2026-12-12_10-05-00-left_repeater.MP4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30/2026-12-12_10-05-00-right_repeater.MP4"),
+
+            // Saved Event #2 (separate independent saved event earlier in the morning!)
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_08-20-10/2026-12-12_08-19-50-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_08-20-10/2026-12-12_08-19-50-left_pillar.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_08-20-10/2026-12-12_08-19-50-right_pillar.mp4"),
+
+            // Sentry Event #1
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SentryClips/2026-12-11_22-15-08/2026-12-11_22-14-05-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SentryClips/2026-12-11_22-15-08/2026-12-11_22-15-05-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/SentryClips/2026-12-11_22-15-08/2026-12-11_22-15-05-back.mp4"),
+
+            // RecentClips: Session A (14:00 & 14:01 consecutive) + 2-hour parking gap + Session B (16:30) => must split into 2 separate Recent events!
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/RecentClips/2026-12-12_14-00-00-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/RecentClips/2026-12-12_14-00-00-back.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/RecentClips/2026-12-12_14-01-00-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/RecentClips/2026-12-12_16-30-00-front.mp4"),
+            URL(fileURLWithPath: "/Volumes/TESLA/TeslaCam/RecentClips/2026-12-12_16-30-00-left_repeater.mp4")
+        ]
+
+        let saved1JSON = """
+        {"timestamp":"2026-12-12T10:05:25","city":"武汉市","street":"晴川大道","reason":"user_interaction_honk"}
+        """.data(using: .utf8)!
+        let sentry1JSON = """
+        {"timestamp":"2026-12-11T22:15:08","city":"武汉市","reason":"sentry_aware_object_detection"}
+        """.data(using: .utf8)!
+
+        let events = DashcamSEIParser.scanTeslaCamUSB(
+            urls: urls,
+            eventJSONByFolder: [
+                "/Volumes/TESLA/TeslaCam/SavedClips/2026-12-12_10-05-30": saved1JSON,
+                "/Volumes/TESLA/TeslaCam/SentryClips/2026-12-11_22-15-08": sentry1JSON
+            ]
+        )
+
+        // Expect 5 separated events total: 2 Saved + 1 Sentry + 2 Recent sessions!
+        XCTAssertEqual(events.count, 5)
+        XCTAssertEqual(events.filter { $0.category == .saved }.count, 2)
+        XCTAssertEqual(events.filter { $0.category == .sentry }.count, 1)
+        XCTAssertEqual(events.filter { $0.category == .recent }.count, 2)
+
+        // Newest overall is Recent Session B (16:30)
+        XCTAssertEqual(events.first?.category, .recent)
+        XCTAssertEqual(events.first?.segments.count, 1)
+        XCTAssertEqual(events.first?.maxCameraCount, 2)
+
+        // Saved Event #1 has 2 segments, max 4 cameras, honk metadata & auto-pinpoints 10-05-00 trigger segment!
+        let saved1 = events.first(where: { $0.id == "saved::2026-12-12_10-05-30" })
+        XCTAssertNotNil(saved1)
+        XCTAssertEqual(saved1?.segments.count, 2)
+        XCTAssertEqual(saved1?.maxCameraCount, 4)
+        XCTAssertTrue(saved1?.subtitle.contains("鸣笛触发保存") == true)
+        XCTAssertTrue(saved1?.subtitle.contains("武汉市") == true)
+        XCTAssertEqual(saved1?.defaultSegment?.timestampKey, "2026-12-12_10-05-00")
+
+        // Sentry Event #1 pinpoints 22-15-05 trigger segment
+        let sentry1 = events.first(where: { $0.id == "sentry::2026-12-11_22-15-08" })
+        XCTAssertEqual(sentry1?.defaultSegment?.timestampKey, "2026-12-11_22-15-05")
+        XCTAssertTrue(sentry1?.subtitle.contains("哨兵移动目标") == true)
     }
 }
