@@ -4,6 +4,66 @@ import MapKit
 import TeteFSDCore
 #endif
 
+/// 1:1 Vector Replica of Tesla In-Car Active FSD / Autosteer Blue Steering-Wheel Badge Icon
+struct TeslaFSDSteeringWheelIcon: View {
+    var size: CGFloat = 19
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let d = min(canvasSize.width, canvasSize.height)
+            let center = CGPoint(x: canvasSize.width / 2.0, y: canvasSize.height / 2.0)
+            let discRect = CGRect(x: center.x - d / 2.0, y: center.y - d / 2.0, width: d, height: d)
+
+            // 1. Tesla FSD active electric-blue circular disc
+            let discPath = Path(ellipseIn: discRect)
+            context.fill(
+                discPath,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 48/255, green: 128/255, blue: 255/255),
+                        Color(red: 28/255, green: 94/255, blue: 235/255)
+                    ]),
+                    startPoint: CGPoint(x: center.x, y: discRect.minY),
+                    endPoint: CGPoint(x: center.x, y: discRect.maxY)
+                )
+            )
+
+            // 2. Crisp white outer steering wheel rim
+            let r = d * 0.315
+            let rimRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2.0, height: r * 2.0)
+            context.stroke(
+                Path(ellipseIn: rimRect),
+                with: .color(.white),
+                style: StrokeStyle(lineWidth: max(1.2, d * 0.095), lineCap: .round, lineJoin: .round)
+            )
+
+            // 3. Sculpted Tesla 3-spoke airbag hub & lower spokes
+            var hub = Path()
+            hub.move(to: CGPoint(x: center.x - r * 0.88, y: center.y - r * 0.08))
+            hub.addQuadCurve(
+                to: CGPoint(x: center.x + r * 0.88, y: center.y - r * 0.08),
+                control: CGPoint(x: center.x, y: center.y - r * 0.24)
+            )
+            hub.addLine(to: CGPoint(x: center.x + r * 0.88, y: center.y + r * 0.14))
+            hub.addQuadCurve(
+                to: CGPoint(x: center.x + r * 0.17, y: center.y + r * 0.26),
+                control: CGPoint(x: center.x + r * 0.42, y: center.y + r * 0.16)
+            )
+            hub.addLine(to: CGPoint(x: center.x + r * 0.14, y: center.y + r * 0.88))
+            hub.addLine(to: CGPoint(x: center.x - r * 0.14, y: center.y + r * 0.88))
+            hub.addLine(to: CGPoint(x: center.x - r * 0.17, y: center.y + r * 0.26))
+            hub.addQuadCurve(
+                to: CGPoint(x: center.x - r * 0.88, y: center.y + r * 0.14),
+                control: CGPoint(x: center.x - r * 0.42, y: center.y + r * 0.16)
+            )
+            hub.closeSubpath()
+            context.fill(hub, with: .color(.white))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 private enum OverviewFSDMileageMode: String, CaseIterable, Identifiable {
     case vehicleTotal = "vehicleTotal"
     case telemetryTracked = "telemetryTracked"
@@ -64,12 +124,21 @@ struct OverviewTabView: View {
 
     private var headerBar: some View {
         let ov = store.overview
-        return HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 4) {
+        let fsdVersionLabel: String? = {
+            guard let ver = store.fsdSummary?.fsdVersion, !ver.isEmpty else { return nil }
+            if ver.hasPrefix("202") { return "智驾固件 \(ver)" }
+            return ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)"
+        }()
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(store.displayCarName)
                         .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+
                     if let sw = ov?.softwareVersion, !sw.isEmpty {
                         let shortVer = sw.split(separator: " ").first.map(String.init) ?? sw
                         Text("固件 \(shortVer)")
@@ -78,46 +147,78 @@ struct OverviewTabView: View {
                             .padding(.vertical, 3)
                             .background(TetePalette.subtle, in: Capsule())
                             .foregroundStyle(TetePalette.textSecondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                Text(subtitleText)
-                    .font(.system(size: 13))
-                    .foregroundStyle(TetePalette.textSecondary)
-            }
-            Spacer()
-            HStack(spacing: 8) {
-                Button {
-                    toggleDayNight()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: colorScheme == .dark ? "moon.fill" : "sun.max.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(colorScheme == .dark ? "暗夜" : "白昼")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(TetePalette.subtle, in: Capsule())
-                }
-                .buttonStyle(PressableScaleStyle())
 
-                Button {
-                    Task { await store.refreshAll() }
-                } label: {
-                    Group {
-                        if store.isLoading {
-                            ProgressView().scaleEffect(0.8)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 6)
+
+                HStack(spacing: 8) {
+                    Button {
+                        toggleDayNight()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: colorScheme == .dark ? "moon.fill" : "sun.max.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(colorScheme == .dark ? "暗夜" : "白昼")
+                                .font(.system(size: 12, weight: .semibold))
                         }
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(TetePalette.subtle, in: Capsule())
                     }
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .frame(width: 34, height: 34)
-                    .background(TetePalette.subtle, in: Circle())
+                    .buttonStyle(PressableScaleStyle())
+
+                    Button {
+                        Task { await store.refreshAll() }
+                    } label: {
+                        Group {
+                            if store.isLoading {
+                                ProgressView().scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                        }
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .frame(width: 34, height: 34)
+                        .background(TetePalette.subtle, in: Circle())
+                    }
+                    .buttonStyle(PressableScaleStyle())
                 }
-                .buttonStyle(PressableScaleStyle())
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            // Second Row: Sync status on left + FSD Version capsule neatly positioned below Firmware badge (zero overlap even while syncing!)
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 5) {
+                    if store.isLoading {
+                        Circle()
+                            .fill(TetePalette.accent)
+                            .frame(width: 5.5, height: 5.5)
+                    }
+                    Text(subtitleText)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(store.isLoading ? TetePalette.accent : TetePalette.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+
+                if let fsdVersionLabel {
+                    HStack(spacing: 4.5) {
+                        TeslaFSDSteeringWheelIcon(size: 13)
+                        Text(fsdVersionLabel)
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(TetePalette.accentSoft, in: Capsule())
+                    .foregroundStyle(TetePalette.accent)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Spacer(minLength: 0)
             }
         }
         .padding(.top, 6)
@@ -126,7 +227,7 @@ struct OverviewTabView: View {
     private var subtitleText: String {
         if let dt = store.overview?.updatedAt {
             let t = dt.formatted(date: .omitted, time: .shortened)
-            return store.isLoading ? "正在同步最新车况 · 上次更新 \(t)" : "数据更新于 \(t)"
+            return store.isLoading ? "同步车况中 · \(t)" : "数据更新于 \(t)"
         }
         return store.isLoading ? "正在同步实时车况..." : "下拉刷新同步实时车况"
     }
@@ -272,47 +373,39 @@ struct OverviewTabView: View {
         let hasTelemetryData = (count > 0 || trackedTotal > 0.05)
 
         return VStack(alignment: .leading, spacing: 11) {
-            // 1. Header Row (Title + FSD Version Badge + Analytics Link)
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
+            // 1. Header Row: Tesla In-Car Blue Steering Wheel Icon + Title + Analytics Link, with Full-Width Un-Truncated Subtitle Below
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 7) {
+                    TeslaFSDSteeringWheelIcon(size: 18.5)
+
                     Text("FSD 智驾表现")
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(TetePalette.textPrimary)
-                    Text(
-                        isTelemetryMode
-                            ? ("自 \(telTime ?? "开启实时遥测") 起 · 已逐段统计 \(count) 段行程")
-                            : (actDate.map { "自 \($0) 启用以来 · 已剔除开通前里程" } ?? "车机累计智驾总表统计")
-                    )
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                }
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 8)
 
-                if let ver = sum?.fsdVersion, !ver.isEmpty {
-                    let label = ver.hasPrefix("202") ? "固件 \(ver)" : (ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)")
-                    Text(label)
-                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
-                        .background(TetePalette.accentSoft, in: Capsule())
-                        .foregroundStyle(TetePalette.accent)
-                }
-
-                NavigationLink {
-                    FSDAnalyticsView()
-                } label: {
-                    HStack(spacing: 2.5) {
-                        Text("日/月/年/全量")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
+                    NavigationLink {
+                        FSDAnalyticsView()
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Text("日/月/年/全量")
+                                .font(.system(size: 12, weight: .medium))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.textSecondary)
                     }
-                    .foregroundStyle(TetePalette.textSecondary)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+
+                Text(
+                    isTelemetryMode
+                        ? ("自 \(telTime ?? "开启实时遥测") 起 · 已逐段统计 \(count) 段行程")
+                        : (actDate.map { "自 \($0) 启用以来 · 已剔除开通前里程" } ?? "车机累计智驾总表统计")
+                )
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(TetePalette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             // 2. 1-Tap Mode Switcher: [车机 FSD 总里程 | 遥测后统计里程]
@@ -679,11 +772,18 @@ struct OverviewTabView: View {
 
                         Spacer(minLength: 6)
 
-                        Text(String(format: "+%.1f kWh · %d%%→%d%%", latestCharge.energyAddedKwh, latestCharge.startSoc, latestCharge.endSoc))
-                            .font(.system(size: 13, weight: .bold).monospacedDigit())
-                            .foregroundStyle(TetePalette.emerald)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(String(format: "+%.1f kWh · %d%%→%d%%", latestCharge.energyAddedKwh, latestCharge.startSoc, latestCharge.endSoc))
+                                .font(.system(size: 13, weight: .bold).monospacedDigit())
+                                .foregroundStyle(TetePalette.emerald)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            if let costInfo = store.resolvedCost(for: latestCharge) {
+                                Text(String(format: "¥%.2f", costInfo.totalCost))
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                            }
+                        }
 
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))

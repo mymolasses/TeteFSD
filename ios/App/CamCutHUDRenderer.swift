@@ -105,19 +105,7 @@ enum CamCutHUDRenderer {
             && layout != .pipTopLeft
             && position != .topCenter
 
-        // 1. Multi-cam grid seams & top-left camera angle tags when >= 2 cameras are merged
-        if slotBadges.count > 1 {
-            drawMultiCamAnnotations(
-                in: ctx,
-                slotBadges: slotBadges,
-                videoStageRect: videoStageRect,
-                statusBarPos: position,
-                hasTopLeftFloatingChart: hasTopLeftFloatingChart,
-                scale: s
-            )
-        }
-
-        // 2. 3D Projected Driving Trajectory Ribbon (clipped strictly to Front camera in D, or Rear camera in R gear!)
+        // 1. 3D Projected Driving Trajectory Ribbon (clipped strictly to Front camera in D, or Rear camera in R gear!)
         if showTrajectory, let trajRect = trajectoryTargetRect, trajRect.width > 30, trajRect.height > 30 {
             ctx.saveGState()
             if trajectoryIsOverlayPiP {
@@ -137,7 +125,7 @@ enum CamCutHUDRenderer {
             ctx.restoreGState()
         }
 
-        // 3. Telemetry Charts: Either Floating inside video OR Full-Width Docked at the very bottom (CamCut style)
+        // 2. Telemetry Charts: Either Floating inside video OR Full-Width Docked at the very bottom (CamCut style)
         if !validSlices.isEmpty {
             if chartPlacement == .bottomDocked && bottomChartRect.height > 20 {
                 drawBottomDockedCharts(
@@ -169,7 +157,10 @@ enum CamCutHUDRenderer {
             && watermarkPosition.isIntegratedInStatusBar
             && hasAnyMetadata
 
-        // 3.5. Outside-Top Header Bar OR Inside-Video Smart PiP-Safe Recording Timestamp + Firmware/FSD Watermark
+        // 3. Recording Timestamp & Version Watermark FIRST:
+        // When status bar is floating at top (.topCenter) AND time/version is displayed at top,
+        // time/version hugs the very top edge of the video first, and the status bar renders cleanly right below it!
+        var drawnWatermarkRect: CGRect? = nil
         if renderOutsideTop {
             drawOutsideTopHeader(
                 in: ctx,
@@ -181,7 +172,7 @@ enum CamCutHUDRenderer {
                 scale: s
             )
         } else if hasAnyMetadata && !renderIntegratedInFooter {
-            drawVersionWatermark(
+            drawnWatermarkRect = drawVersionWatermark(
                 in: ctx,
                 videoStageRect: videoStageRect,
                 timeText: cleanTime.isEmpty ? nil : cleanTime,
@@ -197,8 +188,16 @@ enum CamCutHUDRenderer {
             )
         }
 
-        // 4. Exact CamCut Status Bar (+ optional zero-occlusion Integrated Metadata Sub-Row at outside bottom)
-        drawStatusBar(
+        let topWatermarkBottomY: CGFloat? = {
+            guard let wmRect = drawnWatermarkRect,
+                  wmRect.minY < videoStageRect.minY + videoStageRect.height * 0.30 else {
+                return nil
+            }
+            return wmRect.maxY
+        }()
+
+        // 4. Exact CamCut Status Bar (snug against bottom/top video edge, or right beneath top time watermark when .topCenter!)
+        let drawnStatusBarRect = drawStatusBar(
             in: ctx,
             totalCanvasSize: totalCanvasSize,
             videoStageRect: videoStageRect,
@@ -206,9 +205,23 @@ enum CamCutHUDRenderer {
             frame: activeFrame,
             position: position,
             barOpacity: min(1.0, max(0.0, barOpacity)),
+            topMetadataMaxY: topWatermarkBottomY,
             integratedTimeText: renderIntegratedInFooter && !cleanTime.isEmpty ? cleanTime : nil,
             integratedWatermarkText: renderIntegratedInFooter && !cleanWM.isEmpty ? cleanWM : nil
         )
+
+        // 5. Multi-cam grid seams & top-left camera angle tags (auto-clearing top status bar / top-left PiP / floating chart)
+        if slotBadges.count > 1 {
+            let topBarObstacleMaxY: CGFloat? = (position == .topCenter) ? drawnStatusBarRect.maxY : nil
+            drawMultiCamAnnotations(
+                in: ctx,
+                slotBadges: slotBadges,
+                videoStageRect: videoStageRect,
+                topStatusBarMaxY: topBarObstacleMaxY,
+                hasTopLeftFloatingChart: hasTopLeftFloatingChart,
+                scale: s
+            )
+        }
     }
 
     // MARK: - 1. Multi-Cam Seams & Top-Left Angle Badges
@@ -217,7 +230,7 @@ enum CamCutHUDRenderer {
         in ctx: CGContext,
         slotBadges: [CamCutSlotBadgeInfo],
         videoStageRect: CGRect,
-        statusBarPos: DashcamStatusBarPosition,
+        topStatusBarMaxY: CGFloat?,
         hasTopLeftFloatingChart: Bool,
         scale s: CGFloat
     ) {
@@ -256,8 +269,8 @@ enum CamCutHUDRenderer {
                     // Top-left PiP exists (e.g. 左翼子板 in 主视+双盲区 or 左上画中画): place main slot's "前视" badge right below the left PiP
                     pillY = blockingPiP.rect.maxY + 6.5 * s
                 } else if isStageTopLeftTile {
-                    if statusBarPos == .topCenter {
-                        pillY = max(pillY, videoStageRect.minY + 60.0 * s)
+                    if let topBarMaxY = topStatusBarMaxY {
+                        pillY = max(pillY, topBarMaxY + 5.5 * s)
                     } else if hasTopLeftFloatingChart {
                         pillY = max(pillY, videoStageRect.minY + 80.0 * s)
                     }
@@ -373,6 +386,7 @@ enum CamCutHUDRenderer {
 
     // MARK: - 1B. Smart PiP-Safe Recording Timestamp + Vehicle Firmware & FSD Version HUD Watermark
 
+    @discardableResult
     private static func drawVersionWatermark(
         in ctx: CGContext,
         videoStageRect: CGRect,
@@ -386,16 +400,17 @@ enum CamCutHUDRenderer {
         layout: DashcamMultiCamLayout,
         isAutonomous: Bool,
         scale s: CGFloat
-    ) {
+    ) -> CGRect? {
         let singleLineText: String = {
             if let t = timeText, let v = versionText { return "\(t)  ·  \(v)" }
             return timeText ?? versionText ?? ""
         }()
-        guard !singleLineText.isEmpty else { return }
+        guard !singleLineText.isEmpty else { return nil }
 
-        // Resolve effective in-video placement (if user picked outside/integrated while status bar is inside video, use .topCenter)
+        // Resolve effective in-video placement:
+        // Always default to .topCenter (even when statusBarPos == .topCenter!) so time/version hugs the very top edge first and the status bar renders right below it!
         var effectivePos: DashcamWatermarkPosition = (watermarkPos.isIntegratedInStatusBar || watermarkPos.isOutsideTop)
-            ? (statusBarPos == .topCenter ? .bottomRight : .topCenter)
+            ? .topCenter
             : watermarkPos
 
         let hasTopLeftPiP = (layout == .pipTopLeft || layout == .tripleBlindSpot) && statusBarPos != .topCenter
@@ -409,9 +424,11 @@ enum CamCutHUDRenderer {
         let isConstrainedCenterGap = isTopPlacement && hasTopLeftPiP && hasTopRightPiP
 
         // Compute exact PiP-safe & top-left-badge-safe horizontal sky corridor [topSafeMinX, topSafeMaxX]
-        let margin = 10.0 * s
-        var topSafeMinX = videoStageRect.minX + margin
-        var topSafeMaxX = videoStageRect.maxX - margin
+        let edgeMarginX = 9.0 * s
+        let topEdgePadY = (statusBarPos == .topCenter ? 3.8 : 5.2) * s
+        let bottomEdgePadY = 5.5 * s
+        var topSafeMinX = videoStageRect.minX + edgeMarginX
+        var topSafeMaxX = videoStageRect.maxX - edgeMarginX
         if statusBarPos != .topCenter {
             if hasTopLeftPiP {
                 let leftPiPRight = videoStageRect.minX + videoStageRect.width * (layout == .tripleBlindSpot ? 0.295 : 0.320)
@@ -427,7 +444,7 @@ enum CamCutHUDRenderer {
         }
         let maxAllowedW = isTopPlacement
             ? max(76.0 * s, topSafeMaxX - topSafeMinX)
-            : max(76.0 * s, videoStageRect.width - margin * 2)
+            : max(76.0 * s, videoStageRect.width - edgeMarginX * 2)
 
         let baseFontSize = (isPlainText ? 10.0 : 9.4) * s * (isConstrainedCenterGap ? 0.88 : 1.0)
         let font = UIFont.monospacedDigitSystemFont(
@@ -536,45 +553,38 @@ enum CamCutHUDRenderer {
 
         switch effectivePos {
         case .topCenter, .statusBarIntegrated, .outsideTop:
-            // Center inside the open sky corridor (stays dead-center in tripleBlindSpot/single, and shifts cleanly left of top-right PiP in pipTopRight!)
+            // Hug the very top edge of the video! When statusBarPos == .topCenter, status bar will render right below this rect.
             let idealCenterX = videoStageRect.midX - pillW / 2.0
             x = min(max(idealCenterX, topSafeMinX), max(topSafeMinX, topSafeMaxX - pillW))
-            y = videoStageRect.minY + (isConstrainedCenterGap ? 7.5 * s : margin)
-            if statusBarPos == .topCenter {
-                y += 46.0 * s
-            } else if layout == .quadGrid && hasMultiCamBadges {
+            y = videoStageRect.minY + (isConstrainedCenterGap ? 5.0 * s : topEdgePadY)
+            if layout == .quadGrid && hasMultiCamBadges && statusBarPos != .topCenter {
                 // Keep clear of top-right quad tile's top-left camera angle badge at x = 0.5*W + 8*s
-                y += 19.5 * s
+                y += 18.0 * s
             }
         case .topRight:
             x = max(topSafeMinX, topSafeMaxX - pillW)
-            y = videoStageRect.minY + margin
-            if statusBarPos == .topCenter {
-                y += 46.0 * s
-            }
+            y = videoStageRect.minY + topEdgePadY
         case .topLeft:
             x = min(topSafeMinX, max(topSafeMinX, topSafeMaxX - pillW))
-            y = videoStageRect.minY + margin
-            if statusBarPos == .topCenter {
-                y += 46.0 * s
-            } else if !hasTopLeftPiP {
+            y = videoStageRect.minY + topEdgePadY
+            if statusBarPos != .topCenter && !hasTopLeftPiP {
                 if hasFloatingTopLeftChart {
-                    y += 88.0 * s
+                    y += 84.0 * s
                 } else if hasMultiCamBadges {
-                    y += 22.0 * s
+                    y += 21.0 * s
                 }
             }
         case .bottomRight:
-            x = videoStageRect.maxX - pillW - margin
-            y = videoStageRect.maxY - pillH - margin
+            x = videoStageRect.maxX - pillW - edgeMarginX
+            y = videoStageRect.maxY - pillH - bottomEdgePadY
             if !statusBarPos.isOutsideVideo && (statusBarPos == .bottomRight || statusBarPos == .bottomCenter) {
-                y -= 48.0 * s
+                y -= 40.5 * s
             }
         case .bottomLeft:
-            x = videoStageRect.minX + margin
-            y = videoStageRect.maxY - pillH - margin
+            x = videoStageRect.minX + edgeMarginX
+            y = videoStageRect.maxY - pillH - bottomEdgePadY
             if !statusBarPos.isOutsideVideo && (statusBarPos == .bottomLeft || statusBarPos == .bottomCenter) {
-                y -= 48.0 * s
+                y -= 40.5 * s
             }
         }
 
@@ -644,6 +654,7 @@ enum CamCutHUDRenderer {
             }
         }
         ctx.restoreGState()
+        return pillRect
     }
 
     // MARK: - 2. 3D Projected Driving Trajectory Ribbon (Classic CamCut Blue + 1:1 Tesla FSD v14 Single-Spectrum Rainbow Ribbon)
@@ -1475,6 +1486,7 @@ enum CamCutHUDRenderer {
     // MARK: - 4. Exact 1:1 CamCut Status Bar
     // Layout: [D R] (far-left)  ......  ⬅  47 KM/H   🛞(DEAD CENTER)   自动驾驶  ➡  ......  [BrakePedal][ThrottleBar] (far-right)
 
+    @discardableResult
     private static func drawStatusBar(
         in ctx: CGContext,
         totalCanvasSize: CGSize,
@@ -1483,9 +1495,10 @@ enum CamCutHUDRenderer {
         frame: DashcamSEIFrame,
         position: DashcamStatusBarPosition,
         barOpacity: Double,
+        topMetadataMaxY: CGFloat? = nil,
         integratedTimeText: String? = nil,
         integratedWatermarkText: String? = nil
-    ) {
+    ) -> CGRect {
         let s = max(0.35, totalCanvasSize.width / 460.0)
         let isOutside = position.isOutsideVideo
         let isCorner = (position == .bottomLeft || position == .bottomRight)
@@ -1511,19 +1524,43 @@ enum CamCutHUDRenderer {
             ctx.strokePath()
             ctx.restoreGState()
         } else {
-            let barH: CGFloat = (isCorner ? 40.0 : 44.0) * s
+            // Slimmer capsule height & tight 4.5*s vertical edge margin so floating bottom/top status bars sit snug near the video edge!
+            let barH: CGFloat = (isCorner ? 33.5 : 36.0) * s
             let pillW: CGFloat = min(videoStageRect.width - 16 * s, (isCorner ? 332.0 : 396.0) * s)
-            let margin: CGFloat = 12.0 * s
+            let sideMargin: CGFloat = 10.0 * s
+            let verticalEdgeMargin: CGFloat = 4.5 * s
 
             switch position {
             case .bottomCenter, .outsideBottom:
-                barRect = CGRect(x: videoStageRect.midX - pillW / 2.0, y: videoStageRect.maxY - barH - margin, width: pillW, height: barH)
+                barRect = CGRect(
+                    x: videoStageRect.midX - pillW / 2.0,
+                    y: videoStageRect.maxY - barH - verticalEdgeMargin,
+                    width: pillW,
+                    height: barH
+                )
             case .topCenter:
-                barRect = CGRect(x: videoStageRect.midX - pillW / 2.0, y: videoStageRect.minY + margin, width: pillW, height: barH)
+                // If time/version watermark is displayed at top, sit right underneath it; otherwise hug the top edge of the video!
+                let topY: CGFloat
+                if let metaMaxY = topMetadataMaxY {
+                    topY = metaMaxY + 3.0 * s
+                } else {
+                    topY = videoStageRect.minY + verticalEdgeMargin
+                }
+                barRect = CGRect(x: videoStageRect.midX - pillW / 2.0, y: topY, width: pillW, height: barH)
             case .bottomLeft:
-                barRect = CGRect(x: videoStageRect.minX + margin, y: videoStageRect.maxY - barH - margin, width: pillW, height: barH)
+                barRect = CGRect(
+                    x: videoStageRect.minX + sideMargin,
+                    y: videoStageRect.maxY - barH - verticalEdgeMargin,
+                    width: pillW,
+                    height: barH
+                )
             case .bottomRight:
-                barRect = CGRect(x: videoStageRect.maxX - pillW - margin, y: videoStageRect.maxY - barH - margin, width: pillW, height: barH)
+                barRect = CGRect(
+                    x: videoStageRect.maxX - pillW - sideMargin,
+                    y: videoStageRect.maxY - barH - verticalEdgeMargin,
+                    width: pillW,
+                    height: barH
+                )
             }
 
             if alpha > 0.01 {
@@ -1773,6 +1810,7 @@ enum CamCutHUDRenderer {
         }
 
         ctx.restoreGState()
+        return barRect
     }
 
     // MARK: - Exact CamCut Vector Icons (Turn Arrow, Curved-Arm Brake Pedal, Vertical Throttle Bar, Sculpted Steering Wheel)

@@ -15,6 +15,15 @@ final class AppStore: ObservableObject {
     @Published var customCarName: String {
         didSet { UserDefaults.standard.set(customCarName, forKey: customCarNameKey) }
     }
+    @Published var defaultChargeUnitPriceText: String {
+        didSet { UserDefaults.standard.set(defaultChargeUnitPriceText, forKey: defaultChargeUnitPriceKey) }
+    }
+    @Published var chargeBillingBasis: ChargeBillingBasis {
+        didSet { UserDefaults.standard.set(chargeBillingBasis.rawValue, forKey: chargeBillingBasisKey) }
+    }
+    @Published var chargeCostOverrides: [Int: ChargeCostOverride] = [:] {
+        didSet { saveChargeCostOverrides() }
+    }
     @Published var selectedTab: Int = 0
     @Published var overview: VehicleOverview?
     @Published var drives: [DriveRecord] = []
@@ -34,7 +43,34 @@ final class AppStore: ObservableObject {
 
     private let configKey = "tetefsd.appConfig.v1"
     private let customCarNameKey = "tetefsd.customCarName.v1"
+    private let defaultChargeUnitPriceKey = "tetefsd.charge.defaultUnitPrice.v1"
+    private let chargeBillingBasisKey = "tetefsd.charge.billingBasis.v1"
+    private let chargeCostOverridesKey = "tetefsd.charge.costOverrides.v1"
     private let cacheFileName = "tetefsd_dashboard_cache_v1.json"
+
+    var defaultChargeUnitPrice: Double? {
+        ChargePricingResolver.parseDecimalInput(defaultChargeUnitPriceText)
+    }
+
+    func resolvedCost(for charge: ChargeRecord) -> ResolvedChargeCost? {
+        ChargePricingResolver.resolve(
+            for: charge,
+            overrides: chargeCostOverrides,
+            defaultUnitPrice: defaultChargeUnitPrice,
+            billingBasis: chargeBillingBasis
+        )
+    }
+
+    func setCustomChargeCost(chargeID: Int, totalCost: Double, unitPricePerKwh: Double?) {
+        chargeCostOverrides[chargeID] = ChargeCostOverride(
+            totalCost: max(0, totalCost),
+            unitPricePerKwh: unitPricePerKwh.map { max(0, $0) }
+        )
+    }
+
+    func clearCustomChargeCost(chargeID: Int) {
+        chargeCostOverrides.removeValue(forKey: chargeID)
+    }
 
     var displayCarName: String {
         let trimmed = customCarName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,6 +123,15 @@ final class AppStore: ObservableObject {
 
     init() {
         self.customCarName = UserDefaults.standard.string(forKey: "tetefsd.customCarName.v1") ?? ""
+        self.defaultChargeUnitPriceText = UserDefaults.standard.string(forKey: "tetefsd.charge.defaultUnitPrice.v1") ?? ""
+        let rawBasis = UserDefaults.standard.string(forKey: "tetefsd.charge.billingBasis.v1") ?? ""
+        self.chargeBillingBasis = ChargeBillingBasis(rawValue: rawBasis) ?? .energyAdded
+        if let rawOverrides = UserDefaults.standard.data(forKey: "tetefsd.charge.costOverrides.v1"),
+           let decodedOverrides = try? JSONDecoder().decode([Int: ChargeCostOverride].self, from: rawOverrides) {
+            self.chargeCostOverrides = decodedOverrides
+        } else {
+            self.chargeCostOverrides = [:]
+        }
         if let raw = UserDefaults.standard.data(forKey: "tetefsd.appConfig.v1"),
            let decoded = try? JSONDecoder().decode(AppConfiguration.self, from: raw) {
             self.config = decoded
@@ -142,6 +187,12 @@ final class AppStore: ObservableObject {
     private func saveConfig() {
         if let encoded = try? JSONEncoder().encode(config) {
             UserDefaults.standard.set(encoded, forKey: configKey)
+        }
+    }
+
+    private func saveChargeCostOverrides() {
+        if let encoded = try? JSONEncoder().encode(chargeCostOverrides) {
+            UserDefaults.standard.set(encoded, forKey: chargeCostOverridesKey)
         }
     }
 

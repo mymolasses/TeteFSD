@@ -18,6 +18,7 @@ struct SettingsTabView: View {
     @State private var fsdActivatedDate = AppStore.bundledLocalDefault("DefaultFSDActivatedDate")
     @State private var fsdActivatedOdometer = ""
     @State private var showAdvancedCredentials = false
+    @State private var expandChargingPrice = false
     @State private var expandBaseline = false
     @State private var expandVideoExport = false
     @State private var expandNotification = false
@@ -30,6 +31,7 @@ struct SettingsTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     themeCard
+                    chargingPriceCard
                     videoExportFormatCard
                     fsdBaselineCard
                     notificationCard
@@ -116,6 +118,129 @@ struct SettingsTabView: View {
             codec: DashcamExportCodec(rawValue: exportCodecRaw) ?? .h264,
             resolution: DashcamExportResolution(rawValue: exportResolutionRaw) ?? .hd1080p
         )
+    }
+
+    private var chargingPriceCard: some View {
+        let unitPrice = store.defaultChargeUnitPrice
+        let badgeText = unitPrice.map { String(format: "¥%.2f/度", $0) } ?? "未设置"
+        let badgeColor: Color = unitPrice != nil ? TetePalette.emerald : TetePalette.textSecondary
+        let presets: [(label: String, value: String)] = [
+            ("谷电 ¥0.38", "0.38"),
+            ("家充 ¥0.56", "0.56"),
+            ("快充 ¥1.00", "1.00"),
+            ("超充 ¥1.50", "1.50")
+        ]
+
+        return VStack(alignment: .leading, spacing: 14) {
+            collapsibleCardHeader(
+                icon: "yensign.circle.fill",
+                iconColor: Color.orange,
+                title: "充电电价与默认费用",
+                subtitle: "配置默认电价自动计算每次补能费用，单笔记录支持点击改价",
+                badgeText: badgeText,
+                badgeColor: badgeColor,
+                isExpanded: $expandChargingPrice
+            )
+
+            if expandChargingPrice {
+                Divider().overlay(TetePalette.hairline)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("默认充电单价（元 / kWh）")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Spacer()
+                        if !store.defaultChargeUnitPriceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("清空单价") {
+                                store.defaultChargeUnitPriceText = ""
+                            }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    TextField("例如 0.56（设置后所有未单独改价的记录自动显示费用）", text: $store.defaultChargeUnitPriceText)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(presets, id: \.value) { item in
+                                let isMatch = (store.defaultChargeUnitPriceText.trimmingCharacters(in: .whitespaces) == item.value)
+                                Button {
+                                    #if os(iOS)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    #endif
+                                    store.defaultChargeUnitPriceText = item.value
+                                } label: {
+                                    Text(item.label)
+                                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(isMatch ? Color.white : TetePalette.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(isMatch ? TetePalette.accent : TetePalette.subtle, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("计费电量基准")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                    HStack(spacing: 6) {
+                        ForEach(ChargeBillingBasis.allCases) { basis in
+                            let selected = (store.chargeBillingBasis == basis)
+                            Button {
+                                #if os(iOS)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                store.chargeBillingBasis = basis
+                            } label: {
+                                Text(basis.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                HStack {
+                    Text("提示：在「充电」列表或充电详情页中直接点击任意记录的费用，即可单独编辑该次单价或总费用（自动双向换算）。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineSpacing(2)
+                    Spacer(minLength: 0)
+                }
+
+                if !store.chargeCostOverrides.isEmpty {
+                    Button {
+                        store.chargeCostOverrides = [:]
+                        store.showToast("已恢复全部单笔自定义费用为默认单价")
+                    } label: {
+                        Text("已自定义 \(store.chargeCostOverrides.count) 笔记录费用 · 点击全部恢复默认")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .surfaceCard(padding: 18)
     }
 
     private var videoExportFormatCard: some View {
@@ -544,8 +669,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.1"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "21"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.2"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "22"
         return "v\(ver) (Build \(build))"
     }
 

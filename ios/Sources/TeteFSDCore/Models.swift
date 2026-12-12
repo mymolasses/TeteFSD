@@ -328,6 +328,144 @@ public struct ChargeRecord: Identifiable, Codable, Equatable, Sendable {
         guard let used = energyUsedKwh, used > 0.1, energyAddedKwh > 0 else { return nil }
         return min(100.0, (energyAddedKwh / used) * 100.0)
     }
+
+    public func billableEnergyKwh(basis: ChargeBillingBasis) -> Double {
+        switch basis {
+        case .energyAdded:
+            return max(0, energyAddedKwh)
+        case .energyUsed:
+            if let used = energyUsedKwh, used > 0.01 {
+                return max(0, used)
+            }
+            return max(0, energyAddedKwh)
+        }
+    }
+}
+
+public enum ChargeBillingBasis: String, Codable, CaseIterable, Identifiable, Sendable {
+    case energyAdded = "energyAdded"
+    case energyUsed = "energyUsed"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .energyAdded: return "按充入电量 (+kWh)"
+        case .energyUsed: return "按桩端耗电 (含损耗)"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .energyAdded: return "充入电量"
+        case .energyUsed: return "桩端耗电"
+        }
+    }
+}
+
+public struct ChargeCostOverride: Codable, Equatable, Sendable {
+    public var totalCost: Double
+    public var unitPricePerKwh: Double?
+    public var updatedAt: Date
+
+    public init(totalCost: Double, unitPricePerKwh: Double? = nil, updatedAt: Date = Date()) {
+        self.totalCost = max(0, totalCost)
+        self.unitPricePerKwh = unitPricePerKwh.map { max(0, $0) }
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct ResolvedChargeCost: Equatable, Sendable {
+    public enum Source: String, Equatable, Sendable {
+        case customOverride = "customOverride"
+        case databaseCost = "databaseCost"
+        case defaultPrice = "defaultPrice"
+
+        public var label: String {
+            switch self {
+            case .customOverride: return "手动改价"
+            case .databaseCost: return "记录原价"
+            case .defaultPrice: return "默认单价"
+            }
+        }
+    }
+
+    public let totalCost: Double
+    public let unitPricePerKwh: Double
+    public let energyKwh: Double
+    public let source: Source
+
+    public init(totalCost: Double, unitPricePerKwh: Double, energyKwh: Double, source: Source) {
+        self.totalCost = totalCost
+        self.unitPricePerKwh = unitPricePerKwh
+        self.energyKwh = energyKwh
+        self.source = source
+    }
+}
+
+public enum ChargePricingResolver {
+    public static func parseDecimalInput(_ raw: String) -> Double? {
+        let cleaned = raw
+            .replacingOccurrences(of: "¥", with: "")
+            .replacingOccurrences(of: "元", with: "")
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let v = Double(cleaned), v.isFinite, v >= 0 else {
+            return nil
+        }
+        return v
+    }
+
+    public static func computeTotalCost(unitPrice: Double, energyKwh: Double) -> Double {
+        max(0, unitPrice) * max(0, energyKwh)
+    }
+
+    public static func computeUnitPrice(totalCost: Double, energyKwh: Double) -> Double {
+        guard energyKwh > 0.0001 else { return 0 }
+        return max(0, totalCost) / energyKwh
+    }
+
+    public static func formatUnitPriceInput(_ value: Double) -> String {
+        let s = String(format: "%.4f", max(0, value))
+        var trimmed = s.replacingOccurrences(of: #"(\.\d*?[1-9])0+$"#, with: "$1", options: .regularExpression)
+        trimmed = trimmed.replacingOccurrences(of: #"\.0000$"#, with: ".00", options: .regularExpression)
+        return trimmed
+    }
+
+    public static func resolve(
+        for charge: ChargeRecord,
+        overrides: [Int: ChargeCostOverride],
+        defaultUnitPrice: Double?,
+        billingBasis: ChargeBillingBasis = .energyAdded
+    ) -> ResolvedChargeCost? {
+        let kwh = charge.billableEnergyKwh(basis: billingBasis)
+        if let custom = overrides[charge.id] {
+            let unit = custom.unitPricePerKwh ?? computeUnitPrice(totalCost: custom.totalCost, energyKwh: kwh)
+            return ResolvedChargeCost(
+                totalCost: custom.totalCost,
+                unitPricePerKwh: unit,
+                energyKwh: kwh,
+                source: .customOverride
+            )
+        }
+        if let dbCost = charge.cost, dbCost.isFinite, dbCost >= 0 {
+            return ResolvedChargeCost(
+                totalCost: dbCost,
+                unitPricePerKwh: computeUnitPrice(totalCost: dbCost, energyKwh: kwh),
+                energyKwh: kwh,
+                source: .databaseCost
+            )
+        }
+        if let defPrice = defaultUnitPrice, defPrice.isFinite, defPrice >= 0 {
+            return ResolvedChargeCost(
+                totalCost: computeTotalCost(unitPrice: defPrice, energyKwh: kwh),
+                unitPricePerKwh: defPrice,
+                energyKwh: kwh,
+                source: .defaultPrice
+            )
+        }
+        return nil
+    }
 }
 
 public struct ChargeCurvePoint: Identifiable, Codable, Equatable, Sendable {

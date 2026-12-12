@@ -652,4 +652,58 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(groupedTracks[309]?.count, 2)
         XCTAssertEqual(groupedTracks[310]?.last?.speedKmh, 88)
     }
+
+    func testChargePricingDefaultUnitPriceCustomOverrideAndTwoWayAutoCalculation() {
+        let charge = ChargeRecord(
+            id: 42,
+            startDate: Date(),
+            endDate: Date().addingTimeInterval(3600),
+            address: "家庭充电桩",
+            energyAddedKwh: 30.0,
+            startSoc: 30,
+            endSoc: 80,
+            durationMin: 240,
+            energyUsedKwh: 32.0,
+            cost: nil
+        )
+
+        // 1. Unconfigured default price & nil DB cost -> nil ("--")
+        XCTAssertNil(ChargePricingResolver.resolve(for: charge, overrides: [:], defaultUnitPrice: nil))
+
+        // 2. Default unit price 0.56 RMB/kWh on energyAdded (30.0 kWh) -> ¥16.80; on energyUsed (32.0 kWh) -> ¥17.92
+        let defAdded = ChargePricingResolver.resolve(
+            for: charge,
+            overrides: [:],
+            defaultUnitPrice: 0.56,
+            billingBasis: .energyAdded
+        )
+        XCTAssertEqual(defAdded?.source, .defaultPrice)
+        XCTAssertEqual(defAdded?.totalCost ?? 0, 16.80, accuracy: 0.001)
+        XCTAssertEqual(defAdded?.unitPricePerKwh ?? 0, 0.56, accuracy: 0.0001)
+
+        let defUsed = ChargePricingResolver.resolve(
+            for: charge,
+            overrides: [:],
+            defaultUnitPrice: 0.56,
+            billingBasis: .energyUsed
+        )
+        XCTAssertEqual(defUsed?.totalCost ?? 0, 17.92, accuracy: 0.001)
+
+        // 3. Two-way calculation: edit totalCost -> auto-computes unitPrice; edit unitPrice -> auto-computes totalCost
+        let autoUnit = ChargePricingResolver.computeUnitPrice(totalCost: 24.0, energyKwh: 30.0)
+        XCTAssertEqual(autoUnit, 0.80, accuracy: 0.0001)
+        XCTAssertEqual(ChargePricingResolver.computeTotalCost(unitPrice: autoUnit, energyKwh: 30.0), 24.0, accuracy: 0.001)
+
+        // 4. Per-record custom override takes priority over default unit price and DB cost
+        let overrides = [42: ChargeCostOverride(totalCost: 24.0, unitPricePerKwh: autoUnit)]
+        let resolvedCustom = ChargePricingResolver.resolve(
+            for: charge,
+            overrides: overrides,
+            defaultUnitPrice: 0.56,
+            billingBasis: .energyAdded
+        )
+        XCTAssertEqual(resolvedCustom?.source, .customOverride)
+        XCTAssertEqual(resolvedCustom?.totalCost ?? 0, 24.0, accuracy: 0.001)
+        XCTAssertEqual(resolvedCustom?.unitPricePerKwh ?? 0, 0.80, accuracy: 0.0001)
+    }
 }

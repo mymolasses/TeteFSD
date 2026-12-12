@@ -2024,7 +2024,7 @@ struct CamCutTabView: View {
                         }
                         .padding(.vertical, 2)
                     }
-                    .frame(maxHeight: displayedItems.count > 9 ? 206 : (displayedItems.count > 6 ? 142 : 104))
+                    .frame(maxHeight: displayedItems.count > 9 ? 232 : (displayedItems.count > 6 ? 162 : 114))
                     .onAppear {
                         if let activeID = vm.activeStitchedSegments.last?.id ?? vm.activeGroup?.id {
                             DispatchQueue.main.async {
@@ -2085,53 +2085,110 @@ struct CamCutTabView: View {
                 store.showToast(msg, isError: err)
             }
         } label: {
-            HStack(spacing: 3.5) {
-                if isRangeAnchor || isFirstStitched {
-                    Text("起")
-                        .font(.system(size: 8.5, weight: .heavy))
-                        .foregroundStyle(tint)
-                        .frame(width: 14, height: 14)
-                        .background(Color.white, in: Circle())
-                } else if isLastStitched {
-                    Text("终")
-                        .font(.system(size: 8.5, weight: .heavy))
-                        .foregroundStyle(tint)
-                        .frame(width: 14, height: 14)
-                        .background(Color.white, in: Circle())
-                } else if vm.isMultiSegmentMode, isSegSelected, let ord = stitchedIDs.firstIndex(of: seg.id), stitchedIDs.count <= 99 {
-                    Text("\(ord + 1)")
-                        .font(.system(size: 8.5, weight: .heavy).monospacedDigit())
-                        .foregroundStyle(tint)
-                        .frame(minWidth: 14, minHeight: 14)
-                        .padding(.horizontal, ord >= 9 ? 2 : 0)
-                        .background(Color.white, in: Capsule())
-                } else if isTriggerSeg {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(isSegSelected ? Color.yellow : tint)
-                }
+            if compactGrid {
+                // Two-tier distinct card cell: Top Row = [#124] index badge + [起/终/序号/★], Bottom Row = large bold 21:09:41 timestamp!
+                VStack(alignment: .leading, spacing: 3.5) {
+                    HStack(spacing: 4) {
+                        Text("#\(item.number1Based)")
+                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                            .foregroundStyle(isSegSelected ? Color.white.opacity(0.95) : TetePalette.textSecondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                isSegSelected ? Color.white.opacity(0.22) : TetePalette.card,
+                                in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            )
 
-                Text("\(item.number1Based).\(seg.shortTimeLabel)")
-                    .font(.system(size: compactGrid ? 10.8 : 11.5, weight: .semibold).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .foregroundStyle(isSegSelected ? Color.white : TetePalette.textPrimary)
-            .frame(maxWidth: compactGrid ? .infinity : nil)
-            .padding(.horizontal, compactGrid ? 6 : 10)
-            .padding(.vertical, compactGrid ? 7 : 6)
-            .background(
-                isSegSelected ? tint : TetePalette.subtle,
-                in: RoundedRectangle(cornerRadius: compactGrid ? 9 : 14, style: .continuous)
-            )
-            .overlay(
-                Group {
-                    if isRangeAnchor {
-                        RoundedRectangle(cornerRadius: compactGrid ? 9 : 14, style: .continuous)
-                            .stroke(Color.white.opacity(0.9), lineWidth: 1.5)
+                        Spacer(minLength: 2)
+
+                        if isRangeAnchor || isFirstStitched {
+                            Text("起")
+                                .font(.system(size: 8.5, weight: .heavy))
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(Color.white, in: Capsule())
+                        } else if isLastStitched {
+                            Text("终")
+                                .font(.system(size: 8.5, weight: .heavy))
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(Color.white, in: Capsule())
+                        } else if vm.isMultiSegmentMode, isSegSelected, let ord = stitchedIDs.firstIndex(of: seg.id) {
+                            Text(stitchedIDs.count <= 99 ? "第\(ord + 1)段" : "✓")
+                                .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.92))
+                        } else if isTriggerSeg {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(isSegSelected ? Color.yellow : tint)
+                        }
                     }
+
+                    Text(seg.shortTimeLabel)
+                        .font(.system(size: 12.2, weight: .bold).monospacedDigit())
+                        .foregroundStyle(isSegSelected ? Color.white : TetePalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
-            )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 6.5)
+                .background(
+                    isSegSelected ? tint : TetePalette.subtle,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    Group {
+                        if isRangeAnchor {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.white.opacity(0.92), lineWidth: 1.5)
+                        }
+                    }
+                )
+            } else {
+                // Single-row horizontal pill (<= 8 clips): distinct [#1] mini badge clearly separated from 20:50:51!
+                HStack(spacing: 6) {
+                    if isRangeAnchor || isFirstStitched {
+                        Text("起")
+                            .font(.system(size: 9, weight: .heavy))
+                            .foregroundStyle(tint)
+                            .frame(width: 15, height: 15)
+                            .background(Color.white, in: Circle())
+                    } else if isLastStitched {
+                        Text("终")
+                            .font(.system(size: 9, weight: .heavy))
+                            .foregroundStyle(tint)
+                            .frame(width: 15, height: 15)
+                            .background(Color.white, in: Circle())
+                    } else if isTriggerSeg {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(isSegSelected ? Color.yellow : tint)
+                    }
+
+                    Text("#\(item.number1Based)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundStyle(isSegSelected ? Color.white.opacity(0.95) : TetePalette.textSecondary)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            isSegSelected ? Color.white.opacity(0.22) : TetePalette.card,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+
+                    Text(seg.shortTimeLabel)
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(isSegSelected ? Color.white : TetePalette.textPrimary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6.5)
+                .background(
+                    isSegSelected ? tint : TetePalette.subtle,
+                    in: Capsule()
+                )
+            }
         }
         .buttonStyle(.plain)
     }
@@ -2505,24 +2562,31 @@ struct CamCutTabView: View {
                                     store.showToast(msg, isError: isErr)
                                 }
                             } label: {
-                                HStack(spacing: 4) {
-                                    if vm.isMultiSegmentMode, let ord {
-                                        Text("\(ord + 1)")
-                                            .font(.system(size: 9, weight: .heavy).monospacedDigit())
-                                            .foregroundStyle(TetePalette.accent)
-                                            .frame(minWidth: 14, minHeight: 14)
-                                            .background(Color.white, in: Capsule())
+                                VStack(alignment: .leading, spacing: 3.5) {
+                                    HStack(spacing: 4) {
+                                        Text("#\(idx + 1)")
+                                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(selected ? Color.white.opacity(0.95) : TetePalette.textSecondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(selected ? Color.white.opacity(0.22) : TetePalette.card, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                                        Spacer(minLength: 2)
+                                        if vm.isMultiSegmentMode, let ord {
+                                            Text("第\(ord + 1)段")
+                                                .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                                                .foregroundStyle(Color.white.opacity(0.92))
+                                        }
                                     }
-                                    Text("\(idx + 1).\(grp.shortTimeLabel)")
-                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    Text(grp.shortTimeLabel)
+                                        .font(.system(size: 12, weight: .bold).monospacedDigit())
                                         .lineLimit(1)
-                                        .minimumScaleFactor(0.75)
+                                        .minimumScaleFactor(0.8)
                                 }
                                 .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 7)
-                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 6.5)
+                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
