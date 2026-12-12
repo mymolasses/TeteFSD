@@ -26,24 +26,36 @@ struct SettingsTabView: View {
     @State private var expandGrafana = false
     @State private var didInitExpansion = false
     @State private var showChangelogSheet = false
+    @State private var pendingScrollTarget: String? = nil
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    // Reversed order as requested, with FSD 启用起点校准 placed at the very bottom:
-                    aboutVersionCard
-                    grafanaCard
-                    fleetWizardCard
-                    notificationCard
-                    videoExportFormatCard
-                    chargingPriceCard
-                    themeCard
-                    fsdBaselineCard
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        // Reversed order as requested, with FSD 启用起点校准 placed at the very bottom:
+                        aboutVersionCard
+                        grafanaCard.id("settings-grafana")
+                        fleetWizardCard.id("settings-fleet")
+                        notificationCard.id("settings-notify")
+                        videoExportFormatCard.id("settings-export")
+                        chargingPriceCard.id("settings-tariff")
+                        themeCard
+                        fsdBaselineCard.id("settings-baseline")
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 76)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 32)
+                .onChange(of: pendingScrollTarget) { target in
+                    guard let target else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            scrollProxy.scrollTo(target, anchor: target == "settings-baseline" ? .bottom : .center)
+                        }
+                        pendingScrollTarget = nil
+                    }
+                }
             }
             .background(TetePalette.canvas.ignoresSafeArea())
             .navigationTitle("设置")
@@ -130,7 +142,7 @@ struct SettingsTabView: View {
         let unitPrice = store.defaultChargeUnitPrice
         let badgeText: String = {
             if schedule.isEnabled {
-                return String(format: "家充¥%.2f~%.2f · 快%.1f/超%.1f", schedule.valleyPrice, schedule.sharpPeakPrice, schedule.fastDCPrice, schedule.superchargerPrice)
+                return String(format: "分时¥%.2f起 · 快%.1f/超%.1f", schedule.valleyPrice, schedule.fastDCPrice, schedule.superchargerPrice)
             }
             return unitPrice.map { String(format: "固定 ¥%.2f/度", $0) } ?? "未设置"
         }()
@@ -144,254 +156,16 @@ struct SettingsTabView: View {
                 subtitle: "国网湖北居民充电桩分时电价 + 快充 1.0 / 超充 1.5 自动识别计算",
                 badgeText: badgeText,
                 badgeColor: badgeColor,
-                isExpanded: $expandChargingPrice
+                isExpanded: $expandChargingPrice,
+                scrollID: "settings-tariff"
             )
 
             if expandChargingPrice {
                 Divider().overlay(TetePalette.hairline)
-
-                // Mode Switch: Smart Time-of-Use + Tier Pricing vs Fixed Uniform Price
-                HStack(spacing: 6) {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            store.chargeTariffSchedule.isEnabled = true
-                        }
-                    } label: {
-                        Text("智能分时 + 快/超充")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(schedule.isEnabled ? Color.white : TetePalette.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(schedule.isEnabled ? TetePalette.emerald : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            store.chargeTariffSchedule.isEnabled = false
-                        }
-                    } label: {
-                        Text("统一固定单价")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(!schedule.isEnabled ? Color.white : TetePalette.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(!schedule.isEnabled ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if schedule.isEnabled {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("居民家充分时电价（按充电起止时段自动积分计费）")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(TetePalette.textSecondary)
-                            Spacer()
-                            if schedule != .hubeiStateGridDefault {
-                                Button("恢复默认") {
-                                    store.chargeTariffSchedule = .hubeiStateGridDefault
-                                    store.showToast("已恢复国网湖北居民分时 + 快1.0/超1.5默认电价")
-                                }
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(TetePalette.accent)
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        VStack(spacing: 6) {
-                            tariffRateRow(
-                                badge: "谷段",
-                                tint: TetePalette.emerald,
-                                slot: "23:00 - 次日07:00",
-                                value: $store.chargeTariffSchedule.valleyPrice
-                            )
-                            tariffRateRow(
-                                badge: "平段",
-                                tint: TetePalette.accent,
-                                slot: "07:00 - 17:00",
-                                value: $store.chargeTariffSchedule.flatPrice
-                            )
-                            tariffRateRow(
-                                badge: "峰段",
-                                tint: Color.orange,
-                                slot: "17:00-20:00 / 22:00-23:00",
-                                value: $store.chargeTariffSchedule.peakPrice
-                            )
-                            tariffRateRow(
-                                badge: "尖段",
-                                tint: Color.red,
-                                slot: "20:00 - 22:00",
-                                value: $store.chargeTariffSchedule.sharpPeakPrice
-                            )
-                        }
-
-                        Text("公共直流桩默认单价（元 / 度）")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(TetePalette.textSecondary)
-                            .padding(.top, 4)
-
-                        HStack(spacing: 8) {
-                            dcTariffBox(
-                                title: "直流快充",
-                                tint: TetePalette.accent,
-                                value: $store.chargeTariffSchedule.fastDCPrice
-                            )
-                            dcTariffBox(
-                                title: "超级充电",
-                                tint: Color.red,
-                                value: $store.chargeTariffSchedule.superchargerPrice
-                            )
-                        }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("全局统一充电单价（元 / kWh）")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(TetePalette.textSecondary)
-                            Spacer()
-                            if !store.defaultChargeUnitPriceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Button("清空单价") {
-                                    store.defaultChargeUnitPriceText = ""
-                                }
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(TetePalette.accent)
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        TextField("例如 0.58（所有未单独改价记录统一按此单价计算）", text: $store.defaultChargeUnitPriceText)
-                            #if os(iOS)
-                            .keyboardType(.decimalPad)
-                            #endif
-                            .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(TetePalette.textPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("计费电量基准")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    HStack(spacing: 6) {
-                        ForEach(ChargeBillingBasis.allCases) { basis in
-                            let selected = (store.chargeBillingBasis == basis)
-                            Button {
-                                #if os(iOS)
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                #endif
-                                store.chargeBillingBasis = basis
-                            } label: {
-                                Text(basis.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                HStack {
-                    Text("提示：系统自动识别交流家充（按跨时段比例精确加权）、直流快充与超充；在「充电」列表中点击任意记录的费用仍可单独修改单价或总费用。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textSecondary)
-                        .lineSpacing(2)
-                    Spacer(minLength: 0)
-                }
-
-                if !store.chargeCostOverrides.isEmpty {
-                    Button {
-                        store.chargeCostOverrides = [:]
-                        store.showToast("已恢复全部单笔自定义费用为自动计费")
-                    } label: {
-                        Text("已自定义 \(store.chargeCostOverrides.count) 笔记录费用 · 点击全部恢复自动计费")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Color.orange)
-                    }
-                    .buttonStyle(.plain)
-                }
+                ChargingTariffEditorSection()
             }
         }
         .surfaceCard(padding: 18)
-    }
-
-    private func tariffRateRow(badge: String, tint: Color, slot: String, value: Binding<Double>) -> some View {
-        HStack(spacing: 8) {
-            Text(badge)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(tint.opacity(0.14), in: Capsule())
-            Text(slot)
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(TetePalette.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 4)
-            HStack(spacing: 3) {
-                Text("¥")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(tint)
-                TextField("0.00", value: value, format: .number.precision(.fractionLength(2...4)))
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .frame(width: 48)
-                Text("/度")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(TetePalette.textSecondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func dcTariffBox(title: String, tint: Color, value: Binding<Double>) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(tint).frame(width: 6, height: 6)
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(TetePalette.textPrimary)
-            Spacer(minLength: 2)
-            HStack(spacing: 2) {
-                Text("¥")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(tint)
-                TextField("1.00", value: value, format: .number.precision(.fractionLength(2...4)))
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .frame(width: 42)
-                Text("/度")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(TetePalette.textSecondary)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity)
-        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private var videoExportFormatCard: some View {
@@ -404,7 +178,8 @@ struct SettingsTabView: View {
                 subtitle: "查看与设置行车视频合成的封装格式、编码与分辨率",
                 badgeText: spec.summaryBadge,
                 badgeColor: TetePalette.accent,
-                isExpanded: $expandVideoExport
+                isExpanded: $expandVideoExport,
+                scrollID: "settings-export"
             )
 
             if expandVideoExport {
@@ -523,7 +298,8 @@ struct SettingsTabView: View {
                 subtitle: "自动剔除开通前历史里程，还原真实智驾占比",
                 badgeText: badgeText,
                 badgeColor: TetePalette.accent,
-                isExpanded: $expandBaseline
+                isExpanded: $expandBaseline,
+                scrollID: "settings-baseline"
             )
 
             if expandBaseline {
@@ -565,7 +341,8 @@ struct SettingsTabView: View {
                 subtitle: "挂 P 档驻车自动刷新尾数、结算占比并锁屏推送",
                 badgeText: badgeText,
                 badgeColor: badgeColor,
-                isExpanded: $expandNotification
+                isExpanded: $expandNotification,
+                scrollID: "settings-notify"
             )
 
             if expandNotification {
@@ -637,7 +414,8 @@ struct SettingsTabView: View {
                 subtitle: "虚拟钥匙与官方 SelfDrivingMilesSinceReset 订阅",
                 badgeText: badgeText,
                 badgeColor: badgeColor,
-                isExpanded: $expandFleet
+                isExpanded: $expandFleet,
+                scrollID: "settings-fleet"
             )
 
             if expandFleet {
@@ -793,7 +571,8 @@ struct SettingsTabView: View {
                 subtitle: "TeslaMate 数据源与 FSD 遥测伴侣网关配置",
                 badgeText: configured ? "已连接" : "待配置",
                 badgeColor: badgeColor,
-                isExpanded: $expandGrafana
+                isExpanded: $expandGrafana,
+                scrollID: "settings-grafana"
             )
 
             if expandGrafana {
@@ -820,8 +599,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.4"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "24"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.6"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "26"
         return "v\(ver) (Build \(build))"
     }
 
@@ -942,14 +721,19 @@ struct SettingsTabView: View {
         subtitle: String,
         badgeText: String,
         badgeColor: Color,
-        isExpanded: Binding<Bool>
+        isExpanded: Binding<Bool>,
+        scrollID: String? = nil
     ) -> some View {
         Button {
+            let willExpand = !isExpanded.wrappedValue
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 isExpanded.wrappedValue.toggle()
             }
+            if willExpand, let scrollID {
+                pendingScrollTarget = scrollID
+            }
         } label: {
-            HStack(spacing: 11) {
+            HStack(alignment: .top, spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(iconColor.opacity(0.14))
@@ -959,28 +743,36 @@ struct SettingsTabView: View {
                         .foregroundStyle(iconColor)
                 }
 
-                VStack(alignment: .leading, spacing: 2.5) {
-                    Text(title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
+                // Two-tier layout: Title + Status Pill + Chevron on Row 1; Full Un-truncated Subtitle across full width on Row 2!
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+                            .multilineTextAlignment(.leading)
+
+                        Spacer(minLength: 4)
+
+                        Text(badgeText)
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(badgeColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(badgeColor)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        Image(systemName: isExpanded.wrappedValue ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(TetePalette.textTertiary)
+                    }
+
                     Text(subtitle)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11.8))
                         .foregroundStyle(TetePalette.textSecondary)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .lineSpacing(1.5)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Spacer(minLength: 6)
-
-                Text(badgeText)
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(badgeColor.opacity(0.14), in: Capsule())
-                    .foregroundStyle(badgeColor)
-
-                Image(systemName: isExpanded.wrappedValue ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(TetePalette.textTertiary)
             }
             .contentShape(Rectangle())
         }
@@ -1024,6 +816,280 @@ struct SettingsTabView: View {
     }
 }
 
+struct ChargingTariffEditorSection: View {
+    @EnvironmentObject var store: AppStore
+
+    var body: some View {
+        let schedule = store.chargeTariffSchedule
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        store.chargeTariffSchedule.isEnabled = true
+                    }
+                } label: {
+                    Text("智能分时 + 快/超充")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(schedule.isEnabled ? Color.white : TetePalette.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(schedule.isEnabled ? TetePalette.emerald : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        store.chargeTariffSchedule.isEnabled = false
+                    }
+                } label: {
+                    Text("统一固定单价")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(!schedule.isEnabled ? Color.white : TetePalette.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(!schedule.isEnabled ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if schedule.isEnabled {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("居民家充分时电价（按充电起止时段自动积分计费）")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Spacer()
+                        if schedule != .hubeiStateGridDefault {
+                            Button("恢复默认") {
+                                store.chargeTariffSchedule = .hubeiStateGridDefault
+                                store.showToast("已恢复国网湖北居民分时 + 快1.0/超1.5默认电价")
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    VStack(spacing: 6) {
+                        tariffRateRow(
+                            badge: "谷段",
+                            tint: TetePalette.emerald,
+                            slot: "23:00 - 次日07:00",
+                            value: $store.chargeTariffSchedule.valleyPrice
+                        )
+                        tariffRateRow(
+                            badge: "平段",
+                            tint: TetePalette.accent,
+                            slot: "07:00 - 17:00",
+                            value: $store.chargeTariffSchedule.flatPrice
+                        )
+                        tariffRateRow(
+                            badge: "峰段",
+                            tint: Color.orange,
+                            slot: "17:00-20:00 / 22:00-23:00",
+                            value: $store.chargeTariffSchedule.peakPrice
+                        )
+                        tariffRateRow(
+                            badge: "尖段",
+                            tint: Color.red,
+                            slot: "20:00 - 22:00",
+                            value: $store.chargeTariffSchedule.sharpPeakPrice
+                        )
+                    }
+
+                    Text("公共直流桩默认单价（元 / 度）")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .padding(.top, 4)
+
+                    HStack(spacing: 8) {
+                        dcTariffBox(
+                            title: "直流快充",
+                            tint: TetePalette.accent,
+                            value: $store.chargeTariffSchedule.fastDCPrice
+                        )
+                        dcTariffBox(
+                            title: "超级充电",
+                            tint: Color.red,
+                            value: $store.chargeTariffSchedule.superchargerPrice
+                        )
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("全局统一充电单价（元 / kWh）")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Spacer()
+                        if !store.defaultChargeUnitPriceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("清空单价") {
+                                store.defaultChargeUnitPriceText = ""
+                            }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    TextField("例如 0.58（所有未单独改价记录统一按此单价计算）", text: $store.defaultChargeUnitPriceText)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("计费电量基准")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                HStack(spacing: 6) {
+                    ForEach(ChargeBillingBasis.allCases) { basis in
+                        let selected = (store.chargeBillingBasis == basis)
+                        Button {
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            store.chargeBillingBasis = basis
+                        } label: {
+                            Text(basis.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Text("提示：系统自动识别交流家充（按跨时段比例精确加权）、直流快充与超充；在「充电」列表中点击任意记录的费用仍可单独修改单价或总费用。")
+                .font(.system(size: 11))
+                .foregroundStyle(TetePalette.textSecondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !store.chargeCostOverrides.isEmpty {
+                Button {
+                    store.chargeCostOverrides = [:]
+                    store.showToast("已恢复全部单笔自定义费用为自动计费")
+                } label: {
+                    Text("已自定义 \(store.chargeCostOverrides.count) 笔记录费用 · 点击全部恢复自动计费")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.orange)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func tariffRateRow(badge: String, tint: Color, slot: String, value: Binding<Double>) -> some View {
+        HStack(spacing: 8) {
+            Text(badge)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(tint.opacity(0.14), in: Capsule())
+            Text(slot)
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(TetePalette.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            HStack(spacing: 3) {
+                Text("¥")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(tint)
+                TextField("0.00", value: value, format: .number.precision(.fractionLength(2...4)))
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .frame(width: 48)
+                Text("/度")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func dcTariffBox(title: String, tint: Color, value: Binding<Double>) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(tint).frame(width: 6, height: 6)
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(TetePalette.textPrimary)
+            Spacer(minLength: 2)
+            HStack(spacing: 2) {
+                Text("¥")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(tint)
+                TextField("1.00", value: value, format: .number.precision(.fractionLength(2...4)))
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .frame(width: 42)
+                Text("/度")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
+        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+struct ChargingPriceSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ChargingTariffEditorSection()
+                        .surfaceCard(padding: 18)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+            .background(TetePalette.canvas.ignoresSafeArea())
+            .navigationTitle("充电电价查看与设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                }
+            }
+        }
+    }
+}
+
 private struct AppChangelogEntry: Identifiable {
     let version: String
     let build: String
@@ -1039,10 +1105,22 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.8.6",
+            build: "Build 26",
+            subtitle: "转弯轨迹自然曲率精调 · iOS 26 滚动顶栏标题 · 影像设置分类折叠 · 充电页电价快捷入口",
+            isLatest: true,
+            highlights: [
+                "转弯轨迹曲率精调：基于 Model Y 14.3:1 实际转向比与车体圆弧路径重构，消除底端斜跳与大转角过度外甩，使中小弯与打满方向均贴合真实行车路径。",
+                "iOS 18 / iOS 26 滚动悬浮标题修复：采用系统原生 onScrollGeometryChange 引擎级滚动偏移追踪，总览与行程页下滑后稳定浮现居中毛玻璃标题栏。",
+                "充电页细节与快捷电价设置：去除充电列表金额胶囊底色，与上方 +kWh 度数保持一致无底色对齐排版；充电页右上角新增「电价设置」快捷查看与编辑按钮。",
+                "影像页与设置页体验重构：将影像页下方繁多参数归类为「多路机位布局 / 状态栏与轨迹 / 时间与版本水印 / 遥测走势图」四大可折叠分组（支持一键全部展开/收起）；彻底修复设置页副标题截断与底部卡片展开自动滚入可视区。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.8.5",
             build: "Build 25",
             subtitle: "大角度转弯阿克曼真实轨迹 · 纯文字无底色透明 HUD · 轻踩电门高亮 · 960p 高清内置案例",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "大角度转弯真实 3D 轨迹校准：重构为 Model Y 2.89m 轴距阿克曼运动学 + 针孔地面透视模型，解决大方向盘转角路口拐弯/掉头时轨迹弯曲度不足的问题，法向等宽延展不缩窄。",
                 "纯文字无底色透明状态栏：去除透明模式下「自动驾驶」胶囊底色与暗条，升级为 CoreGraphics 矢量字形外轮廓描边 + 高纯度电光蓝字芯，零背景框依然在强光白天下锐利清晰。",

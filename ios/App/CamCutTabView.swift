@@ -1302,6 +1302,10 @@ struct CamCutTabView: View {
     @State private var selectedSegmentHourKey: String? = nil
     @State private var segmentSortNewestFirst = false
     @State private var showFullScreenSegmentPicker = false
+    @State private var expandCamLayoutSection = false
+    @State private var expandStatusAndTrajectorySection = false
+    @State private var expandWatermarkSection = false
+    @State private var expandChartSection = false
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -1435,8 +1439,7 @@ struct CamCutTabView: View {
                     }
                     previewCanvasCard
                     timelineAndTakeoverCard
-                    multiCamLayoutCard
-                    styleAndChartCard
+                    studioSettingsGroupSection
                     exportActionCard
                 }
                 .padding(.horizontal, 20)
@@ -3124,130 +3127,232 @@ struct CamCutTabView: View {
         return String(format: "%.0fs", secs)
     }
 
-    // MARK: - 5. Multi-Camera Layout Presets & Slot-to-Video Mapping Card
+    // MARK: - 5. Categorized & Collapsible Studio Layer Settings (Layout / Status & Trajectory / Watermark / Telemetry Chart)
+
+    private var allStudioSectionsExpanded: Bool {
+        expandCamLayoutSection && expandStatusAndTrajectorySection && expandWatermarkSection && expandChartSection
+    }
+
+    private var studioSettingsGroupSection: some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .center) {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.below.square.and.square.filled")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Text("画面图层与遥测参数")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+                Spacer()
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    let target = !allStudioSectionsExpanded
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        expandCamLayoutSection = target
+                        expandStatusAndTrajectorySection = target
+                        expandWatermarkSection = target
+                        expandChartSection = target
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: allStudioSectionsExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(allStudioSectionsExpanded ? "全部收起" : "全部展开")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(TetePalette.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(TetePalette.accentSoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 2)
+
+            multiCamLayoutCard
+            statusAndTrajectoryCard
+            watermarkSettingsCard
+            telemetryChartCard
+        }
+    }
+
+    private func camCutCollapsibleHeader(
+        icon: String,
+        iconColor: Color,
+        title: String,
+        subtitle: String,
+        badgeText: String,
+        badgeColor: Color = TetePalette.accent,
+        isExpanded: Binding<Bool>
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                isExpanded.wrappedValue.toggle()
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(iconColor.opacity(0.14))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: icon)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(iconColor)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+
+                        Spacer(minLength: 4)
+
+                        Text(badgeText)
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(badgeColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(badgeColor)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        Image(systemName: isExpanded.wrappedValue ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(TetePalette.textTertiary)
+                    }
+
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 
     private var multiCamLayoutCard: some View {
         let slots = vm.multiCamLayout.slots
         let angleOptions = vm.availableAnglesForPicker
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("多路机位合并布局")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text("支持 U 盘多视角同屏合并 · 可自由指定每个位置对应的机位视频")
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textSecondary)
-                }
-                Spacer()
-                Text("\(slots.count) 路画面")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(TetePalette.accent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(TetePalette.accentSoft, in: Capsule())
-            }
+            camCutCollapsibleHeader(
+                icon: "square.grid.2x2.fill",
+                iconColor: TetePalette.accent,
+                title: "多路机位合并布局",
+                subtitle: "支持 U 盘多视角同屏合并，自由指定各槽位机位视频（\(activeAspectBadgeText)）",
+                badgeText: "\(vm.multiCamLayout.title) · \(slots.count)路",
+                badgeColor: TetePalette.accent,
+                isExpanded: $expandCamLayoutSection
+            )
 
-            // 7 Layout Presets Selector
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(DashcamMultiCamLayout.allCases) { preset in
-                        let selected = (vm.multiCamLayout == preset)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            vm.selectLayout(preset)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: layoutIconName(preset))
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text(preset.title)
-                                    .font(.system(size: 12, weight: .semibold))
+            if expandCamLayoutSection {
+                Divider().overlay(TetePalette.hairline)
+
+                // 7 Layout Presets Selector
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(DashcamMultiCamLayout.allCases) { preset in
+                            let selected = (vm.multiCamLayout == preset)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                vm.selectLayout(preset)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: layoutIconName(preset))
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(preset.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    selected ? TetePalette.accent : TetePalette.subtle,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
                             }
-                            .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                selected ? TetePalette.accent : TetePalette.subtle,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-            }
 
-            HStack {
-                Image(systemName: totalPreviewAspectRatio < 1.0 ? "iphone" : "aspectratio")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(TetePalette.accent)
-                Text("当前成片比例：\(activeAspectBadgeText)")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(TetePalette.textSecondary)
-                Spacer()
-            }
+                HStack {
+                    Image(systemName: totalPreviewAspectRatio < 1.0 ? "iphone" : "aspectratio")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    Text("当前成片比例：\(activeAspectBadgeText)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(TetePalette.textSecondary)
+                    Spacer()
+                }
 
-            // Explicit Slot Position <-> Assigned Camera Video List
-            VStack(spacing: 8) {
-                ForEach(slots) { slot in
-                    let assigned = vm.angle(forSlot: slot.index)
-                    let fileLabel = slotFileSubtitle(slotIndex: slot.index, angle: assigned)
+                // Explicit Slot Position <-> Assigned Camera Video List
+                VStack(spacing: 8) {
+                    ForEach(slots) { slot in
+                        let assigned = vm.angle(forSlot: slot.index)
+                        let fileLabel = slotFileSubtitle(slotIndex: slot.index, angle: assigned)
 
-                    HStack(spacing: 10) {
-                        Text("\(slot.index + 1)")
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(TetePalette.accent)
-                            .frame(width: 22, height: 22)
-                            .background(TetePalette.accentSoft, in: Circle())
+                        HStack(spacing: 10) {
+                            Text("\(slot.index + 1)")
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                .foregroundStyle(TetePalette.accent)
+                                .frame(width: 22, height: 22)
+                                .background(TetePalette.accentSoft, in: Circle())
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(slot.positionTitle)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(TetePalette.textPrimary)
-                            Text(fileLabel)
-                                .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(slot.positionTitle)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                Text(fileLabel)
+                                    .font(.system(size: 11).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
 
-                        Spacer()
+                            Spacer()
 
-                        Menu {
-                            ForEach(angleOptions) { candidate in
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    vm.setSlotAngle(candidate, forSlot: slot.index)
-                                } label: {
-                                    HStack {
-                                        Text(candidate.title)
-                                        if candidate == assigned {
-                                            Image(systemName: "checkmark")
+                            Menu {
+                                ForEach(angleOptions) { candidate in
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        vm.setSlotAngle(candidate, forSlot: slot.index)
+                                    } label: {
+                                        HStack {
+                                            Text(candidate.title)
+                                            if candidate == assigned {
+                                                Image(systemName: "checkmark")
+                                            }
                                         }
                                     }
                                 }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(assigned.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                                .foregroundStyle(TetePalette.textPrimary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(TetePalette.card, in: Capsule())
+                                .overlay(Capsule().stroke(TetePalette.hairline, lineWidth: 1))
                             }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(assigned.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10, weight: .bold))
-                            }
-                            .foregroundStyle(TetePalette.textPrimary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(TetePalette.card, in: Capsule())
-                            .overlay(Capsule().stroke(TetePalette.hairline, lineWidth: 1))
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }
-        .surfaceCard(padding: 18)
+        .surfaceCard(padding: 16)
     }
 
     private func layoutIconName(_ preset: DashcamMultiCamLayout) -> String {
@@ -3276,151 +3381,58 @@ struct CamCutTabView: View {
         return "未匹配到该机位文件"
     }
 
-    // MARK: - 6. Status Bar Position, Opacity Slider, Trajectory & Time-Series Chart Card
+    // MARK: - 6A. Collapsible Status Bar & 3D Trajectory Ribbon Card
 
-    private var styleAndChartCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Status Bar Position (Outside-Bottom Default + 4 Floating Presets)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("状态栏位置")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Spacer()
-                    Text(statusBarPosition.isOutsideVideo ? "视频外独立底栏 · 零遮挡" : statusBarPosition.title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(TetePalette.accent)
-                }
+    private var statusAndTrajectoryCard: some View {
+        let opacityPct = Int((statusBarOpacity * 100).rounded())
+        let trajTag = showTrajectory ? (trajectoryStyle == .rainbowRoad ? "彩虹路" : "蓝色轨迹") : "轨迹关"
+        let badge = statusBarPosition.isOutsideVideo
+            ? "\(statusBarPosition.title) · \(trajTag)"
+            : "\(statusBarPosition.title) \(opacityPct)% · \(trajTag)"
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(DashcamStatusBarPosition.allCases) { pos in
-                            let selected = (statusBarPosition == pos)
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    statusPosRaw = pos.rawValue
-                                }
-                            } label: {
-                                Text(pos.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        selected ? TetePalette.accent : TetePalette.subtle,
-                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
+        return VStack(alignment: .leading, spacing: 14) {
+            camCutCollapsibleHeader(
+                icon: "steeringwheel",
+                iconColor: TetePalette.emerald,
+                title: "驾驶状态栏与行驶轨迹",
+                subtitle: "状态栏位置与透明度 · 3D 车身轨迹光毯（经典蓝 / FSD 彩虹路）与加减速三角",
+                badgeText: badge,
+                badgeColor: TetePalette.emerald,
+                isExpanded: $expandStatusAndTrajectorySection
+            )
 
-            // Status Bar Opacity Slider (0% ~ 100%)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("状态栏背景不透明度")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Spacer()
-                    Text("\(Int((statusBarOpacity * 100).rounded()))%")
-                        .font(.system(size: 12, weight: .bold).monospacedDigit())
-                        .foregroundStyle(TetePalette.accent)
-                }
-                Slider(value: $statusBarOpacity, in: 0.0...1.0, step: 0.02)
-                    .tint(TetePalette.accent)
-            }
+            if expandStatusAndTrajectorySection {
+                Divider().overlay(TetePalette.hairline)
 
-            Divider().overlay(TetePalette.hairline)
-
-            // CamCut Time-Series Line Chart Toggle, Placement & Multi-Select Stackable Metrics
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(isOn: $showTimeSeriesChart) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("CamCut 实时遥测走势图")
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("状态栏位置")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(TetePalette.textPrimary)
-                        Text("支持最下方独立全宽展示与多指标同时勾选叠加")
-                            .font(.system(size: 11))
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
-                }
-                .tint(TetePalette.accent)
-
-                if showTimeSeriesChart {
-                    // Placement selector: Bottom-Docked (CamCut style) vs Inside-Video Floating
-                    HStack(spacing: 6) {
-                        ForEach(DashcamChartPlacement.allCases) { place in
-                            let selected = (chartPlacement == place)
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                chartPlacementRaw = place.rawValue
-                            } label: {
-                                Text(place.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        selected ? TetePalette.accent : TetePalette.subtle,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        Spacer()
+                        Text(statusBarPosition.isOutsideVideo ? "视频外独立底栏 · 零遮挡" : statusBarPosition.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(TetePalette.accent)
                     }
 
-                    // Multi-select metric chips (tap to toggle 1..4 metrics simultaneously)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("走势图指标（可多选叠加展示）")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(TetePalette.textSecondary)
-
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                            ForEach(DashcamChartMetric.allCases) { metric in
-                                let isSelected = selectedChartMetrics.contains(metric)
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    toggleChartMetric(metric)
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                            .font(.system(size: 12, weight: .semibold))
-                                        Text(metric.title)
-                                            .font(.system(size: 12, weight: .semibold))
-                                    }
-                                    .foregroundStyle(isSelected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        isSelected ? TetePalette.accent : TetePalette.subtle,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    // When >= 2 metrics are selected in Bottom-Docked mode, allow choosing Stacked CamCut lanes vs Overlaid single chart
-                    if chartPlacement == .bottomDocked && selectedChartMetrics.count >= 2 {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(DashcamBottomChartMode.allCases) { mode in
-                                let selected = (bottomChartMode == mode)
+                            ForEach(DashcamStatusBarPosition.allCases) { pos in
+                                let selected = (statusBarPosition == pos)
                                 Button {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    bottomChartModeRaw = mode.rawValue
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        statusPosRaw = pos.rawValue
+                                    }
                                 } label: {
-                                    Text(mode.title)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(selected ? TetePalette.accent : TetePalette.textSecondary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 6)
+                                    Text(pos.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
                                         .background(
-                                            selected ? TetePalette.accentSoft : TetePalette.subtle,
-                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            selected ? TetePalette.accent : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         )
                                 }
                                 .buttonStyle(.plain)
@@ -3428,243 +3440,287 @@ struct CamCutTabView: View {
                         }
                     }
                 }
-            }
 
-            Divider().overlay(TetePalette.hairline)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(isOn: $showTrajectory) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("3D 车辆行驶预计轨迹光毯")
-                            .font(.system(size: 14, weight: .semibold))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("状态栏背景不透明度")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(TetePalette.textPrimary)
-                        Text("前进锁定前视 · R 档倒车自动切至后视机位 · 支持彩虹之路")
-                            .font(.system(size: 11))
-                            .foregroundStyle(TetePalette.textSecondary)
+                        Spacer()
+                        Text("\(opacityPct)%")
+                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+                            .foregroundStyle(TetePalette.accent)
                     }
+                    Slider(value: $statusBarOpacity, in: 0.0...1.0, step: 0.02)
+                        .tint(TetePalette.accent)
                 }
-                .tint(TetePalette.accent)
 
-                if showTrajectory {
-                    HStack(spacing: 6) {
-                        ForEach(DashcamTrajectoryStyle.allCases) { style in
-                            let selected = (trajectoryStyle == style)
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                trajectoryStyleRaw = style.rawValue
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if style == .rainbowRoad {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 11, weight: .bold))
-                                    }
-                                    Text(style.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                }
-                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background {
-                                    if selected && style == .rainbowRoad {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(
-                                                LinearGradient(
-                                                    colors: [.red, .orange, .green, .cyan, .blue, .purple],
-                                                    startPoint: .leading,
-                                                    endPoint: .trailing
-                                                )
-                                            )
-                                    } else {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(selected ? TetePalette.accent : TetePalette.subtle)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                Divider().overlay(TetePalette.hairline)
 
-                    Toggle(isOn: $showTrajectoryChevrons) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: $showTrajectory) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("加减速正/倒三角动态透明度指示")
-                                .font(.system(size: 13, weight: .semibold))
+                            Text("3D 车辆行驶预计轨迹光毯")
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(TetePalette.textPrimary)
-                            Text("减速流动倒三角 ▼ · 加速推进正三角 ▲ · 透明度随加减速程度动态渐变")
-                                .font(.system(size: 10.5))
+                            Text("前进锁定前视 · R 档倒车自动切至后视机位 · 支持彩虹之路")
+                                .font(.system(size: 11))
                                 .foregroundStyle(TetePalette.textSecondary)
                         }
                     }
                     .tint(TetePalette.accent)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
-                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-            }
 
-            Divider().overlay(TetePalette.hairline)
-
-            // Live Recording Timestamp + Vehicle Firmware & FSD Version Watermark
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(isOn: $showVersionWatermark) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("记录仪时间、车机与 FSD 版本水印")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(TetePalette.textPrimary)
-                        Text("默认视频外底栏一体化零遮挡 · 画中画多机位自动避让不撞窗")
-                            .font(.system(size: 11))
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
-                }
-                .tint(TetePalette.accent)
-
-                if showVersionWatermark {
-                    // 1. Placement Selector: 2 Outside-Video Zero-Occlusion Presets (Top Row) + 5 Inside-Video Floating Positions
-                    let outsidePositions: [DashcamWatermarkPosition] = [.outsideTop, .statusBarIntegrated]
-                    let insidePositions: [DashcamWatermarkPosition] = [.topCenter, .topRight, .topLeft, .bottomRight, .bottomLeft]
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("展示位置")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(TetePalette.textSecondary)
-                            Spacer()
-                            Text(
-                                watermarkPosition.isOutsideTop
-                                    ? "画面外独立最上方顶栏 · 零画面遮挡"
-                                    : (watermarkPosition.isIntegratedInStatusBar && statusBarPosition.isOutsideVideo
-                                        ? "左时间 · 右车型/版本 · 零画面遮挡"
-                                        : watermarkPosition.title)
-                            )
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(TetePalette.accent)
-                        }
-
+                    if showTrajectory {
                         HStack(spacing: 6) {
-                            ForEach(outsidePositions) { wPos in
-                                let selected = (watermarkPosition == wPos)
+                            ForEach(DashcamTrajectoryStyle.allCases) { style in
+                                let selected = (trajectoryStyle == style)
                                 Button {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    withAnimation(.easeOut(duration: 0.18)) {
-                                        watermarkPosRaw = wPos.rawValue
-                                    }
+                                    trajectoryStyleRaw = style.rawValue
                                 } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: wPos.isOutsideTop ? "menubar.dock.rectangle" : "dock.rectangle")
-                                            .font(.system(size: 11, weight: .semibold))
+                                    HStack(spacing: 5) {
+                                        if style == .rainbowRoad {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 11, weight: .bold))
+                                        }
+                                        Text(style.title)
+                                            .font(.system(size: 12, weight: .semibold))
+                                    }
+                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background {
+                                        if selected && style == .rainbowRoad {
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(
+                                                    LinearGradient(
+                                                        colors: [.red, .orange, .green, .cyan, .blue, .purple],
+                                                        startPoint: .leading,
+                                                        endPoint: .trailing
+                                                    )
+                                                )
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(selected ? TetePalette.accent : TetePalette.subtle)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Toggle(isOn: $showTrajectoryChevrons) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("加减速正/倒三角动态透明度指示")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                Text("减速流动倒三角 ▼ · 加速推进正三角 ▲ · 透明度随加减速程度动态渐变")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(TetePalette.textSecondary)
+                            }
+                        }
+                        .tint(TetePalette.accent)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
+    // MARK: - 6B. Collapsible Timestamp & Firmware/FSD Watermark Card
+
+    private var watermarkSettingsCard: some View {
+        let badge = showVersionWatermark ? watermarkPosition.title : "已关闭"
+        let badgeCol: Color = showVersionWatermark ? TetePalette.accent : TetePalette.textSecondary
+
+        return VStack(alignment: .leading, spacing: 14) {
+            camCutCollapsibleHeader(
+                icon: "clock.badge.checkmark",
+                iconColor: Color.indigo,
+                title: "记录仪时间与车机版本水印",
+                subtitle: "支持画面外顶栏/底栏一体化零遮挡展示，自由组合时间、车名、固件与 FSD 版本",
+                badgeText: badge,
+                badgeColor: badgeCol,
+                isExpanded: $expandWatermarkSection
+            )
+
+            if expandWatermarkSection {
+                Divider().overlay(TetePalette.hairline)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: $showVersionWatermark) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("开启时间与车机/FSD 版本水印")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Text("画中画与多机位布局自动避让不撞窗")
+                                .font(.system(size: 11))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                    }
+                    .tint(TetePalette.accent)
+
+                    if showVersionWatermark {
+                        let outsidePositions: [DashcamWatermarkPosition] = [.outsideTop, .statusBarIntegrated]
+                        let insidePositions: [DashcamWatermarkPosition] = [.topCenter, .topRight, .topLeft, .bottomRight, .bottomLeft]
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("展示位置")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                Spacer()
+                                Text(
+                                    watermarkPosition.isOutsideTop
+                                        ? "画面外独立最上方顶栏 · 零画面遮挡"
+                                        : (watermarkPosition.isIntegratedInStatusBar && statusBarPosition.isOutsideVideo
+                                            ? "左时间 · 右车型/版本 · 零画面遮挡"
+                                            : watermarkPosition.title)
+                                )
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(TetePalette.accent)
+                            }
+
+                            HStack(spacing: 6) {
+                                ForEach(outsidePositions) { wPos in
+                                    let selected = (watermarkPosition == wPos)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            watermarkPosRaw = wPos.rawValue
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: wPos.isOutsideTop ? "menubar.dock.rectangle" : "dock.rectangle")
+                                                .font(.system(size: 11, weight: .semibold))
+                                            Text(wPos.title)
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.85)
+                                        }
+                                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            selected ? TetePalette.accent : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            LazyVGrid(
+                                columns: [
+                                    GridItem(.flexible(), spacing: 6),
+                                    GridItem(.flexible(), spacing: 6),
+                                    GridItem(.flexible(), spacing: 6)
+                                ],
+                                spacing: 6
+                            ) {
+                                ForEach(insidePositions) { wPos in
+                                    let selected = (watermarkPosition == wPos)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            watermarkPosRaw = wPos.rawValue
+                                        }
+                                    } label: {
                                         Text(wPos.title)
                                             .font(.system(size: 11.5, weight: .semibold))
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.85)
+                                            .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                selected ? TetePalette.accent : TetePalette.subtle,
+                                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            )
                                     }
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        selected ? TetePalette.accent : TetePalette.subtle,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(), spacing: 6),
-                                GridItem(.flexible(), spacing: 6),
-                                GridItem(.flexible(), spacing: 6)
-                            ],
-                            spacing: 6
-                        ) {
-                            ForEach(insidePositions) { wPos in
-                                let selected = (watermarkPosition == wPos)
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    withAnimation(.easeOut(duration: 0.18)) {
-                                        watermarkPosRaw = wPos.rawValue
-                                    }
-                                } label: {
-                                    Text(wPos.title)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.85)
-                                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 7)
-                                        .background(
-                                            selected ? TetePalette.accent : TetePalette.subtle,
-                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    // 2. Watermark Background Style (applicable when placed inside video)
-                    if !watermarkPosition.isOutsideTop && (!watermarkPosition.isIntegratedInStatusBar || !statusBarPosition.isOutsideVideo) {
-                        HStack(spacing: 6) {
-                            ForEach(DashcamWatermarkStyle.allCases) { wStyle in
-                                let selected = (watermarkStyle == wStyle)
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    watermarkStyleRaw = wStyle.rawValue
-                                } label: {
-                                    Text(wStyle.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 7)
-                                        .background(
-                                            selected ? TetePalette.accent : TetePalette.subtle,
-                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    // 3. Composable Watermark Fields (记录仪时间 / 车辆名称 / 车机版本 / FSD 版本)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("展示字段自由组合（记录仪时间随播放逐秒跳动）")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(TetePalette.textSecondary)
-
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                            watermarkFieldChip(title: "记录仪时间", isOn: wmShowTimestamp) {
-                                toggleWatermarkPart(time: true)
-                            }
-                            watermarkFieldChip(title: "车辆名称", isOn: wmShowCarName) {
-                                toggleWatermarkPart(car: true)
-                            }
-                            watermarkFieldChip(title: "车机版本", isOn: wmShowFirmware) {
-                                toggleWatermarkPart(fw: true)
-                            }
-                            watermarkFieldChip(title: "FSD 版本", isOn: wmShowFSD) {
-                                toggleWatermarkPart(fsd: true)
-                            }
-                        }
-                    }
-
-                    // 4. Editable Vehicle Display Name (syncs across Home & Watermark)
-                    if wmShowCarName {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                Text("车辆显示名称（可修改，首页与水印同步生效）")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(TetePalette.textSecondary)
-                                Spacer()
-                                if !store.customCarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Button("恢复原名") {
-                                        store.customCarName = ""
-                                    }
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(TetePalette.accent)
                                     .buttonStyle(.plain)
                                 }
                             }
-                            TextField(store.overview?.carName ?? "Model Y", text: $store.customCarName)
+                        }
+
+                        if !watermarkPosition.isOutsideTop && (!watermarkPosition.isIntegratedInStatusBar || !statusBarPosition.isOutsideVideo) {
+                            HStack(spacing: 6) {
+                                ForEach(DashcamWatermarkStyle.allCases) { wStyle in
+                                    let selected = (watermarkStyle == wStyle)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        watermarkStyleRaw = wStyle.rawValue
+                                    } label: {
+                                        Text(wStyle.title)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                selected ? TetePalette.accent : TetePalette.subtle,
+                                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("展示字段自由组合（记录仪时间随播放逐秒跳动）")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                                watermarkFieldChip(title: "记录仪时间", isOn: wmShowTimestamp) {
+                                    toggleWatermarkPart(time: true)
+                                }
+                                watermarkFieldChip(title: "车辆名称", isOn: wmShowCarName) {
+                                    toggleWatermarkPart(car: true)
+                                }
+                                watermarkFieldChip(title: "车机版本", isOn: wmShowFirmware) {
+                                    toggleWatermarkPart(fw: true)
+                                }
+                                watermarkFieldChip(title: "FSD 版本", isOn: wmShowFSD) {
+                                    toggleWatermarkPart(fsd: true)
+                                }
+                            }
+                        }
+
+                        if wmShowCarName {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text("车辆显示名称（可修改，首页与水印同步生效）")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(TetePalette.textSecondary)
+                                    Spacer()
+                                    if !store.customCarName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Button("恢复原名") {
+                                            store.customCarName = ""
+                                        }
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(TetePalette.accent)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                TextField(store.overview?.carName ?? "Model Y", text: $store.customCarName)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 8)
+                                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("当前自动组合：\(autoDetectedWatermarkText)（下方留空即使用自动组合）")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(TetePalette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            TextField("留空自动组合，或输入完全自定义文案覆盖", text: $customWatermarkText)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(TetePalette.textPrimary)
                                 .padding(.horizontal, 11)
@@ -3672,25 +3728,127 @@ struct CamCutTabView: View {
                                 .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
                     }
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
 
-                    // 5. Preview / Optional Custom Full Override
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("当前自动组合：\(autoDetectedWatermarkText)（下方留空即使用自动组合）")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(TetePalette.textSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        TextField("留空自动组合，或输入完全自定义文案覆盖", text: $customWatermarkText)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(TetePalette.textPrimary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    // MARK: - 6C. Collapsible Real-Time Telemetry Line Chart Card
+
+    private var telemetryChartCard: some View {
+        let badge = showTimeSeriesChart
+            ? "\(chartPlacement.title) · \(selectedChartMetrics.count)项"
+            : "已关闭"
+        let badgeCol: Color = showTimeSeriesChart ? Color.orange : TetePalette.textSecondary
+
+        return VStack(alignment: .leading, spacing: 14) {
+            camCutCollapsibleHeader(
+                icon: "chart.xyaxis.line",
+                iconColor: Color.orange,
+                title: "实时遥测走势图",
+                subtitle: "车速、纵向 G 值、方向盘转角与踏板曲线 · 支持视频外下方独立展示或多指标叠加",
+                badgeText: badge,
+                badgeColor: badgeCol,
+                isExpanded: $expandChartSection
+            )
+
+            if expandChartSection {
+                Divider().overlay(TetePalette.hairline)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: $showTimeSeriesChart) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("开启 CamCut 实时遥测走势图")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                            Text("支持最下方独立全宽展示与多指标同时勾选叠加")
+                                .font(.system(size: 11))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                    }
+                    .tint(TetePalette.accent)
+
+                    if showTimeSeriesChart {
+                        HStack(spacing: 6) {
+                            ForEach(DashcamChartPlacement.allCases) { place in
+                                let selected = (chartPlacement == place)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    chartPlacementRaw = place.rawValue
+                                } label: {
+                                    Text(place.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            selected ? TetePalette.accent : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("走势图指标（可多选叠加展示）")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(TetePalette.textSecondary)
+
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                                ForEach(DashcamChartMetric.allCases) { metric in
+                                    let isSelected = selectedChartMetrics.contains(metric)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        toggleChartMetric(metric)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 12, weight: .semibold))
+                                            Text(metric.title)
+                                                .font(.system(size: 12, weight: .semibold))
+                                        }
+                                        .foregroundStyle(isSelected ? Color.white : TetePalette.textPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            isSelected ? TetePalette.accent : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        if chartPlacement == .bottomDocked && selectedChartMetrics.count >= 2 {
+                            HStack(spacing: 6) {
+                                ForEach(DashcamBottomChartMode.allCases) { mode in
+                                    let selected = (bottomChartMode == mode)
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        bottomChartModeRaw = mode.rawValue
+                                    } label: {
+                                        Text(mode.title)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(selected ? TetePalette.accent : TetePalette.textSecondary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                selected ? TetePalette.accentSoft : TetePalette.subtle,
+                                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        .surfaceCard(padding: 18)
+        .surfaceCard(padding: 16)
     }
 
     // MARK: - 7. Hardware Export & Share Card

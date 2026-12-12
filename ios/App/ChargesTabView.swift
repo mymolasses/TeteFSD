@@ -6,6 +6,7 @@ import TeteFSDCore
 struct ChargesTabView: View {
     @EnvironmentObject var store: AppStore
     @State private var editingChargeForCost: ChargeRecord?
+    @State private var showTariffSettingsSheet = false
     @State private var selectedYear: Int? = nil
     @State private var selectedMonth: Int? = nil
 
@@ -142,8 +143,33 @@ struct ChargesTabView: View {
             }
             .background(TetePalette.canvas.ignoresSafeArea())
             .navigationTitle("充电记录")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        showTariffSettingsSheet = true
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            Image(systemName: "yensign.circle.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text("电价设置")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(TetePalette.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             .sheet(item: $editingChargeForCost) { target in
                 ChargeCostEditorSheet(charge: target)
+            }
+            .sheet(isPresented: $showTariffSettingsSheet) {
+                ChargingPriceSettingsSheet()
             }
             .refreshable {
                 await store.refreshAll()
@@ -467,7 +493,7 @@ struct ChargesTabView: View {
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
 
-                // Prominent larger tappable cost badge: opens 2-way unit-price / total-cost editor sheet!
+                // Background-free prominent editable cost matching +kWh typography 1:1 (zero mismatched pill background!)
                 Button {
                     #if os(iOS)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -478,21 +504,20 @@ struct ChargesTabView: View {
                         Text(costInfo.map { String(format: "¥%.2f", $0.totalCost) } ?? "¥--")
                             .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
                         Image(systemName: "square.and.pencil")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(
+                                costInfo?.source == .customOverride
+                                    ? Color.orange
+                                    : TetePalette.textTertiary
+                            )
                     }
                     .foregroundStyle(
                         costInfo?.source == .customOverride
                             ? Color.orange
-                            : (costInfo != nil ? TetePalette.accent : TetePalette.textSecondary)
+                            : (costInfo != nil ? TetePalette.textPrimary : TetePalette.textSecondary)
                     )
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        (costInfo?.source == .customOverride
-                            ? Color.orange.opacity(0.14)
-                            : (costInfo != nil ? TetePalette.accentSoft : TetePalette.subtle)),
-                        in: Capsule()
-                    )
+                    .padding(.vertical, 1)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

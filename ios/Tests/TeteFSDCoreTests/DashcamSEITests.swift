@@ -258,14 +258,15 @@ final class DashcamSEITests: XCTestCase {
         XCTAssertGreaterThan(sharpEndOrthogonalW, 0.18)
         XCTAssertEqual(straightRibbon.chevronMode, .none)
 
-        // Verify large-angle intersection turn (260° steering wheel) curves dramatically further than gentle 35° curve!
+        // Verify large-angle intersection / full-lock turn curves naturally (noticeably more than 35°, yet strictly bounded < 0.22 so it never over-hooks off the road!)
         var bigIntersectionTurn = straightFSD
-        bigIntersectionTurn.steeringAngleDeg = 260.0
+        bigIntersectionTurn.steeringAngleDeg = 320.0
         let bigTurnRibbon = DashcamTrajectoryProjector.projectRibbon(for: bigIntersectionTurn)
         let gentleDeflection = (rightRibbon.centerLine.last?.xNorm ?? 0.5) - 0.5
         let bigDeflection = (bigTurnRibbon.centerLine.last?.xNorm ?? 0.5) - 0.5
-        XCTAssertGreaterThan(bigDeflection, 0.22)
-        XCTAssertGreaterThan(bigDeflection, gentleDeflection * 4.5)
+        XCTAssertGreaterThan(bigDeflection, 0.14)
+        XCTAssertLessThan(bigDeflection, 0.22)
+        XCTAssertGreaterThan(bigDeflection, gentleDeflection * 3.5)
 
         // Verify deceleration inverted triangle / chevron mode (▼)
         var decelFrame = straightFSD

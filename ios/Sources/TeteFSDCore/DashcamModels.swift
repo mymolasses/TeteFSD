@@ -1153,31 +1153,17 @@ public enum DashcamTrajectoryProjector {
         // In un-mirrored rear camera (back.mp4), turning steering wheel left (<0) swings rear bumper toward driver's left = right side (+X) of rear image
         let effectiveSteeringDeg = isReverse ? -frame.steeringAngleDeg : frame.steeringAngleDeg
 
-        // True Model Y Ackermann Kinematic Bicycle + Pinhole Ground-Plane Projection:
-        // - Wheelbase L = 2.89m, steering ratio ~10.0:1 (up to ±39° road-wheel steer angle across full ±390° steering lock).
-        // - Replaces the old tanh(angle/86) saturation that capped >=150° intersection/U-turn paths at only 5.2% screen deflection.
-        let wheelbaseM = 2.89
-        let steeringRatio = 10.0
-        let maxRoadWheelDeg = 39.0
-        let roadWheelRad = min(maxRoadWheelDeg, max(-maxRoadWheelDeg, effectiveSteeringDeg / steeringRatio)) * Double.pi / 180.0
-        let curvatureKappa = tan(roadWheelRad) / wheelbaseM // m^-1
-
-        let zNearM = isReverse ? 3.25 : 3.55
-        let baseLookaheadM = isReverse ? 4.45 : 4.95
-        // Cap total heading sweep at ~78° (1.36 rad) so forward Z depth always advances monotonically even at full steering lock
-        let maxHeadingSweepRad = 1.36
-        let entryLeadM = isReverse ? 1.05 : 1.35
-        let psi0 = atan(curvatureKappa * entryLeadM) * 0.85
-
-        let maxAllowedArc: Double = {
-            let absK = abs(curvatureKappa)
-            guard absK > 0.001 else { return baseLookaheadM }
-            let remainingRad = max(0.35, maxHeadingSweepRad - abs(psi0))
-            return min(baseLookaheadM, remainingRad / absK)
-        }()
-        let dsM = maxAllowedArc / Double(steps - 1)
-        let carBodyWidthM = 1.92
-        let metersToNearScreenX = (2.0 * nearHalfWidthXNorm) / carBodyWidthM
+        // Calibrated Model Y Body-Frame Circular Wheel-Track Arc + HW4 Wide-Angle Pinhole Ground Projection:
+        // - Model Y full steering lock is ±430° (~14.3:1 steering ratio).
+        // - Starts at psi(0) = 0 (strictly tangent to vehicle longitudinal axis at the hood/bumper, zero sideways kick at y=1.0).
+        // - Calibrated against real HW4 intersection (70°~90° wheel -> ~6.5% tip shift) and full-lock turns (330°~430° -> ~17.8% max tip shift,
+        //   avoiding both v1.8.4's under-curved 5.2% cap and v1.8.5's exaggerated 38% edge-hitting hook).
+        let maxArcBendRad = 1.04 * tanh(effectiveSteeringDeg / 210.0)
+        let bendFraction = abs(maxArcBendRad) / 1.04
+        let baseSpanY = (isReverse ? 0.315 : 0.335) - 0.025 * bendFraction
+        let totalArcLen = baseSpanY / max(0.76, cos(maxArcBendRad * 0.50))
+        let ds = totalArcLen / Double(steps - 1)
+        let wideLensLateralScale = 0.92 // Calibrated HW4 ~75° HFOV wide-angle horizontal-to-vertical ground projection scale
 
         var centerPts: [TrajectoryPoint2D] = []
         var perspScales: [Double] = []
@@ -1186,23 +1172,22 @@ public enum DashcamTrajectoryProjector {
         perspScales.reserveCapacity(steps)
         headings.reserveCapacity(steps)
 
-        var worldXM = 0.0
-        var worldZM = zNearM
+        var cXNorm = 0.5
+        var cYNorm = 1.0
 
         for i in 0..<steps {
-            let sM = Double(i) * dsM
-            let psi = psi0 + curvatureKappa * sM
+            let u = Double(i) / Double(steps - 1)
+            let psi = maxArcBendRad * u
 
             if i > 0 {
-                let prevPsi = psi0 + curvatureKappa * (Double(i - 1) * dsM)
-                let midPsi = 0.5 * (prevPsi + psi)
-                worldXM += sin(midPsi) * dsM
-                worldZM += max(0.08, cos(midPsi)) * dsM
+                let prevU = Double(i - 1) / Double(steps - 1)
+                let midPsi = maxArcBendRad * (0.5 * (prevU + u))
+                cXNorm += (sin(midPsi) * ds) / wideLensLateralScale
+                cYNorm -= cos(midPsi) * ds
             }
 
-            let persp = (i == 0) ? 1.0 : min(1.0, max(0.42, zNearM / worldZM))
-            let rowY = (i == 0) ? 1.0 : (yHorizon + (1.0 - yHorizon) * persp)
-            let cXNorm = 0.5 + (worldXM * metersToNearScreenX) * persp
+            let rowY = (i == 0) ? 1.0 : max(yHorizon + 0.16, cYNorm)
+            let persp = (i == 0) ? 1.0 : min(1.0, max(0.42, (rowY - yHorizon) / (1.0 - yHorizon)))
 
             centerPts.append(TrajectoryPoint2D(xNorm: cXNorm, yNorm: rowY))
             perspScales.append(persp)
@@ -1227,14 +1212,12 @@ public enum DashcamTrajectoryProjector {
                 continue
             }
 
-            // Compute screen-space curve tangent (accounting for cameraAspect so normal is visually orthogonal in pixel space)
             let prev = centerPts[max(0, i - 1)]
             let next = centerPts[min(steps - 1, i + 1)]
             let txPx = (next.xNorm - prev.xNorm) * cameraAspect
             let tyPx = next.yNorm - prev.yNorm
             let tLen = hypot(txPx, tyPx)
 
-            // Forward travel moves upward (-Y), so right-hand perpendicular normal in pixel space is (-ty, +tx) when ty < 0 -> (+|ty|, +tx)
             var nxPx = 1.0
             var nyPx = 0.0
             if tLen > 1e-5 {
@@ -1242,15 +1225,14 @@ public enum DashcamTrajectoryProjector {
                 nyPx = txPx / tLen
             }
 
-            // Smoothly blend from horizontal bottom cut at u=0 into true curve-orthogonal 3D road width so sharp 90° turns never collapse thin
-            let orthoBlend = min(1.0, u / 0.24)
+            let orthoBlend = min(1.0, u / 0.28)
             let bx = (1.0 - orthoBlend) * 1.0 + orthoBlend * nxPx
             let by = orthoBlend * nyPx
             let bLen = max(1e-5, hypot(bx, by))
             let ux = bx / bLen
             let uy = by / bLen
 
-            let foreshorten = 1.0 + 0.26 * sin(min(1.3, abs(psi)))
+            let foreshorten = 1.0 + 0.14 * sin(min(1.0, abs(psi)))
             let halfWPx = nearHalfWidthXNorm * cameraAspect * persp * foreshorten
             let dxNorm = (ux * halfWPx) / cameraAspect
             let dyNorm = uy * halfWPx

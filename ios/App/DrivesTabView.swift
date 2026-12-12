@@ -13,13 +13,7 @@ struct DrivesTabView: View {
     @EnvironmentObject var store: AppStore
     @State private var filterMode: DrivesFilterMode = .all
     @State private var showEraExplanation = false
-    @State private var safeTopGlobalY: CGFloat = 0
-    @State private var contentTopGlobalY: CGFloat = 0
-
-    private var scrolledDistance: CGFloat {
-        guard safeTopGlobalY > 0 || contentTopGlobalY != 0 else { return 0 }
-        return max(0, (safeTopGlobalY + 10.0) - contentTopGlobalY)
-    }
+    @State private var scrolledDistance: CGFloat = 0
 
     private var postActivationDrives: [DriveRecord] {
         FSDAnalyticsAggregator.filterPostActivationDrives(store.drives, activatedAt: store.fsdActivatedAt).active
@@ -46,15 +40,6 @@ struct DrivesTabView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         topHeaderRow
-                            .background(alignment: .top) {
-                                GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: ScrollContentTopGlobalYKey.self,
-                                        value: geo.frame(in: .global).minY
-                                    )
-                                }
-                                .frame(height: 0)
-                            }
                         filterBar
                         eraLegendStrip
                         if filteredDrives.isEmpty {
@@ -76,18 +61,11 @@ struct DrivesTabView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 28)
                 }
+                .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
                 .background(TetePalette.canvas.ignoresSafeArea())
                 .refreshable {
                     await store.refreshAll()
                 }
-
-                GeometryReader { anchor in
-                    Color.clear.preference(
-                        key: SafeAreaTopGlobalYKey.self,
-                        value: anchor.frame(in: .global).minY
-                    )
-                }
-                .frame(height: 0)
 
                 PinnedCollapsedTabBar(title: "行程记录", scrolledDistance: scrolledDistance) {
                     NavigationLink {
@@ -107,8 +85,6 @@ struct DrivesTabView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .onPreferenceChange(SafeAreaTopGlobalYKey.self) { safeTopGlobalY = $0 }
-            .onPreferenceChange(ScrollContentTopGlobalYKey.self) { contentTopGlobalY = $0 }
             .toolbar(.hidden, for: .navigationBar)
         }
     }

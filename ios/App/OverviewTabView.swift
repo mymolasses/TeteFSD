@@ -85,17 +85,90 @@ private enum OverviewFSDMileageMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct SafeAreaTopGlobalYKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+#if os(iOS)
+import UIKit
+
+/// Fallback UIKit KVO scroll-offset probe for iOS 16 / iOS 17 (walks superview chain to enclosing UIScrollView).
+private struct UIKitScrollOffsetProbe: UIViewRepresentable {
+    var onOffsetChange: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> ProbeUIView {
+        let v = ProbeUIView()
+        v.onOffsetChange = onOffsetChange
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ uiView: ProbeUIView, context: Context) {
+        uiView.onOffsetChange = onOffsetChange
+        uiView.attachIfNeeded()
+    }
+
+    final class ProbeUIView: UIView {
+        var onOffsetChange: ((CGFloat) -> Void)?
+        private weak var observedScrollView: UIScrollView?
+        private var kvoToken: NSKeyValueObservation?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attachIfNeeded()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            attachIfNeeded()
+        }
+
+        func attachIfNeeded() {
+            guard window != nil else { return }
+            var cur: UIView? = superview
+            while let node = cur {
+                if let sv = node as? UIScrollView {
+                    if observedScrollView !== sv {
+                        observedScrollView = sv
+                        kvoToken = sv.observe(\.contentOffset, options: [.initial, .new]) { [weak self, weak sv] _, _ in
+                            guard let self, let sv else { return }
+                            let y = max(0, sv.contentOffset.y + sv.adjustedContentInset.top)
+                            DispatchQueue.main.async {
+                                self.onOffsetChange?(y)
+                            }
+                        }
+                    }
+                    return
+                }
+                cur = node.superview
+            }
+        }
     }
 }
+#endif
 
-struct ScrollContentTopGlobalYKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+/// Engine-level vertical scroll offset tracker:
+/// - iOS 18 / iOS 26+: uses Apple's first-party `onScrollGeometryChange` (100% reliable at 120Hz, immune to GeometryReader `.global` freeze).
+/// - iOS 16 / iOS 17: uses direct `UIScrollView.contentOffset` KVO probe.
+struct ReliableScrollOffsetModifier: ViewModifier {
+    @Binding var scrolledY: CGFloat
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geo in
+                max(0, geo.contentOffset.y + geo.contentInsets.top)
+            } action: { _, newValue in
+                scrolledY = newValue
+            }
+        } else {
+            content.background(alignment: .top) {
+                #if os(iOS)
+                UIKitScrollOffsetProbe { y in
+                    if abs(scrolledY - y) > 0.5 {
+                        scrolledY = y
+                    }
+                }
+                .frame(width: 0, height: 0)
+                #endif
+            }
+        }
     }
 }
 
@@ -106,11 +179,11 @@ struct PinnedCollapsedTabBar<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
 
     private var statusShieldOpacity: Double {
-        min(1.0, max(0.0, Double((scrolledDistance - 2.0) / 14.0)))
+        min(1.0, max(0.0, Double((scrolledDistance - 2.0) / 12.0)))
     }
 
     private var barCollapseProgress: Double {
-        min(1.0, max(0.0, Double((scrolledDistance - 24.0) / 24.0)))
+        min(1.0, max(0.0, Double((scrolledDistance - 20.0) / 22.0)))
     }
 
     var body: some View {
@@ -127,9 +200,9 @@ struct PinnedCollapsedTabBar<Trailing: View>: View {
                 }
                 .padding(.horizontal, 16)
             }
-            .frame(height: 44 * barCollapseProgress)
-            .clipped()
+            .frame(height: 44)
             .opacity(barCollapseProgress)
+            .offset(y: -4.0 * (1.0 - barCollapseProgress))
 
             Rectangle()
                 .fill(TetePalette.hairline)
@@ -138,12 +211,15 @@ struct PinnedCollapsedTabBar<Trailing: View>: View {
         }
         .frame(maxWidth: .infinity)
         .background {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .opacity(max(statusShieldOpacity, barCollapseProgress))
-                .ignoresSafeArea(edges: .top)
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Rectangle().fill(TetePalette.canvas.opacity(0.86))
+            }
+            .opacity(max(statusShieldOpacity, barCollapseProgress))
+            .ignoresSafeArea(edges: .top)
         }
-        .allowsHitTesting(barCollapseProgress > 0.55)
+        .allowsHitTesting(barCollapseProgress > 0.5)
+        .zIndex(100)
     }
 }
 
@@ -154,13 +230,7 @@ struct OverviewTabView: View {
     @AppStorage("tetefsd.overview.fsdMileageMode") private var fsdMileageModeRaw: String = OverviewFSDMileageMode.vehicleTotal.rawValue
     @State private var showFSDBreakdownNote = false
     @State private var mapRecenterTrigger: Int = 0
-    @State private var safeTopGlobalY: CGFloat = 0
-    @State private var contentTopGlobalY: CGFloat = 0
-
-    private var scrolledDistance: CGFloat {
-        guard safeTopGlobalY > 0 || contentTopGlobalY != 0 else { return 0 }
-        return max(0, (safeTopGlobalY + 6.0) - contentTopGlobalY)
-    }
+    @State private var scrolledDistance: CGFloat = 0
 
     private var activeFSDMode: OverviewFSDMileageMode {
         OverviewFSDMileageMode(rawValue: fsdMileageModeRaw) ?? .vehicleTotal
@@ -172,15 +242,6 @@ struct OverviewTabView: View {
                 ScrollView {
                     VStack(spacing: 13) {
                         headerBar
-                            .background(alignment: .top) {
-                                GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: ScrollContentTopGlobalYKey.self,
-                                        value: geo.frame(in: .global).minY
-                                    )
-                                }
-                                .frame(height: 0)
-                            }
                         vehicleHeroCard
                         fsdOverviewSection
                         if !store.drives.isEmpty {
@@ -193,18 +254,11 @@ struct OverviewTabView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 28)
                 }
+                .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
                 .background(TetePalette.canvas.ignoresSafeArea())
                 .refreshable {
                     await store.refreshAll()
                 }
-
-                GeometryReader { anchor in
-                    Color.clear.preference(
-                        key: SafeAreaTopGlobalYKey.self,
-                        value: anchor.frame(in: .global).minY
-                    )
-                }
-                .frame(height: 0)
 
                 PinnedCollapsedTabBar(title: "总览", scrolledDistance: scrolledDistance) {
                     Button {
@@ -225,8 +279,6 @@ struct OverviewTabView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .onPreferenceChange(SafeAreaTopGlobalYKey.self) { safeTopGlobalY = $0 }
-            .onPreferenceChange(ScrollContentTopGlobalYKey.self) { contentTopGlobalY = $0 }
             .toolbar(.hidden, for: .navigationBar)
         }
     }

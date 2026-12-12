@@ -451,7 +451,7 @@ enum CamCutHUDRenderer {
             ofSize: baseFontSize,
             weight: isPlainText ? .bold : .semibold
         )
-        var attrs: [NSAttributedString.Key: Any] = [
+        let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor(white: isPlainText ? 1.0 : 0.96, alpha: isPlainText ? 0.98 : 0.94)
         ]
