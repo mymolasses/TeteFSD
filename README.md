@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.0-b30.ipa`、`TeteFSD-v1.8.9-b29.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.1-b31.ipa`、`TeteFSD-v1.9.0-b30.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,10 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.9.1` (Build 31)**：
+  - **修复电价设置中直流快充与超级充电单价截断问题**：将快充与超充默认单价改为与家充分时一致的全宽对齐输入行并锁定单位宽度，彻底解决双列挤压导致 `¥` 与 `/度` 截断折行的问题；
+  - **紧凑化多段行程顶部日期筛选卡片**：统一缩小顶部快捷日期 Tab、日期步进与统计范围胶囊字号及内边距，默认收起大尺寸系统时间选择器（点击「自定义 / 精确时分」按需展开并协调缩放字号）；
+  - **优化充电记录卡片顶栏排版**：移出右上角突兀的单价文字，改为与行程卡片一致的「左上起止时间 ↔ 右上桩型分时胶囊」，将度电单价自然归入地址下方的电量时长辅助信息行。
 - **`v1.9.0` (Build 30)**：
   - **汇总地图「FSD着色 / 车速着色」零延迟单点即切**：升级地图左上角为双段并列高优先级触控胶囊（`highPriorityGesture` + 扩大热区，彻底消除 `MKMapView` 手势吞点击需点多次的问题），并在切换着色模式时直接原位刷新 `MKOverlayRenderer` GPU 绘图层；
   - **充电卡片双层紧凑重构 & 价格编辑圆标垂直居中对齐**：升级为「顶栏（分时标签 + 起止时间 ↔ 单价 `>`）+ 主体（左 1~2 行地址与电量时长 ↔ 右紧凑成对 `+kWh` 与 `¥金额`）」结构，多行地址不再把右侧度数与价格撑开；价格旁升级为几何对称的垂直居中暖橙编辑圆标；

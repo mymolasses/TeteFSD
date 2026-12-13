@@ -855,15 +855,17 @@ struct ChargingTariffEditorSection: View {
                         .foregroundStyle(TetePalette.textSecondary)
                         .padding(.top, 4)
 
-                    HStack(spacing: 8) {
-                        dcTariffBox(
-                            title: "直流快充",
+                    VStack(spacing: 6) {
+                        tariffRateRow(
+                            badge: "快充",
                             tint: TetePalette.accent,
+                            slot: "第三方公共直流快充桩",
                             value: $store.chargeTariffSchedule.fastDCPrice
                         )
-                        dcTariffBox(
-                            title: "超级充电",
+                        tariffRateRow(
+                            badge: "超充",
                             tint: Color.red,
+                            slot: "特斯拉超级充电站",
                             value: $store.chargeTariffSchedule.superchargerPrice
                         )
                     }
@@ -950,16 +952,21 @@ struct ChargingTariffEditorSection: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(tint.opacity(0.14), in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
+
             Text(slot)
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(TetePalette.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Spacer(minLength: 4)
-            HStack(spacing: 3) {
+
+            Spacer(minLength: 6)
+
+            HStack(alignment: .center, spacing: 3) {
                 Text("¥")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(tint)
+                    .fixedSize(horizontal: true, vertical: false)
                 TextField("0.00", value: value, format: .number.precision(.fractionLength(2...4)))
                     #if os(iOS)
                     .keyboardType(.decimalPad)
@@ -967,50 +974,19 @@ struct ChargingTariffEditorSection: View {
                     .multilineTextAlignment(.trailing)
                     .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(TetePalette.textPrimary)
-                    .frame(width: 48)
+                    .frame(width: 50)
                 Text("/度")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(TetePalette.textSecondary)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 8.5)
             .padding(.vertical, 5)
             .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func dcTariffBox(title: String, tint: Color, value: Binding<Double>) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(tint).frame(width: 6, height: 6)
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(TetePalette.textPrimary)
-            Spacer(minLength: 2)
-            HStack(spacing: 2) {
-                Text("¥")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(tint)
-                TextField("1.00", value: value, format: .number.precision(.fractionLength(2...4)))
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .frame(width: 42)
-                Text("/度")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(TetePalette.textSecondary)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity)
         .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
@@ -1194,10 +1170,21 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.1",
+            build: "Build 31",
+            subtitle: "快充超充单价行修复 · 多段行程紧凑筛选栏 · 充电卡片右上角清爽标签",
+            isLatest: true,
+            highlights: [
+                "修复电价设置中快充/超充单价显示不全：将直流快充与超级充电改为与家充分时一致的全宽对齐输入行，彻底解决双列挤压导致「¥」与「/度」被截断折行的问题。",
+                "紧凑化多段行程顶部日期筛选区：统一缩小快捷日期 Tab、日期步进与统计范围胶囊字号及内边距，默认收起大号系统起止时间选择器（点击「自定义 / 精确时分」按需展开并按比例缩放），整体比例协调清爽。",
+                "优化充电记录卡片顶栏视觉：移出右上角突兀的单价文字，改为与行程卡片一致的「左上起止时间 ↔ 右上桩型分时胶囊」，将度电单价自然归入地址下方的电量时长辅助信息行。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.9.0",
             build: "Build 30",
             subtitle: "地图双色模式零延迟切换 · 充电卡片紧凑成对重构 · 设置页图标居中与文案精简",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "地图「FSD着色 / 车速着色」零延迟单点即切：升级为双段并列高优先级触控胶囊（彻底消除 MKMapView 与滚动手势吞点击现象），切换模式时直接重绘 GPU 轨迹渲染层，无需重复点击。",
                 "充电记录卡片双层紧凑重构 & 编辑圆标居中对齐：顶部独立展示分时标签、起止时间与单价；下方左侧展示 1~2 行详细地址与电量/时长，右侧将 +kWh 与 ¥金额紧凑成对排布（多行地址不再撑开空白间隙），金额旁升级为 100% 垂直居中的编辑圆标。",

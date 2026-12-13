@@ -1572,7 +1572,7 @@ struct OverviewTabView: View {
                     ChargeDetailView(charge: latestCharge)
                 } label: {
                     VStack(alignment: .leading, spacing: 10) {
-                        // Tier 1: Unified 22×22 Bolt Badge + 最近一次补能 <-> [分时档位] + 单价 + >
+                        // Tier 1: Unified 22×22 Bolt Badge + 最近一次补能 <-> [分时档位彩色胶囊] + > (clean top-right, no unit price!)
                         HStack(alignment: .center, spacing: 8) {
                             OverviewSectionTitleLabel(title: "最近一次补能") {
                                 ZStack {
@@ -1586,20 +1586,14 @@ struct OverviewTabView: View {
 
                             Spacer(minLength: 6)
 
-                            HStack(alignment: .center, spacing: 5) {
+                            HStack(alignment: .center, spacing: 6) {
                                 Text(tierBadge)
-                                    .font(.system(size: 10, weight: .bold))
+                                    .font(.system(size: 10.5, weight: .bold))
                                     .foregroundStyle(tierColor)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 2.5)
                                     .background(tierColor.opacity(0.14), in: Capsule())
                                     .fixedSize(horizontal: true, vertical: false)
-
-                                if let costInfo {
-                                    Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
-                                        .font(.system(size: 10.8, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(TetePalette.textTertiary)
-                                }
 
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 11, weight: .semibold))

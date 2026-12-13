@@ -53,6 +53,7 @@ struct MultiDriveSummaryView: View {
     @State private var mapRecenterSeed: Int = 0
     @State private var highlightedDriveID: Int? = nil
     @State private var listSortMode: MultiDriveListSortMode = .newest
+    @State private var showCustomTimePickers: Bool = false
 
     init(
         initialPreset: MultiDriveQuickRange = .last7Days,
@@ -206,26 +207,27 @@ struct MultiDriveSummaryView: View {
             ? [.postActivation, .fsdTrackedOnly, .allInRange]
             : [.allInRange, .fsdTrackedOnly]
 
-        return VStack(alignment: .leading, spacing: 13) {
-            // Quick Range Segmented Bar
-            HStack(spacing: 4) {
+        return VStack(alignment: .leading, spacing: 9) {
+            // 1. Compact Quick Range Segmented Bar (11.8pt font, slim 5.5pt vertical padding — matches app-wide proportions)
+            HStack(spacing: 3) {
                 ForEach(MultiDriveQuickRange.quickPresetCases) { preset in
-                    let isSelected = (quickRange == preset)
+                    let isSelected = (quickRange == preset && !showCustomTimePickers)
                     Button {
                         #if os(iOS)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         #endif
+                        showCustomTimePickers = false
                         applyQuickPreset(preset)
                     } label: {
                         Text(preset.title)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 11.8, weight: .semibold))
                             .foregroundStyle(isSelected ? TetePalette.textPrimary : TetePalette.textSecondary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8.5)
+                            .padding(.vertical, 5.5)
                             .background(
                                 Group {
                                     if isSelected {
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                                             .fill(TetePalette.card)
                                     }
                                 }
@@ -234,49 +236,77 @@ struct MultiDriveSummaryView: View {
                     .buttonStyle(.plain)
                 }
 
-                if quickRange == .custom {
+                let isCustomSelected = (quickRange == .custom || showCustomTimePickers)
+                Button {
+                    #if os(iOS)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showCustomTimePickers.toggle()
+                    }
+                } label: {
                     Text("自定义")
-                        .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(TetePalette.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8.5)
-                        .background(TetePalette.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .font(.system(size: 11.8, weight: .semibold))
+                        .foregroundStyle(isCustomSelected ? TetePalette.accent : TetePalette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            Group {
+                                if isCustomSelected {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(TetePalette.card)
+                                }
+                            }
+                        )
                 }
+                .buttonStyle(.plain)
             }
-            .padding(4)
-            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .padding(3)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10.5, style: .continuous))
 
-            // Inline Single-Day Stepper when "每日" is active
-            if quickRange == .daily {
+            // 2. Slim Active Date / Range Indicator Row
+            if quickRange == .daily && !showCustomTimePickers {
                 let cal = Calendar.current
                 let canStepNext = !cal.isDateInToday(dailyAnchorDate) && dailyAnchorDate < Date()
-                HStack {
+                HStack(alignment: .center) {
                     Button {
                         #if os(iOS)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         #endif
                         stepDailyAnchor(byDays: -1)
                     } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 2.5) {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                             Text("前一天")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 11.2, weight: .semibold))
                         }
                         .foregroundStyle(TetePalette.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4)
                         .background(TetePalette.accentSoft, in: Capsule())
                     }
                     .buttonStyle(.plain)
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
-                    Text(formatDailyAnchorTitle(dailyAnchorDate))
-                        .font(.system(size: 13.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(TetePalette.textPrimary)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showCustomTimePickers = true
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "calendar")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(TetePalette.accent)
+                            Text(formatDailyAnchorTitle(dailyAnchorDate))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(TetePalette.textPrimary)
+                        }
+                    }
+                    .buttonStyle(.plain)
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Button {
                         guard canStepNext else { return }
@@ -285,85 +315,120 @@ struct MultiDriveSummaryView: View {
                         #endif
                         stepDailyAnchor(byDays: 1)
                     } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 2.5) {
                             Text("后一天")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 11.2, weight: .semibold))
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                         }
                         .foregroundStyle(canStepNext ? TetePalette.accent : TetePalette.textTertiary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4)
                         .background(canStepNext ? TetePalette.accentSoft : TetePalette.subtle, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(!canStepNext)
                 }
+            } else {
+                HStack(alignment: .center) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
+                        Text(compactWindowSummaryText)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    Spacer(minLength: 6)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showCustomTimePickers.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(showCustomTimePickers ? "收起时间" : "精确时分")
+                                .font(.system(size: 11.2, weight: .semibold))
+                            Image(systemName: showCustomTimePickers ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 2)
             }
 
-            // Exact Start & End Date + Time Pickers
-            VStack(spacing: 8) {
-                HStack {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(TetePalette.emerald)
-                            .frame(width: 6.5, height: 6.5)
-                        Text("起始时间")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
-                    Spacer()
-                    DatePicker(
-                        "",
-                        selection: $startDate,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .labelsHidden()
-                    .environment(\.locale, Locale(identifier: "zh_CN"))
-                    .onChange(of: startDate) { _ in
-                        if !isProgrammaticDateSync {
-                            quickRange = .custom
-                            highlightedDriveID = nil
+            // 3. On-Demand Scaled Start & End Date/Time Pickers (hidden by default; scaled to ~13.5pt when expanded so UIKit 17pt font never dominates!)
+            if showCustomTimePickers || quickRange == .custom {
+                VStack(spacing: 6) {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(TetePalette.emerald)
+                                .frame(width: 5.5, height: 5.5)
+                            Text("起始时间")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                        Spacer()
+                        DatePicker(
+                            "",
+                            selection: $startDate,
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        .labelsHidden()
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                        .scaleEffect(0.82, anchor: .trailing)
+                        .frame(height: 28)
+                        .onChange(of: startDate) { _ in
+                            if !isProgrammaticDateSync {
+                                quickRange = .custom
+                                highlightedDriveID = nil
+                            }
                         }
                     }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-                HStack {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(TetePalette.accent)
-                            .frame(width: 6.5, height: 6.5)
-                        Text("结束时间")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
-                    Spacer()
-                    DatePicker(
-                        "",
-                        selection: $endDate,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .labelsHidden()
-                    .environment(\.locale, Locale(identifier: "zh_CN"))
-                    .onChange(of: endDate) { _ in
-                        if !isProgrammaticDateSync {
-                            quickRange = .custom
-                            highlightedDriveID = nil
+                    HStack {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(TetePalette.accent)
+                                .frame(width: 5.5, height: 5.5)
+                            Text("结束时间")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(TetePalette.textSecondary)
+                        }
+                        Spacer()
+                        DatePicker(
+                            "",
+                            selection: $endDate,
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        .labelsHidden()
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                        .scaleEffect(0.82, anchor: .trailing)
+                        .frame(height: 28)
+                        .onChange(of: endDate) { _ in
+                            if !isProgrammaticDateSync {
+                                quickRange = .custom
+                                highlightedDriveID = nil
+                            }
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
 
-            // Scope Filter Pills
-            HStack(spacing: 6) {
+            // 4. Compact Scope Filter Pills
+            HStack(spacing: 5) {
                 Text("统计范围")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(TetePalette.textSecondary)
                 Spacer()
                 ForEach(availableScopes) { sc in
@@ -377,17 +442,28 @@ struct MultiDriveSummaryView: View {
                         }
                     } label: {
                         Text(sc.title)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4)
                             .background(selected ? TetePalette.accent : TetePalette.subtle, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
-        .surfaceCard(padding: 16)
+        .surfaceCard(padding: 13)
+    }
+
+    private var compactWindowSummaryText: String {
+        let sFmt = DateFormatter()
+        sFmt.locale = Locale(identifier: "zh_CN")
+        sFmt.dateFormat = "yyyy/MM/dd HH:mm"
+        let eFmt = DateFormatter()
+        eFmt.locale = Locale(identifier: "zh_CN")
+        let sameYear = Calendar.current.component(.year, from: startDate) == Calendar.current.component(.year, from: endDate)
+        eFmt.dateFormat = sameYear ? "MM/dd HH:mm" : "yyyy/MM/dd HH:mm"
+        return "\(sFmt.string(from: startDate)) ~ \(eFmt.string(from: endDate))"
     }
 
     // MARK: - 2. Combined Multi-Trip Route Map Card

@@ -462,39 +462,26 @@ struct ChargesTabView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Tier 1: Full-Width Top Metadata Header Bar (mirrors DriveRowCard 1:1 — always 1 crisp level row)
-            HStack(alignment: .center, spacing: 6) {
-                Text(badgeLabel)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(tColor)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2)
-                    .background(tColor.opacity(0.14), in: Capsule())
-                    .fixedSize(horizontal: true, vertical: false)
-
+            // Tier 1: Matches DriveRowCard 1:1 — Left [起止充电时间] <-> Right [桩型分时彩色胶囊] (no awkward unit price in top-right!)
+            HStack(alignment: .center, spacing: 8) {
                 Text(formatChargeTimeRange(chg))
-                    .font(.system(size: 11.8, weight: .medium).monospacedDigit())
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
-                HStack(alignment: .center, spacing: 4) {
-                    if let costInfo {
-                        Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(TetePalette.textTertiary)
-                            .lineLimit(1)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(TetePalette.textTertiary)
-                }
-                .fixedSize(horizontal: true, vertical: false)
+                Text(badgeLabel)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(tColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(tColor.opacity(0.14), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
-            // Tier 2: Balanced Main Content — Left [1~2行地址 + SOC变化与时长] <-> Right [紧凑成对排布 +kWh 与 ¥金额+居中编辑圆标]
+            // Tier 2: Left [1~2行详细地址 + SOC变化/时长/单价辅助信息] <-> Right [紧凑成对 +kWh > 与 ¥金额+居中编辑圆标]
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(chg.address)
@@ -515,14 +502,27 @@ struct ChargesTabView: View {
                                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                                 .foregroundStyle(TetePalette.textTertiary)
                         }
+                        if let costInfo {
+                            Text(String(format: "· ¥%.2f/度", costInfo.unitPricePerKwh))
+                                .font(.system(size: 11.2, weight: .medium).monospacedDigit())
+                                .foregroundStyle(TetePalette.textTertiary)
+                                .lineLimit(1)
+                        }
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(alignment: .trailing, spacing: 4.5) {
-                    Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
-                        .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.emerald)
+                    HStack(alignment: .center, spacing: 4) {
+                        Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.emerald)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.textTertiary)
+                    }
 
                     Button {
                         #if os(iOS)
