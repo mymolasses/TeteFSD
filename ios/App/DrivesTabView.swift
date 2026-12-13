@@ -14,19 +14,83 @@ struct DrivesTabView: View {
     @State private var filterMode: DrivesFilterMode = .all
     @State private var showEraExplanation = false
     @State private var scrolledDistance: CGFloat = 0
+    @State private var selectedYear: Int? = nil
+    @State private var selectedMonth: Int? = nil
+
+    private struct YearMonthPair: Hashable, Identifiable {
+        let year: Int
+        let month: Int
+        var id: String { "\(year)-\(month)" }
+    }
+
+    private var shanghaiCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        return cal
+    }
+
+    private var availableYears: [Int] {
+        let cal = shanghaiCalendar
+        let years = Set(store.drives.map { cal.component(.year, from: $0.startDate) })
+        return years.sorted(by: >)
+    }
+
+    private var availableMonthsInSelectedYear: [Int] {
+        let cal = shanghaiCalendar
+        let targetYear = selectedYear ?? availableYears.first
+        guard let yr = targetYear else { return [] }
+        let months = Set(
+            store.drives
+                .filter { cal.component(.year, from: $0.startDate) == yr }
+                .map { cal.component(.month, from: $0.startDate) }
+        )
+        return months.sorted(by: >)
+    }
+
+    private var availableYearMonthPairs: [YearMonthPair] {
+        let cal = shanghaiCalendar
+        var seen = Set<YearMonthPair>()
+        var ordered: [YearMonthPair] = []
+        for drv in store.drives {
+            let p = YearMonthPair(
+                year: cal.component(.year, from: drv.startDate),
+                month: cal.component(.month, from: drv.startDate)
+            )
+            if seen.insert(p).inserted {
+                ordered.append(p)
+            }
+        }
+        return ordered.sorted { a, b in
+            if a.year != b.year { return a.year > b.year }
+            return a.month > b.month
+        }
+    }
+
+    private var dateFilteredDrives: [DriveRecord] {
+        let cal = shanghaiCalendar
+        return store.drives.filter { drv in
+            if let yr = selectedYear, cal.component(.year, from: drv.startDate) != yr {
+                return false
+            }
+            if let mo = selectedMonth, cal.component(.month, from: drv.startDate) != mo {
+                return false
+            }
+            return true
+        }
+    }
 
     private var postActivationDrives: [DriveRecord] {
-        FSDAnalyticsAggregator.filterPostActivationDrives(store.drives, activatedAt: store.fsdActivatedAt).active
+        FSDAnalyticsAggregator.filterPostActivationDrives(dateFilteredDrives, activatedAt: store.fsdActivatedAt).active
     }
 
     private var trackedDrives: [DriveRecord] {
-        store.drives.filter { $0.fsdPercentage != nil }
+        dateFilteredDrives.filter { $0.fsdPercentage != nil }
     }
 
     private var filteredDrives: [DriveRecord] {
         switch filterMode {
         case .all:
-            return store.drives
+            return dateFilteredDrives
         case .postActivation:
             return postActivationDrives
         case .telemetryOnly:
@@ -34,12 +98,31 @@ struct DrivesTabView: View {
         }
     }
 
+    private var hasActiveDateOrStageFilter: Bool {
+        selectedYear != nil || selectedMonth != nil || filterMode != .all
+    }
+
+    private var summaryPeriodTitle: String {
+        if let yr = selectedYear, let mo = selectedMonth {
+            return "\(yr)年\(mo)月 行驶里程"
+        } else if let yr = selectedYear {
+            return "\(yr)年全年 行驶里程"
+        } else if let mo = selectedMonth {
+            return "\(mo)月 行驶里程"
+        }
+        return "累计行驶里程"
+    }
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .top) {
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 13) {
                         topHeaderRow
+                        if !store.drives.isEmpty {
+                            yearMonthFilterBar
+                            periodSummaryCard
+                        }
                         filterBar
                         eraLegendStrip
                         if filteredDrives.isEmpty {
@@ -93,9 +176,202 @@ struct DrivesTabView: View {
         }
     }
 
+    private var yearMonthFilterBar: some View {
+        let cal = shanghaiCalendar
+        let multiYear = availableYears.count > 1
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Year Filter Pills
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    yearMonthChip(
+                        title: "全部 (\(store.drives.count))",
+                        selected: selectedYear == nil && selectedMonth == nil
+                    ) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            selectedYear = nil
+                            selectedMonth = nil
+                        }
+                    }
+
+                    ForEach(availableYears, id: \.self) { yr in
+                        let count = store.drives.filter { cal.component(.year, from: $0.startDate) == yr }.count
+                        let isSelected = (selectedYear == yr && selectedMonth == nil) || (selectedYear == yr && multiYear)
+                        yearMonthChip(
+                            title: "\(yr)年 (\(count))",
+                            selected: isSelected
+                        ) {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                if selectedYear == yr && selectedMonth == nil {
+                                    selectedYear = nil
+                                } else {
+                                    selectedYear = yr
+                                    if let mo = selectedMonth {
+                                        let hasMo = store.drives.contains {
+                                            cal.component(.year, from: $0.startDate) == yr &&
+                                            cal.component(.month, from: $0.startDate) == mo
+                                        }
+                                        if !hasMo { selectedMonth = nil }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Row 2: Month Filter Pills
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    yearMonthChip(
+                        title: selectedYear != nil ? "全年" : "全部月份",
+                        selected: selectedMonth == nil,
+                        compact: true
+                    ) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            selectedMonth = nil
+                        }
+                    }
+
+                    if let yr = selectedYear {
+                        ForEach(availableMonthsInSelectedYear, id: \.self) { mo in
+                            let count = store.drives.filter {
+                                cal.component(.year, from: $0.startDate) == yr &&
+                                cal.component(.month, from: $0.startDate) == mo
+                            }.count
+                            yearMonthChip(
+                                title: "\(mo)月 (\(count))",
+                                selected: selectedMonth == mo,
+                                compact: true
+                            ) {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    selectedMonth = (selectedMonth == mo) ? nil : mo
+                                }
+                            }
+                        }
+                    } else if !multiYear, let onlyYear = availableYears.first {
+                        ForEach(availableMonthsInSelectedYear, id: \.self) { mo in
+                            let count = store.drives.filter {
+                                cal.component(.year, from: $0.startDate) == onlyYear &&
+                                cal.component(.month, from: $0.startDate) == mo
+                            }.count
+                            yearMonthChip(
+                                title: "\(mo)月 (\(count))",
+                                selected: selectedMonth == mo,
+                                compact: true
+                            ) {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    if selectedMonth == mo {
+                                        selectedMonth = nil
+                                        selectedYear = nil
+                                    } else {
+                                        selectedYear = onlyYear
+                                        selectedMonth = mo
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(availableYearMonthPairs) { pair in
+                            let count = store.drives.filter {
+                                cal.component(.year, from: $0.startDate) == pair.year &&
+                                cal.component(.month, from: $0.startDate) == pair.month
+                            }.count
+                            let shortYr = pair.year % 100
+                            let isSel = (selectedYear == pair.year && selectedMonth == pair.month)
+                            yearMonthChip(
+                                title: String(format: "%02d年%d月 (%d)", shortYr, pair.month, count),
+                                selected: isSel,
+                                compact: true
+                            ) {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    if isSel {
+                                        selectedMonth = nil
+                                    } else {
+                                        selectedYear = pair.year
+                                        selectedMonth = pair.month
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func yearMonthChip(title: String, selected: Bool, compact: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(selected ? Color.white : TetePalette.textSecondary)
+                .padding(.horizontal, compact ? 10 : 12)
+                .padding(.vertical, compact ? 5.5 : 7)
+                .background(
+                    selected ? TetePalette.accent : TetePalette.card,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(selected ? Color.clear : TetePalette.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var periodSummaryCard: some View {
+        let totalKm = filteredDrives.map(\.distanceKm).reduce(0, +)
+        let totalMin = filteredDrives.map { max(0, $0.durationMin) }.reduce(0, +)
+        let trackedInView = filteredDrives.filter { $0.fsdKm != nil }
+        let fsdKm = trackedInView.compactMap(\.fsdKm).reduce(0, +)
+        let trackedBaseKm = trackedInView.map(\.distanceKm).reduce(0, +)
+        let fsdPct: Double? = trackedBaseKm > 0.05 ? min(100.0, max(0.0, (fsdKm / trackedBaseKm) * 100.0)) : nil
+
+        return HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(summaryPeriodTitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(TetePalette.textSecondary)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(String(format: "%.1f", totalKm))
+                        .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(TetePalette.textPrimary)
+                    Text("km")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textSecondary)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 5) {
+                Text("共 \(filteredDrives.count) 段 · \(TodayBoardAggregator.formatMinutesChinese(totalMin))")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineLimit(1)
+
+                if let fsdPct {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(String(format: "遥测 FSD %.1f km", fsdKm))
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.accent)
+                        Text(String(format: "(%.1f%%)", fsdPct))
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.accent)
+                    }
+                } else {
+                    Text("按年/月自由切换筛选")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(TetePalette.textTertiary)
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
     private var filterBar: some View {
         HStack(spacing: 4) {
-            filterSegment(title: "全部 (\(store.drives.count))", selected: filterMode == .all) {
+            filterSegment(title: "全部 (\(dateFilteredDrives.count))", selected: filterMode == .all) {
                 withAnimation(.easeOut(duration: 0.2)) { filterMode = .all }
             }
             if store.fsdActivatedAt != nil {
@@ -175,23 +451,45 @@ struct DrivesTabView: View {
 
     private var emptyState: some View {
         VStack(spacing: 10) {
-            Text(filterMode == .telemetryOnly ? "等待开启遥测后的首段新行程" : "暂无行程数据")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(TetePalette.textPrimary)
             Text(
-                filterMode == .telemetryOnly
-                    ? "车端 FSD 实时遥测已就绪！从你下一段开车行程结束起，这里将逐段记录每次行程的精确 FSD 里程与占比（历史累计 FSD 里程已在总览页按总表呈现）。"
-                    : "下拉刷新即可从 Grafana 同步历史行程。"
+                store.drives.isEmpty
+                    ? "暂无行程数据"
+                    : (filterMode == .telemetryOnly && selectedYear == nil && selectedMonth == nil
+                        ? "等待开启遥测后的首段新行程"
+                        : "该筛选时段暂无行程记录")
+            )
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(TetePalette.textPrimary)
+
+            Text(
+                store.drives.isEmpty
+                    ? "下拉刷新即可从 Grafana 同步历史行程。"
+                    : (filterMode == .telemetryOnly && selectedYear == nil && selectedMonth == nil
+                        ? "车端 FSD 实时遥测已就绪！从你下一段开车行程结束起，这里将逐段记录每次行程的精确 FSD 里程与占比（历史累计 FSD 里程已在总览页按总表呈现）。"
+                        : "当前所选年份/月份或阶段条件下没有匹配的行程。")
             )
             .font(.system(size: 13))
             .foregroundStyle(TetePalette.textSecondary)
             .multilineTextAlignment(.center)
             .lineSpacing(3)
+
+            if !store.drives.isEmpty && hasActiveDateOrStageFilter {
+                Button("查看全部行程") {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        selectedYear = nil
+                        selectedMonth = nil
+                        filterMode = .all
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(TetePalette.accent)
+                .padding(.top, 2)
+            }
         }
         .padding(26)
         .frame(maxWidth: .infinity)
         .surfaceCard(padding: 16)
-        .padding(.top, 12)
+        .padding(.top, 6)
     }
 }
 

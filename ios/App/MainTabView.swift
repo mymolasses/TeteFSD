@@ -17,7 +17,7 @@ struct MainTabView: View {
 
                 DrivesTabView()
                     .tabItem {
-                        Label("行程", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                        Label("行程", systemImage: "road.lanes")
                     }
                     .tag(1)
 

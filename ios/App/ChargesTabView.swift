@@ -382,7 +382,7 @@ struct ChargesTabView: View {
                     if let totalCost = resolvedTotalCost {
                         Text(String(format: "¥%.2f", totalCost))
                             .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(TetePalette.textPrimary)
+                            .foregroundStyle(TetePalette.price)
                     } else {
                         Text("\(filteredCharges.count) 次 · ¥--")
                             .font(.system(size: 19, weight: .bold, design: .rounded).monospacedDigit())
@@ -452,9 +452,9 @@ struct ChargesTabView: View {
         }()
         let tColor = tierTint(for: tier)
 
-        return HStack(alignment: .center, spacing: 10) {
-            // Left Column: Tariff Tier Badge + Full Detailed Address + Time Range
-            VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 7) {
+            // Row 1 (100% Top-Aligned): Left [分时档位 + 单价] <-> Right [+kWh + >]
+            HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .center, spacing: 6) {
                     Text(badgeLabel)
                         .font(.system(size: 10, weight: .bold))
@@ -468,26 +468,12 @@ struct ChargesTabView: View {
                         Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(TetePalette.textTertiary)
+                            .lineLimit(1)
                     }
                 }
 
-                Text(chg.address)
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
 
-                Text(formatChargeTimeRange(chg))
-                    .font(.system(size: 11.8, weight: .medium).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-
-            Spacer(minLength: 6)
-
-            // Right Column: Top = +kWh, Middle = SOC %, Bottom = Prominent Editable Cost (exact same 16.5pt font size as +kWh!)
-            VStack(alignment: .trailing, spacing: 5) {
                 HStack(alignment: .center, spacing: 4) {
                     Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
                         .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
@@ -496,12 +482,34 @@ struct ChargesTabView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(TetePalette.textTertiary)
                 }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            // Row 2 (100% Middle-Aligned): Left [1~2 行详细地址] <-> Right [起止电量百分比]
+            HStack(alignment: .center, spacing: 10) {
+                Text(chg.address)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Text("\(chg.startSoc)% → \(chg.endSoc)%")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
 
-                // Background-free prominent editable cost matching +kWh typography 1:1 (zero mismatched pill background!)
+            // Row 3 (100% Bottom-Aligned): Left [完整充电时间段] <-> Right [暖琥珀橙可编辑金额]
+            HStack(alignment: .center, spacing: 8) {
+                Text(formatChargeTimeRange(chg))
+                    .font(.system(size: 11.8, weight: .medium).monospacedDigit())
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+
+                Spacer(minLength: 8)
+
                 Button {
                     #if os(iOS)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -514,18 +522,18 @@ struct ChargesTabView: View {
                         Image(systemName: "square.and.pencil")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(
-                                costInfo?.source == .customOverride
-                                    ? Color.orange
-                                    : TetePalette.accent.opacity(0.78)
+                                costInfo != nil
+                                    ? TetePalette.price.opacity(costInfo?.source == .customOverride ? 1.0 : 0.78)
+                                    : TetePalette.textTertiary
                             )
                     }
-                    .foregroundStyle(costInfo != nil ? TetePalette.accent : TetePalette.textSecondary)
+                    .foregroundStyle(costInfo != nil ? TetePalette.price : TetePalette.textSecondary)
                     .padding(.vertical, 1)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .fixedSize(horizontal: true, vertical: false)
         }
         .contentShape(Rectangle())
         .surfaceCard(padding: 15)

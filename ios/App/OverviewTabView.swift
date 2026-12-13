@@ -216,9 +216,10 @@ struct UnifiedHeaderCapsuleLabel: View {
     var compact: Bool = false
 
     var body: some View {
-        HStack(spacing: compact ? 4 : 5) {
+        HStack(alignment: .center, spacing: compact ? 4.5 : 5.5) {
             Image(systemName: icon)
                 .font(.system(size: compact ? 10.5 : 12, weight: .semibold))
+                .frame(width: compact ? 13 : 15, height: compact ? 13 : 15, alignment: .center)
             Text(title)
                 .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
         }
@@ -226,6 +227,27 @@ struct UnifiedHeaderCapsuleLabel: View {
         .padding(.horizontal, compact ? 9.5 : 12.5)
         .frame(height: compact ? 28 : 34)
         .background(TetePalette.accentSoft, in: Capsule())
+    }
+}
+
+/// Unified 22×22pt badge icon + 16pt Bold title across all Home (`总览`) section headers,
+/// keeping every module's icon center-X and title left-edge aligned on one strict vertical grid line.
+struct OverviewSectionTitleLabel<IconContent: View>: View {
+    let title: String
+    @ViewBuilder var icon: () -> IconContent
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ZStack {
+                icon()
+            }
+            .frame(width: 22, height: 22, alignment: .center)
+
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(TetePalette.textPrimary)
+                .lineLimit(1)
+        }
     }
 }
 
@@ -573,15 +595,16 @@ struct OverviewTabView: View {
         let currentStateColor = statusDotColor(store.overview?.state)
 
         return VStack(alignment: .leading, spacing: 14) {
-            // 1. Header Row: Teal 4-bar chart icon + 今日看板/昨日看板 + 驾驶 X 次 + Day Switch Circle Button
+            // 1. Header Row: Unified 22×22 Teal Badge + 今日看板/昨日看板 + 驾驶 X 次 + Day Switch Circle Button
             HStack(alignment: .center, spacing: 8) {
-                HStack(alignment: .center, spacing: 7) {
-                    Image(systemName: "chart.bar.xaxis")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(tealAccent)
-                    Text(isYesterday ? "昨日看板" : "今日看板")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(TetePalette.textPrimary)
+                OverviewSectionTitleLabel(title: isYesterday ? "昨日看板" : "今日看板") {
+                    ZStack {
+                        Circle()
+                            .fill(tealAccent.opacity(0.15))
+                        Image(systemName: "chart.bar.xaxis")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(tealAccent)
+                    }
                 }
 
                 Spacer(minLength: 6)
@@ -888,14 +911,12 @@ struct OverviewTabView: View {
         let hasTelemetryData = (count > 0 || trackedTotal > 0.05)
 
         return VStack(alignment: .leading, spacing: 11) {
-            // 1. Header Row: Tesla In-Car Blue Steering Wheel Icon + Title + Analytics Link, with Full-Width Un-Truncated Subtitle Below
+            // 1. Header Row: Unified 22×22 Tesla FSD Blue Steering Wheel Badge + 16pt Bold Title + Analytics Link
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .center, spacing: 7) {
-                    TeslaFSDSteeringWheelIcon(size: 18.5)
-
-                    Text("FSD 智驾表现")
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
+                HStack(alignment: .center, spacing: 8) {
+                    OverviewSectionTitleLabel(title: "FSD 智驾表现") {
+                        TeslaFSDSteeringWheelIcon(size: 20.5)
+                    }
 
                     Spacer(minLength: 8)
 
@@ -935,11 +956,12 @@ struct OverviewTabView: View {
                             fsdMileageModeRaw = mode.rawValue
                         }
                     } label: {
-                        HStack(spacing: 4.5) {
+                        HStack(alignment: .center, spacing: 5) {
                             Image(systemName: mode.iconName)
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(mode.title)
                                 .font(.system(size: 11.5, weight: .semibold))
+                                .frame(width: 14, height: 14, alignment: .center)
+                            Text(mode.title)
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(selected ? TetePalette.accent : TetePalette.textSecondary)
                         .frame(maxWidth: .infinity)
@@ -1169,14 +1191,15 @@ struct OverviewTabView: View {
         let todayFsdPct: Double? = todayTrackedTotal > 0.05 ? min(100, (todayTrackedFsd / todayTrackedTotal) * 100.0) : nil
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(TetePalette.accent)
-                    Text("今日出行与最近行程")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
+            HStack(alignment: .center, spacing: 8) {
+                OverviewSectionTitleLabel(title: "今日出行与最近行程") {
+                    ZStack {
+                        Circle()
+                            .fill(TetePalette.accentSoft)
+                        Image(systemName: "road.lanes")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(TetePalette.accent)
+                    }
                 }
                 Spacer()
                 if !todayDrives.isEmpty {
@@ -1332,7 +1355,7 @@ struct OverviewTabView: View {
                 .buttonStyle(PressableScaleStyle())
             }
         }
-        .surfaceCard(padding: 15)
+        .surfaceCard(padding: 16)
     }
 
     private func latestDriveMetaSubtitle(_ drive: DriveRecord, avgSpeedKmh: Int?) -> String {
@@ -1371,23 +1394,50 @@ struct OverviewTabView: View {
                 NavigationLink {
                     ChargeDetailView(charge: latestCharge)
                 } label: {
-                    HStack(alignment: .center, spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(tierColor.opacity(0.14))
-                                .frame(width: 38, height: 38)
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 14.5, weight: .bold))
-                                .foregroundStyle(tierColor)
+                    VStack(alignment: .leading, spacing: 7) {
+                        // Row 1 (100% Top-Aligned): Unified 22×22 Bolt Badge + 最近一次补能 <-> +kWh >
+                        HStack(alignment: .center, spacing: 8) {
+                            OverviewSectionTitleLabel(title: "最近一次补能") {
+                                ZStack {
+                                    Circle()
+                                        .fill(tierColor.opacity(0.15))
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundStyle(tierColor)
+                                }
+                            }
+
+                            Spacer(minLength: 8)
+
+                            HStack(alignment: .center, spacing: 4) {
+                                Text(String(format: "+%.2f kWh", latestCharge.energyAddedKwh))
+                                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(TetePalette.emerald)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textTertiary)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
                         }
 
-                        // Symmetric 3-row Left Column matching the 3-row Right Column 1:1
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(alignment: .center, spacing: 5) {
-                                Text("最近补能")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(tierColor)
+                        // Row 2 (100% Middle-Aligned): 1~2 Line Detailed Address <-> SOC %
+                        HStack(alignment: .center, spacing: 10) {
+                            Text(latestCharge.address.isEmpty ? "充电站点" : latestCharge.address)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(TetePalette.textPrimary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
 
+                            Text("\(latestCharge.startSoc)% → \(latestCharge.endSoc)%")
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        // Row 3 (100% Bottom-Aligned): [分时档位] + 时间时长 <-> 暖琥珀橙金额
+                        HStack(alignment: .center, spacing: 8) {
+                            HStack(alignment: .center, spacing: 5) {
                                 Text(tierBadge)
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(tierColor)
@@ -1396,51 +1446,25 @@ struct OverviewTabView: View {
                                     .background(tierColor.opacity(0.14), in: Capsule())
                                     .fixedSize(horizontal: true, vertical: false)
 
-                                if let costInfo {
-                                    Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
-                                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(TetePalette.textTertiary)
-                                        .lineLimit(1)
-                                }
+                                Text(overviewChargeTimeAndDuration(latestCharge))
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
                             }
 
-                            Text(latestCharge.address.isEmpty ? "充电站点" : latestCharge.address)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(TetePalette.textPrimary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 6)
 
-                            Text(overviewChargeTimeAndDuration(latestCharge))
-                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-
-                        Spacer(minLength: 6)
-
-                        VStack(alignment: .trailing, spacing: 4.5) {
-                            HStack(spacing: 4) {
-                                Text(String(format: "+%.2f kWh", latestCharge.energyAddedKwh))
-                                    .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(TetePalette.emerald)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(TetePalette.textTertiary)
-                            }
-                            Text("\(latestCharge.startSoc)% → \(latestCharge.endSoc)%")
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
                             if let costInfo {
                                 Text(String(format: "¥%.2f", costInfo.totalCost))
-                                    .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(TetePalette.accent)
+                                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(TetePalette.price)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
-                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .contentShape(Rectangle())
-                    .surfaceCard(padding: 14)
+                    .surfaceCard(padding: 16)
                 }
                 .buttonStyle(PressableScaleStyle())
             }
@@ -1482,10 +1506,16 @@ struct OverviewTabView: View {
         let coord = CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude)
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("车辆位置")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(TetePalette.textPrimary)
+            HStack(alignment: .center, spacing: 8) {
+                OverviewSectionTitleLabel(title: "车辆位置") {
+                    ZStack {
+                        Circle()
+                            .fill(TetePalette.accentSoft)
+                        Image(systemName: "location.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(TetePalette.accent)
+                    }
+                }
                 Spacer()
                 if let vin = store.overview?.vin, !vin.isEmpty {
                     Text(String(vin.suffix(6)))

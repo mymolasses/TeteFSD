@@ -27,6 +27,11 @@ final class CamCutStudioViewModel: ObservableObject {
     @Published var eventMarkers: [DashcamEventMarker] = []
     @Published var isDemoMode: Bool = true
     @Published var isBuiltInRealSampleMode: Bool = false
+
+    /// Built-in demo / sample clips are exclusively for real-time HUD & SEI preview (export disabled by design).
+    var isBuiltInPreviewOnlySample: Bool {
+        isDemoMode || isBuiltInRealSampleMode
+    }
     @Published var isParsingSEI: Bool = false
     @Published var singleCameraAspectRatio: CGFloat = 1448.0 / 938.0
 
@@ -971,8 +976,8 @@ final class CamCutStudioViewModel: ObservableObject {
         watermarkStyle: DashcamWatermarkStyle,
         onToast: @escaping (String, Bool) -> Void
     ) async {
-        guard !isDemoMode else {
-            onToast("当前为内置演示流，请先读取 U 盘或选择一段行车视频再导出", true)
+        guard !isBuiltInPreviewOnlySample else {
+            onToast("内置案例仅供功能预览，请先读取 U 盘或导入实车视频后再合成导出", true)
             return
         }
         guard !isExporting else { return }
@@ -3972,50 +3977,72 @@ struct CamCutTabView: View {
                 .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
-            Button {
-                guard !vm.isExporting else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                Task {
-                    await vm.exportCurrentClip(
-                        aspectMode: .autoMobile,
-                        exportSpec: spec,
-                        statusBarPosition: statusBarPosition,
-                        statusBarOpacity: statusBarOpacity,
-                        showTrajectory: showTrajectory,
-                        trajectoryStyle: trajectoryStyle,
-                        showAccelDecelChevrons: showTrajectoryChevrons,
-                        showTimeSeriesChart: showTimeSeriesChart,
-                        chartMetrics: selectedChartMetrics,
-                        chartPlacement: chartPlacement,
-                        bottomChartMode: bottomChartMode,
-                        showRecordingTimestamp: showVersionWatermark && wmShowTimestamp,
-                        watermarkText: effectiveWatermarkText,
-                        watermarkPosition: watermarkPosition,
-                        watermarkStyle: watermarkStyle
-                    ) { msg, isErr in
-                        store.showToast(msg, isError: isErr)
+            if vm.isBuiltInPreviewOnlySample {
+                HStack(spacing: 10) {
+                    Image(systemName: "eye.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(TetePalette.accent)
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text("内置案例仅供实时预览，不支持合成导出")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text("请通过上方「读取 U 盘目录 / 文件选视频 / 系统相册」导入你的实车录像后再导出高清成片。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(TetePalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                HStack(spacing: 8) {
-                    if vm.isExporting {
-                        ProgressView()
-                            .tint(.white)
-                            .scaleEffect(0.88)
-                        Text(String(format: "正在逐帧硬件合成 %.0f%%...", vm.exportProgress * 100.0))
-                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                    } else {
-                        Image(systemName: "square.and.arrow.down.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text(String(format: "合成导出 %d 路高清视频 (%.1f 秒)", slotCount, clipLen))
-                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else {
+                Button {
+                    guard !vm.isExporting else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task {
+                        await vm.exportCurrentClip(
+                            aspectMode: .autoMobile,
+                            exportSpec: spec,
+                            statusBarPosition: statusBarPosition,
+                            statusBarOpacity: statusBarOpacity,
+                            showTrajectory: showTrajectory,
+                            trajectoryStyle: trajectoryStyle,
+                            showAccelDecelChevrons: showTrajectoryChevrons,
+                            showTimeSeriesChart: showTimeSeriesChart,
+                            chartMetrics: selectedChartMetrics,
+                            chartPlacement: chartPlacement,
+                            bottomChartMode: bottomChartMode,
+                            showRecordingTimestamp: showVersionWatermark && wmShowTimestamp,
+                            watermarkText: effectiveWatermarkText,
+                            watermarkPosition: watermarkPosition,
+                            watermarkStyle: watermarkStyle
+                        ) { msg, isErr in
+                            store.showToast(msg, isError: isErr)
+                        }
                     }
+                } label: {
+                    HStack(spacing: 8) {
+                        if vm.isExporting {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.88)
+                            Text(String(format: "正在逐帧硬件合成 %.0f%%...", vm.exportProgress * 100.0))
+                                .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                        } else {
+                            Image(systemName: "square.and.arrow.down.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(String(format: "合成导出 %d 路高清视频 (%.1f 秒)", slotCount, clipLen))
+                                .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                        }
+                    }
+                    .foregroundStyle(Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(TetePalette.primaryBtnBG, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .foregroundStyle(Color.white)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(TetePalette.primaryBtnBG, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .buttonStyle(PressableScaleStyle())
             }
-            .buttonStyle(PressableScaleStyle())
 
             if vm.isExporting {
                 GeometryReader { geo in

@@ -56,6 +56,9 @@ enum TetePalette {
     static let accent = dynamic(lightHex: 0x2563EB, darkHex: 0x4F7CFF)
     static let accentSoft = dynamic(lightHex: 0x2563EB, lightAlpha: 0.10, darkHex: 0x4F7CFF, darkAlpha: 0.14)
     static let emerald = Color(red: 16/255, green: 185/255, blue: 129/255)
+    // Semantic Billing / Currency Warm Amber-Orange (WCAG high-contrast on white & obsidian)
+    static let price = dynamic(lightHex: 0xEA580C, darkHex: 0xFB923C)
+    static let priceSoft = dynamic(lightHex: 0xEA580C, lightAlpha: 0.11, darkHex: 0xFB923C, darkAlpha: 0.16)
 
     // Buttons
     static let primaryBtnBG = dynamic(lightHex: 0x111318, darkHex: 0x3E6AE1)

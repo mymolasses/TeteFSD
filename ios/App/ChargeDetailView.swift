@@ -90,7 +90,7 @@ struct ChargeDetailView: View {
                         Text(resolved.map { String(format: "¥%.2f", $0.totalCost) } ?? "编辑费用")
                             .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                     }
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(TetePalette.price)
                 }
             }
         }
@@ -236,7 +236,7 @@ struct ChargeDetailView: View {
             ChargeBentoItem(id: 5, icon: "alternatingcurrent", tint: TetePalette.accent, label: "最大电流", value: currText),
             ChargeBentoItem(id: 6, icon: "road.lanes", tint: TetePalette.emerald, label: "表显续航", value: rangeText),
             ChargeBentoItem(id: 7, icon: "thermometer.medium", tint: Color.cyan, label: "环境温度", value: tempText),
-            ChargeBentoItem(id: 8, icon: "yensign.circle.fill", tint: Color.orange, label: "充电费用", value: costText, subtitle: costSub, isEditableCost: true)
+            ChargeBentoItem(id: 8, icon: "yensign.circle.fill", tint: TetePalette.price, label: "充电费用", value: costText, subtitle: costSub, isEditableCost: true)
         ]
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -257,7 +257,7 @@ struct ChargeDetailView: View {
                         Text("点击费用可改单价/总价")
                             .font(.system(size: 11, weight: .medium))
                     }
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(TetePalette.price)
                 }
                 .buttonStyle(.plain)
             }
