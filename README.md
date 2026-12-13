@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.1-b31.ipa`、`TeteFSD-v1.9.0-b30.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.2-b32.ipa`、`TeteFSD-v1.9.1-b31.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,9 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.9.2` (Build 32)**：
+  - **地图左上角精简为单胶囊按钮零延迟切换**：将左上角双按钮合并为单个清爽的 `FSD着色 ⇄ 车速着色` 胶囊按钮，同时完整保留 `34pt` 热区、`highPriorityGesture` 高优先级防吞点击与 `MKOverlayRenderer` 原位重绘，点一次立刻顺滑切换且绝不遮挡地图；
+  - **修复多段汇总「区间每日里程与 FSD 分布」X 轴日期截断问题**：升级为与智驾统计页一致的横向可滑动防截断交互式堆叠柱状图（每列 `≥46pt` 完整展示 `11/21`、`12/12` 等日期与月份辅助行、自动定位最新日期、支持点选任意柱体查看当日里程与 FSD 占比），彻底告别 `11... / 1...` 截断。
 - **`v1.9.1` (Build 31)**：
   - **修复电价设置中直流快充与超级充电单价截断问题**：将快充与超充默认单价改为与家充分时一致的全宽对齐输入行并锁定单位宽度，彻底解决双列挤压导致 `¥` 与 `/度` 截断折行的问题；
   - **紧凑化多段行程顶部日期筛选卡片**：统一缩小顶部快捷日期 Tab、日期步进与统计范围胶囊字号及内边距，默认收起大尺寸系统时间选择器（点击「自定义 / 精确时分」按需展开并协调缩放字号）；

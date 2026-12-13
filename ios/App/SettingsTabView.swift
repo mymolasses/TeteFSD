@@ -1170,10 +1170,20 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.2",
+            build: "Build 32",
+            subtitle: "地图左上角精简为单按钮零延迟切换 · 多段汇总每日分布图 X 轴防截断滑动重构",
+            isLatest: true,
+            highlights: [
+                "地图左上角精简为单按钮秒切：将左上角两个并列着色按钮收敛为单个紧凑胶囊（FSD着色 ⇄ 车速着色），保留高优先级防吞点击与 GPU 原位重绘，单点即切不卡顿、不遮挡地图。",
+                "修复多段汇总「区间每日里程与 FSD 分布」X 轴日期截断：升级为横向可滑动防截断堆叠柱状图（每列固定 ≥46pt 宽、自动滚至最新日期、支持点选柱体查看单日里程与 FSD 占比），彻底告别 11... / 1... 截断。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.9.1",
             build: "Build 31",
             subtitle: "快充超充单价行修复 · 多段行程紧凑筛选栏 · 充电卡片右上角清爽标签",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "修复电价设置中快充/超充单价显示不全：将直流快充与超级充电改为与家充分时一致的全宽对齐输入行，彻底解决双列挤压导致「¥」与「/度」被截断折行的问题。",
                 "紧凑化多段行程顶部日期筛选区：统一缩小快捷日期 Tab、日期步进与统计范围胶囊字号及内边距，默认收起大号系统起止时间选择器（点击「自定义 / 精确时分」按需展开并按比例缩放），整体比例协调清爽。",

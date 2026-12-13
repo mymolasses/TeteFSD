@@ -54,6 +54,7 @@ struct MultiDriveSummaryView: View {
     @State private var highlightedDriveID: Int? = nil
     @State private var listSortMode: MultiDriveListSortMode = .newest
     @State private var showCustomTimePickers: Bool = false
+    @State private var selectedDailyChartItemID: String? = nil
 
     init(
         initialPreset: MultiDriveQuickRange = .last7Days,
@@ -539,39 +540,29 @@ struct MultiDriveSummaryView: View {
         .overlay(alignment: .topLeading) {
             if !trails.isEmpty {
                 HStack(spacing: 6) {
-                    // Instant 2-segment toggle pill with generous 34pt touch target & high-priority tap recognition over MKMapView
-                    HStack(spacing: 2) {
-                        ForEach(MultiDriveMapColorMode.allCases) { mode in
-                            let selected = (mapColorMode == mode)
-                            let shortTitle = (mode == .fsdRatio) ? "FSD着色" : "车速着色"
-                            let iconName = (mode == .fsdRatio) ? "steeringwheel" : "speedometer"
-                            HStack(spacing: 3.5) {
-                                Image(systemName: iconName)
-                                    .font(.system(size: 10.5, weight: .bold))
-                                Text(shortTitle)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                            }
-                            .foregroundStyle(selected ? Color.white : Color.white.opacity(0.78))
-                            .padding(.horizontal, 9.5)
-                            .frame(height: 28)
-                            .background(
-                                selected ? TetePalette.accent : Color.clear,
-                                in: Capsule()
-                            )
-                            .contentShape(Rectangle())
-                            .highPriorityGesture(
-                                TapGesture().onEnded {
-                                    guard mapColorMode != mode else { return }
-                                    #if os(iOS)
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    #endif
-                                    mapColorMode = mode
-                                }
-                            )
-                        }
+                    // Single compact toggle pill with 34pt touch target, high-priority tap & zero-teardown GPU repaint
+                    HStack(spacing: 4.5) {
+                        Image(systemName: mapColorMode == .fsdRatio ? "steeringwheel" : "speedometer")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(mapColorMode == .fsdRatio ? "FSD着色" : "车速着色")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 8.8, weight: .bold))
+                            .opacity(0.76)
                     }
-                    .padding(3)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
                     .background(Color.black.opacity(0.68), in: Capsule())
+                    .contentShape(Capsule())
+                    .highPriorityGesture(
+                        TapGesture().onEnded {
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            mapColorMode = (mapColorMode == .fsdRatio) ? .speedGradient : .fsdRatio
+                        }
+                    )
 
                     if highlightedDriveID != nil {
                         Text("全部 \(trails.count) 段")
@@ -947,16 +938,41 @@ struct MultiDriveSummaryView: View {
         .surfaceCard(padding: 16)
     }
 
-    // MARK: - 5. Daily FSD Breakdown Mini-Chart across Selected Multi-Day Window
+    // MARK: - 5. Daily FSD Breakdown Scrollable Zero-Truncation Stacked Bar Chart
 
     private var dailyBreakdownChartCard: some View {
         let items = dailyTrendItems
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("区间每日里程与 FSD 分布")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(TetePalette.textPrimary)
-                Spacer()
+        let rawMax = items.map(\.totalKm).max() ?? 10.0
+        let ceilingKm = niceChartAxisCeiling(rawMax)
+        let hasSecondaryRow = items.contains { $0.secondaryLabel != nil }
+        let barAreaHeight: CGFloat = 122
+        let activeItem = items.first(where: { $0.id == selectedDailyChartItemID }) ?? items.last
+        let itemsSignature = items.map(\.id).joined(separator: "|")
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text("区间每日里程与 FSD 分布")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+
+                    if let activeItem {
+                        let ratioText: String = {
+                            guard activeItem.fsdKm > 0.01, activeItem.totalKm > 0.01 else { return "" }
+                            let pct = min(100.0, (activeItem.fsdKm / activeItem.totalKm) * 100.0)
+                            return String(format: " · FSD %.1f km (%.0f%%)", activeItem.fsdKm, pct)
+                        }()
+                        Text(
+                            String(format: "%@：共 %.1f km%@", activeItem.primaryLabel, activeItem.totalKm, ratioText)
+                            + (items.count > 6 ? " · 左右滑动浏览" : "")
+                        )
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    }
+                }
+                Spacer(minLength: 6)
                 HStack(spacing: 10) {
                     HStack(spacing: 4) {
                         Circle().fill(TetePalette.accent).frame(width: 7, height: 7)
@@ -971,26 +987,182 @@ struct MultiDriveSummaryView: View {
                             .foregroundStyle(TetePalette.textSecondary)
                     }
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
 
-            Chart {
-                ForEach(items) { item in
-                    BarMark(
-                        x: .value("日期", item.primaryLabel),
-                        y: .value("里程", item.fsdKm)
-                    )
-                    .foregroundStyle(TetePalette.accent)
+            HStack(alignment: .top, spacing: 8) {
+                GeometryReader { geo in
+                    let minColWidth: CGFloat = 46
+                    let dynamicColWidth: CGFloat = items.count <= 6
+                        ? max(minColWidth, geo.size.width / CGFloat(max(items.count, 1)))
+                        : minColWidth
 
-                    BarMark(
-                        x: .value("日期", item.primaryLabel),
-                        y: .value("里程", item.otherKm)
-                    )
-                    .foregroundStyle(TetePalette.textTertiary.opacity(0.32))
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            ZStack(alignment: .topLeading) {
+                                // Reference gridlines spanning full scrollable width
+                                VStack(spacing: 0) {
+                                    Rectangle().fill(TetePalette.hairline).frame(height: 1)
+                                    Spacer()
+                                    Rectangle().fill(TetePalette.hairline).frame(height: 1)
+                                    Spacer()
+                                    Rectangle().fill(TetePalette.hairline).frame(height: 1)
+                                }
+                                .frame(
+                                    width: max(geo.size.width, dynamicColWidth * CGFloat(items.count)),
+                                    height: barAreaHeight
+                                )
+                                .padding(.top, 18)
+
+                                HStack(alignment: .bottom, spacing: 0) {
+                                    ForEach(items) { item in
+                                        let isSelected = (item.id == activeItem?.id)
+                                        dailyChartColumn(
+                                            item: item,
+                                            ceilingKm: ceilingKm,
+                                            barAreaHeight: barAreaHeight,
+                                            columnWidth: dynamicColWidth,
+                                            hasSecondaryRow: hasSecondaryRow,
+                                            isSelected: isSelected
+                                        )
+                                        .id(item.id)
+                                    }
+                                }
+                            }
+                        }
+                        .onAppear {
+                            if let lastID = items.last?.id {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo(lastID, anchor: .trailing)
+                                }
+                            }
+                        }
+                        .onChange(of: itemsSignature) { _ in
+                            selectedDailyChartItemID = items.last?.id
+                            if let lastID = items.last?.id {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo(lastID, anchor: .trailing)
+                                }
+                            }
+                        }
+                    }
                 }
+                .frame(height: barAreaHeight + (hasSecondaryRow ? 52 : 40))
+
+                // Pinned right-side Y-axis scale (km)
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(chartAxisKmText(ceilingKm))
+                    Spacer()
+                    Text(chartAxisKmText(ceilingKm / 2.0))
+                    Spacer()
+                    Text("0")
+                }
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(TetePalette.textTertiary)
+                .frame(width: 30, height: barAreaHeight)
+                .padding(.top, 18)
             }
-            .frame(height: 155)
         }
         .surfaceCard(padding: 16)
+    }
+
+    private func dailyChartColumn(
+        item: FSDChartItem,
+        ceilingKm: Double,
+        barAreaHeight: CGFloat,
+        columnWidth: CGFloat,
+        hasSecondaryRow: Bool,
+        isSelected: Bool
+    ) -> some View {
+        let safeCeiling = max(ceilingKm, 1.0)
+        let totalHeight = item.totalKm > 0
+            ? max(6, CGFloat(min(1.0, item.totalKm / safeCeiling)) * barAreaHeight)
+            : 2
+        let fsdRatio = item.totalKm > 0 ? min(1.0, max(0.0, item.fsdKm / item.totalKm)) : 0
+        let fsdHeight = item.fsdKm > 0 ? max(4, totalHeight * CGFloat(fsdRatio)) : 0
+        let otherHeight = max(0, totalHeight - fsdHeight)
+
+        return Button {
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+            withAnimation(.easeOut(duration: 0.16)) {
+                selectedDailyChartItemID = item.id
+            }
+        } label: {
+            VStack(spacing: 5) {
+                Group {
+                    if isSelected {
+                        Text(String(format: "%.0f", item.totalKm))
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(item.fsdKm > 0 ? TetePalette.accent : TetePalette.textPrimary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(height: 13)
+
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    VStack(spacing: 0) {
+                        if otherHeight > 0 {
+                            Rectangle()
+                                .fill(isSelected ? TetePalette.textSecondary.opacity(0.48) : TetePalette.textTertiary.opacity(0.28))
+                                .frame(height: otherHeight)
+                        }
+                        if fsdHeight > 0 {
+                            Rectangle()
+                                .fill(TetePalette.accent.opacity(isSelected ? 1.0 : 0.85))
+                                .frame(height: fsdHeight)
+                        }
+                    }
+                    .frame(width: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .frame(height: barAreaHeight)
+
+                VStack(spacing: 1) {
+                    Text(item.primaryLabel)
+                        .font(.system(size: 10.8, weight: isSelected ? .bold : .medium).monospacedDigit())
+                        .foregroundStyle(isSelected ? TetePalette.accent : TetePalette.textSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, isSelected ? 5 : 0)
+                        .padding(.vertical, 1)
+                        .background(
+                            Group {
+                                if isSelected {
+                                    Capsule().fill(TetePalette.accentSoft)
+                                }
+                            }
+                        )
+
+                    if hasSecondaryRow {
+                        Text(item.secondaryLabel ?? " ")
+                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            }
+            .frame(width: columnWidth)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func niceChartAxisCeiling(_ maxVal: Double) -> Double {
+        guard maxVal > 0 else { return 10 }
+        let raw = maxVal * 1.12
+        if raw <= 10 { return 10 }
+        if raw <= 25 { return ceil(raw / 5.0) * 5.0 }
+        if raw <= 100 { return ceil(raw / 10.0) * 10.0 }
+        if raw <= 500 { return ceil(raw / 50.0) * 50.0 }
+        return ceil(raw / 100.0) * 100.0
+    }
+
+    private func chartAxisKmText(_ val: Double) -> String {
+        val >= 10 ? String(format: "%.0f", val) : String(format: "%.1f", val)
     }
 
     // MARK: - 6. Matched Trips Collection List
