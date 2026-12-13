@@ -463,38 +463,57 @@ struct MultiDriveSummaryView: View {
         .overlay(alignment: .topLeading) {
             if !trails.isEmpty {
                 HStack(spacing: 6) {
-                    Button {
-                        #if os(iOS)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        mapColorMode = (mapColorMode == .fsdRatio) ? .speedGradient : .fsdRatio
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: mapColorMode == .fsdRatio ? "steeringwheel" : "speedometer")
-                                .font(.system(size: 10.5, weight: .bold))
-                            Text(mapColorMode.title)
-                                .font(.system(size: 11, weight: .semibold))
+                    // Instant 2-segment toggle pill with generous 34pt touch target & high-priority tap recognition over MKMapView
+                    HStack(spacing: 2) {
+                        ForEach(MultiDriveMapColorMode.allCases) { mode in
+                            let selected = (mapColorMode == mode)
+                            let shortTitle = (mode == .fsdRatio) ? "FSD着色" : "车速着色"
+                            let iconName = (mode == .fsdRatio) ? "steeringwheel" : "speedometer"
+                            HStack(spacing: 3.5) {
+                                Image(systemName: iconName)
+                                    .font(.system(size: 10.5, weight: .bold))
+                                Text(shortTitle)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .foregroundStyle(selected ? Color.white : Color.white.opacity(0.78))
+                            .padding(.horizontal, 9.5)
+                            .frame(height: 28)
+                            .background(
+                                selected ? TetePalette.accent : Color.clear,
+                                in: Capsule()
+                            )
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(
+                                TapGesture().onEnded {
+                                    guard mapColorMode != mode else { return }
+                                    #if os(iOS)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    #endif
+                                    mapColorMode = mode
+                                }
+                            )
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.64), in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .padding(3)
+                    .background(Color.black.opacity(0.68), in: Capsule())
 
                     if highlightedDriveID != nil {
-                        Button {
-                            highlightedDriveID = nil
-                            mapRecenterSeed += 1
-                        } label: {
-                            Text("显示全部 \(trails.count) 段")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
-                                .background(TetePalette.accent.opacity(0.92), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
+                        Text("全部 \(trails.count) 段")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(TetePalette.accent.opacity(0.92), in: Capsule())
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(
+                                TapGesture().onEnded {
+                                    #if os(iOS)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    #endif
+                                    highlightedDriveID = nil
+                                    mapRecenterSeed += 1
+                                }
+                            )
                     }
                 }
                 .padding(10)
@@ -503,44 +522,46 @@ struct MultiDriveSummaryView: View {
         .overlay(alignment: .topTrailing) {
             if !trails.isEmpty {
                 HStack(spacing: 6) {
-                    Button {
-                        #if os(iOS)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        highlightedDriveID = nil
-                        mapRecenterSeed += 1
-                    } label: {
-                        Image(systemName: "location.viewfinder")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(Color.black.opacity(0.64), in: Circle())
-                    }
-                    .buttonStyle(.plain)
+                    Image(systemName: "location.viewfinder")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.black.opacity(0.66), in: Circle())
+                        .contentShape(Circle())
+                        .highPriorityGesture(
+                            TapGesture().onEnded {
+                                #if os(iOS)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                highlightedDriveID = nil
+                                mapRecenterSeed += 1
+                            }
+                        )
 
-                    Button {
-                        #if os(iOS)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                            isMapExpanded.toggle()
-                            if isMapExpanded {
-                                scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
+                    HStack(spacing: 4) {
+                        Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(isMapExpanded ? "收起" : "大图")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(Color.black.opacity(0.66), in: Capsule())
+                    .contentShape(Capsule())
+                    .highPriorityGesture(
+                        TapGesture().onEnded {
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                isMapExpanded.toggle()
+                                if isMapExpanded {
+                                    scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
+                                }
                             }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 10.5, weight: .bold))
-                            Text(isMapExpanded ? "收起" : "大图")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.64), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                    )
                 }
                 .padding(10)
             }
@@ -1192,8 +1213,8 @@ final class MultiTripRouteOverlay: NSObject, MKOverlay {
 
 final class MultiTripRouteOverlayRenderer: MKOverlayRenderer {
     private let multiOverlay: MultiTripRouteOverlay
-    private let colorMode: MultiDriveMapColorMode
-    private let highlightedDriveID: Int?
+    var colorMode: MultiDriveMapColorMode
+    var highlightedDriveID: Int?
 
     init(
         multiOverlay: MultiTripRouteOverlay,
@@ -1314,8 +1335,12 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
         map.overrideUserInterfaceStyle = isDark ? .dark : .light
         guard !trails.isEmpty else { return }
 
-        let trailSig = "\(trails.map(\.driveID))-\(trails.reduce(0) { $0 + $1.points.count })-\(colorMode.rawValue)-\(highlightedDriveID ?? -1)-\(maxSpeedKmh)"
-        let needsRebuild = (context.coordinator.lastTrailSignature != trailSig)
+        let geometrySig = "\(trails.map(\.driveID))-\(trails.reduce(0) { $0 + $1.points.count })"
+        let annotationSig = "\(geometrySig)-\(highlightedDriveID ?? -1)-\(maxSpeedKmh)"
+        let needsGeometryRebuild = (context.coordinator.lastGeometrySignature != geometrySig)
+        let needsAnnotationRebuild = needsGeometryRebuild || (context.coordinator.lastAnnotationSignature != annotationSig)
+        let needsStyleRepaint = (context.coordinator.colorMode != colorMode)
+            || (context.coordinator.highlightedDriveID != highlightedDriveID)
         let needsRecenter = (context.coordinator.lastRecenterSeed != recenterSeed)
             || (context.coordinator.lastHighlightedID != highlightedDriveID)
             || (context.coordinator.lastDriveSetKey != "\(trails.map(\.driveID))")
@@ -1323,14 +1348,28 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
         context.coordinator.colorMode = colorMode
         context.coordinator.highlightedDriveID = highlightedDriveID
 
-        if needsRebuild {
-            context.coordinator.lastTrailSignature = trailSig
+        if needsGeometryRebuild {
+            context.coordinator.lastGeometrySignature = geometrySig
             map.removeOverlays(map.overlays)
-            map.removeAnnotations(map.annotations)
-
             let overlay = MultiTripRouteOverlay(rawTrails: trails)
             context.coordinator.currentOverlay = overlay
             map.addOverlay(overlay)
+        } else if needsStyleRepaint {
+            if let overlay = context.coordinator.currentOverlay,
+               let renderer = (map.renderer(for: overlay) as? MultiTripRouteOverlayRenderer) ?? context.coordinator.activeRenderer {
+                renderer.colorMode = colorMode
+                renderer.highlightedDriveID = highlightedDriveID
+                renderer.setNeedsDisplay()
+                renderer.setNeedsDisplay(overlay.boundingMapRect)
+            } else if let overlay = context.coordinator.currentOverlay {
+                map.removeOverlay(overlay)
+                map.addOverlay(overlay)
+            }
+        }
+
+        if needsAnnotationRebuild, let overlay = context.coordinator.currentOverlay {
+            context.coordinator.lastAnnotationSignature = annotationSig
+            map.removeAnnotations(map.annotations)
 
             var anns: [RouteBadgeAnnotation] = []
             if let hl = highlightedDriveID,
@@ -1379,21 +1418,25 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
-        var lastTrailSignature: String?
+        var lastGeometrySignature: String?
+        var lastAnnotationSignature: String?
         var lastDriveSetKey: String?
         var lastRecenterSeed: Int = -1
         var lastHighlightedID: Int? = nil
         var colorMode: MultiDriveMapColorMode = .fsdRatio
         var highlightedDriveID: Int? = nil
         var currentOverlay: MultiTripRouteOverlay?
+        weak var activeRenderer: MultiTripRouteOverlayRenderer?
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let multi = overlay as? MultiTripRouteOverlay {
-                return MultiTripRouteOverlayRenderer(
+                let r = MultiTripRouteOverlayRenderer(
                     multiOverlay: multi,
                     colorMode: colorMode,
                     highlightedDriveID: highlightedDriveID
                 )
+                activeRenderer = r
+                return r
             }
             return MKOverlayRenderer(overlay: overlay)
         }

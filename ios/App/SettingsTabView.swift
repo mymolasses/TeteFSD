@@ -172,18 +172,18 @@ struct SettingsTabView: View {
         let unitPrice = store.defaultChargeUnitPrice
         let badgeText: String = {
             if schedule.isEnabled {
-                return String(format: "分时¥%.2f起 · 快%.1f/超%.1f", schedule.valleyPrice, schedule.fastDCPrice, schedule.superchargerPrice)
+                return String(format: "分时 ¥%.2f起", schedule.valleyPrice)
             }
-            return unitPrice.map { String(format: "固定 ¥%.2f/度", $0) } ?? "未设置"
+            return unitPrice.map { String(format: "¥%.2f/度", $0) } ?? "未设置"
         }()
         let badgeColor: Color = (schedule.isEnabled || unitPrice != nil) ? TetePalette.emerald : TetePalette.textSecondary
 
         return VStack(alignment: .leading, spacing: 14) {
             collapsibleCardHeader(
                 icon: "yensign.circle.fill",
-                iconColor: Color.orange,
-                title: "充电分时电价与自动计费",
-                subtitle: "国网湖北居民充电桩分时电价 + 快充 1.0 / 超充 1.5 自动识别计算",
+                iconColor: TetePalette.price,
+                title: "充电电价与计费",
+                subtitle: "家充分时电价与快充/超充自动计费",
                 badgeText: badgeText,
                 badgeColor: badgeColor,
                 isExpanded: $expandChargingPrice,
@@ -200,13 +200,14 @@ struct SettingsTabView: View {
 
     private var videoExportFormatCard: some View {
         let spec = currentExportSpec
+        let compactBadge = "\(spec.container.shortBadge) · \(spec.resolution.rawValue.uppercased())"
         return VStack(alignment: .leading, spacing: 14) {
             collapsibleCardHeader(
                 icon: "film.stack",
                 iconColor: TetePalette.accent,
-                title: "影像导出格式与画质",
-                subtitle: "查看与设置行车视频合成的封装格式、编码与分辨率",
-                badgeText: spec.summaryBadge,
+                title: "影像导出格式",
+                subtitle: "封装容器、硬件编码与输出分辨率",
+                badgeText: compactBadge,
                 badgeColor: TetePalette.accent,
                 isExpanded: $expandVideoExport,
                 scrollID: "settings-export"
@@ -225,7 +226,7 @@ struct SettingsTabView: View {
         let currentOdo = store.fsdSummary?.currentOdometerKm ?? store.fleetStatus?.currentOdometerKm
         let badgeText: String = {
             if let resolvedOdo {
-                return String(format: "起点 %.0f km", resolvedOdo)
+                return String(format: "起点 %.0fkm", resolvedOdo)
             }
             let trimmed = fsdActivatedDate.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "待设置" : trimmed
@@ -236,7 +237,7 @@ struct SettingsTabView: View {
                 icon: "flag.checkered",
                 iconColor: TetePalette.accent,
                 title: "FSD 启用起点校准",
-                subtitle: "自动剔除开通前历史里程，还原真实智驾占比",
+                subtitle: "剔除开通前里程，还原真实占比",
                 badgeText: badgeText,
                 badgeColor: TetePalette.accent,
                 isExpanded: $expandBaseline,
@@ -271,15 +272,15 @@ struct SettingsTabView: View {
         let savedBark = store.fleetStatus?.barkURL ?? ""
         let trimmedBark = barkURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let barkConfigured = !savedBark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let badgeText = barkConfigured ? "APNs 秒推已就绪" : (store.notificationsAuthorized ? "本地通知已开" : "未授权")
+        let badgeText = barkConfigured ? "秒推已就绪" : (store.notificationsAuthorized ? "本地通知" : "未授权")
         let badgeColor: Color = barkConfigured ? TetePalette.emerald : (store.notificationsAuthorized ? TetePalette.accent : Color.orange)
 
         return VStack(alignment: .leading, spacing: 14) {
             collapsibleCardHeader(
                 icon: "bell.badge.fill",
                 iconColor: badgeColor,
-                title: "新行程 FSD 秒级推送",
-                subtitle: "挂 P 档驻车自动刷新尾数、结算占比并锁屏推送",
+                title: "行程 FSD 秒级推送",
+                subtitle: "驻车自动结算占比并锁屏推送",
                 badgeText: badgeText,
                 badgeColor: badgeColor,
                 isExpanded: $expandNotification,
@@ -352,7 +353,7 @@ struct SettingsTabView: View {
                 icon: "antenna.radiowaves.left.and.right",
                 iconColor: badgeColor,
                 title: "国服 Fleet 实时遥测",
-                subtitle: "虚拟钥匙与官方 SelfDrivingMilesSinceReset 订阅",
+                subtitle: "虚拟钥匙配对与智驾里程订阅",
                 badgeText: badgeText,
                 badgeColor: badgeColor,
                 isExpanded: $expandFleet,
@@ -508,8 +509,8 @@ struct SettingsTabView: View {
             collapsibleCardHeader(
                 icon: "server.rack",
                 iconColor: badgeColor,
-                title: "Grafana 与服务器连接",
-                subtitle: "TeslaMate 数据源与 FSD 遥测伴侣网关配置",
+                title: "Grafana 数据连接",
+                subtitle: "TeslaMate 数据源与遥测网关",
                 badgeText: configured ? "已连接" : "待配置",
                 badgeColor: badgeColor,
                 isExpanded: $expandGrafana,
@@ -554,8 +555,17 @@ struct SettingsTabView: View {
             showChangelogSheet = true
         } label: {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 11) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(TetePalette.accentSoft)
+                            .frame(width: 36, height: 36)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(TetePalette.accent)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3.5) {
                         HStack(spacing: 6) {
                             Text("关于 TeteFSD")
                                 .font(.system(size: 15, weight: .semibold))
@@ -567,18 +577,22 @@ struct SettingsTabView: View {
                                 .padding(.vertical, 2)
                                 .background(TetePalette.emerald.opacity(0.14), in: Capsule())
                         }
-                        Text("点击查看近期版本功能演进与修改记录整理")
-                            .font(.system(size: 12))
+                        Text("查看近期版本更新与修改记录")
+                            .font(.system(size: 11.8))
                             .foregroundStyle(TetePalette.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer(minLength: 6)
-                    HStack(spacing: 5) {
+
+                    Spacer(minLength: 4)
+
+                    HStack(alignment: .center, spacing: 5) {
                         Text(appVersionLabel)
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
                             .background(TetePalette.accentSoft, in: Capsule())
                             .foregroundStyle(TetePalette.accent)
+                            .fixedSize(horizontal: true, vertical: false)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(TetePalette.textTertiary)
@@ -674,45 +688,43 @@ struct SettingsTabView: View {
                 pendingScrollTarget = scrollID
             }
         } label: {
-            HStack(alignment: .top, spacing: 11) {
+            HStack(alignment: .center, spacing: 11) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(iconColor.opacity(0.14))
-                        .frame(width: 32, height: 32)
+                        .frame(width: 36, height: 36)
                     Image(systemName: icon)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(iconColor)
                 }
 
-                // Two-tier layout: Title + Status Pill + Chevron on Row 1; Full Un-truncated Subtitle across full width on Row 2!
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 6) {
-                        Text(title)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(TetePalette.textPrimary)
-                            .multilineTextAlignment(.leading)
-
-                        Spacer(minLength: 4)
-
-                        Text(badgeText)
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
-                            .background(badgeColor.opacity(0.14), in: Capsule())
-                            .foregroundStyle(badgeColor)
-                            .fixedSize(horizontal: true, vertical: false)
-
-                        Image(systemName: isExpanded.wrappedValue ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(TetePalette.textTertiary)
-                    }
+                VStack(alignment: .leading, spacing: 3.5) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
 
                     Text(subtitle)
                         .font(.system(size: 11.8))
                         .foregroundStyle(TetePalette.textSecondary)
-                        .multilineTextAlignment(.leading)
-                        .lineSpacing(1.5)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(alignment: .center, spacing: 5) {
+                    Text(badgeText)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 3.5)
+                        .background(badgeColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(badgeColor)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Image(systemName: isExpanded.wrappedValue ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(TetePalette.textTertiary)
                 }
             }
             .contentShape(Rectangle())
@@ -796,7 +808,7 @@ struct ChargingTariffEditorSection: View {
             if schedule.isEnabled {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("居民家充分时电价（按充电起止时段自动积分计费）")
+                        Text("家充分时电价（按充电时段自动计费）")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(TetePalette.textSecondary)
                         Spacer()
@@ -1182,10 +1194,21 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.0",
+            build: "Build 30",
+            subtitle: "地图双色模式零延迟切换 · 充电卡片紧凑成对重构 · 设置页图标居中与文案精简",
+            isLatest: true,
+            highlights: [
+                "地图「FSD着色 / 车速着色」零延迟单点即切：升级为双段并列高优先级触控胶囊（彻底消除 MKMapView 与滚动手势吞点击现象），切换模式时直接重绘 GPU 轨迹渲染层，无需重复点击。",
+                "充电记录卡片双层紧凑重构 & 编辑圆标居中对齐：顶部独立展示分时标签、起止时间与单价；下方左侧展示 1~2 行详细地址与电量/时长，右侧将 +kWh 与 ¥金额紧凑成对排布（多行地址不再撑开空白间隙），金额旁升级为 100% 垂直居中的编辑圆标。",
+                "设置页全卡片图标垂直居中 & 精简一行文案：将设置页全部折叠卡片升级为左图标、中双行文案、右状态胶囊三列严格垂直居中排版，并精简电价计费等过长标题与副标题，告别折行拥挤。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.8.9",
             build: "Build 29",
             subtitle: "看板日期步进与日历直达 · 无行程日一键跳最近出行 · 看板跳对应日期轨迹 · 修复汇总明细重叠",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "今日看板右上角升级「‹ / 日历 / ›」日期切换器：替换易被误认为复制的双框图标，支持逐日往前/往后翻查任意历史日期，点击日历可一键直达最近有行程的日期或自选任意日期，查看历史日期时支持一键「回今日」。",
                 "当日/昨日无行程智能引导：若今日或昨日均未出行，看板底部自动提供「跳至最近出行日（含段数与里程）」一键快捷入口，不再出现连续空白页。",

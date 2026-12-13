@@ -452,86 +452,103 @@ struct ChargesTabView: View {
         }()
         let tColor = tierTint(for: tier)
 
-        return VStack(alignment: .leading, spacing: 7) {
-            // Row 1 (100% Top-Aligned): Left [分时档位 + 单价] <-> Right [+kWh + >]
-            HStack(alignment: .center, spacing: 8) {
-                HStack(alignment: .center, spacing: 6) {
-                    Text(badgeLabel)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(tColor)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(tColor.opacity(0.14), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
+        let durationCaption: String = {
+            let mins = max(0, chg.durationMin)
+            guard mins > 0 else { return "" }
+            if mins < 60 { return "\(mins)分钟" }
+            let h = mins / 60
+            let m = mins % 60
+            return m > 0 ? "\(h)h\(m)m" : "\(h)小时"
+        }()
 
-                    if let costInfo {
-                        Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(TetePalette.textTertiary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                HStack(alignment: .center, spacing: 4) {
-                    Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
-                        .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(TetePalette.emerald)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(TetePalette.textTertiary)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-
-            // Row 2 (100% Middle-Aligned): Left [1~2 行详细地址] <-> Right [起止电量百分比]
-            HStack(alignment: .center, spacing: 10) {
-                Text(chg.address)
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(TetePalette.textPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text("\(chg.startSoc)% → \(chg.endSoc)%")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(TetePalette.textSecondary)
+        return VStack(alignment: .leading, spacing: 10) {
+            // Tier 1: Full-Width Top Metadata Header Bar (mirrors DriveRowCard 1:1 — always 1 crisp level row)
+            HStack(alignment: .center, spacing: 6) {
+                Text(badgeLabel)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(tColor)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
+                    .background(tColor.opacity(0.14), in: Capsule())
                     .fixedSize(horizontal: true, vertical: false)
-            }
 
-            // Row 3 (100% Bottom-Aligned): Left [完整充电时间段] <-> Right [暖琥珀橙可编辑金额]
-            HStack(alignment: .center, spacing: 8) {
                 Text(formatChargeTimeRange(chg))
                     .font(.system(size: 11.8, weight: .medium).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
 
-                Button {
-                    #if os(iOS)
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    #endif
-                    editingChargeForCost = chg
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 3.5) {
-                        Text(costInfo.map { String(format: "¥%.2f", $0.totalCost) } ?? "¥--")
-                            .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(
-                                costInfo != nil
-                                    ? TetePalette.price.opacity(costInfo?.source == .customOverride ? 1.0 : 0.78)
-                                    : TetePalette.textTertiary
-                            )
+                HStack(alignment: .center, spacing: 4) {
+                    if let costInfo {
+                        Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(costInfo != nil ? TetePalette.price : TetePalette.textSecondary)
-                    .padding(.vertical, 1)
-                    .contentShape(Rectangle())
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textTertiary)
                 }
-                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            // Tier 2: Balanced Main Content — Left [1~2行地址 + SOC变化与时长] <-> Right [紧凑成对排布 +kWh 与 ¥金额+居中编辑圆标]
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(chg.address)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    HStack(alignment: .center, spacing: 5) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(tColor)
+                        Text("\(chg.startSoc)% → \(chg.endSoc)%")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
+                        if !durationCaption.isEmpty {
+                            Text("· \(durationCaption)")
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(TetePalette.textTertiary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .trailing, spacing: 4.5) {
+                    Text(String(format: "+%.2f kWh", chg.energyAddedKwh))
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(TetePalette.emerald)
+
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        editingChargeForCost = chg
+                    } label: {
+                        HStack(alignment: .center, spacing: 5) {
+                            Text(costInfo.map { String(format: "¥%.2f", $0.totalCost) } ?? "¥--")
+                                .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(costInfo != nil ? TetePalette.price : TetePalette.textSecondary)
+
+                            ZStack {
+                                Circle()
+                                    .fill(costInfo != nil ? TetePalette.priceSoft : TetePalette.subtle)
+                                    .frame(width: 18, height: 18)
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(costInfo != nil ? TetePalette.price : TetePalette.textTertiary)
+                            }
+                        }
+                        .padding(.vertical, 1)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 .fixedSize(horizontal: true, vertical: false)
             }
         }

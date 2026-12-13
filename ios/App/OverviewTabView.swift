@@ -1571,8 +1571,8 @@ struct OverviewTabView: View {
                 NavigationLink {
                     ChargeDetailView(charge: latestCharge)
                 } label: {
-                    VStack(alignment: .leading, spacing: 7) {
-                        // Row 1 (100% Top-Aligned): Unified 22×22 Bolt Badge + 最近一次补能 <-> +kWh >
+                    VStack(alignment: .leading, spacing: 10) {
+                        // Tier 1: Unified 22×22 Bolt Badge + 最近一次补能 <-> [分时档位] + 单价 + >
                         HStack(alignment: .center, spacing: 8) {
                             OverviewSectionTitleLabel(title: "最近一次补能") {
                                 ZStack {
@@ -1584,12 +1584,23 @@ struct OverviewTabView: View {
                                 }
                             }
 
-                            Spacer(minLength: 8)
+                            Spacer(minLength: 6)
 
-                            HStack(alignment: .center, spacing: 4) {
-                                Text(String(format: "+%.2f kWh", latestCharge.energyAddedKwh))
-                                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(TetePalette.emerald)
+                            HStack(alignment: .center, spacing: 5) {
+                                Text(tierBadge)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(tierColor)
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .background(tierColor.opacity(0.14), in: Capsule())
+                                    .fixedSize(horizontal: true, vertical: false)
+
+                                if let costInfo {
+                                    Text(String(format: "¥%.2f/度", costInfo.unitPricePerKwh))
+                                        .font(.system(size: 10.8, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(TetePalette.textTertiary)
+                                }
+
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(TetePalette.textTertiary)
@@ -1597,47 +1608,35 @@ struct OverviewTabView: View {
                             .fixedSize(horizontal: true, vertical: false)
                         }
 
-                        // Row 2 (100% Middle-Aligned): 1~2 Line Detailed Address <-> SOC %
-                        HStack(alignment: .center, spacing: 10) {
-                            Text(latestCharge.address.isEmpty ? "充电站点" : latestCharge.address)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(TetePalette.textPrimary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        // Tier 2: Left [1~2 行地址 + 时间与SOC] <-> Right [紧凑成对 +kWh 与 ¥金额]
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(latestCharge.address.isEmpty ? "充电站点" : latestCharge.address)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
 
-                            Text("\(latestCharge.startSoc)% → \(latestCharge.endSoc)%")
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-
-                        // Row 3 (100% Bottom-Aligned): [分时档位] + 时间时长 <-> 暖琥珀橙金额
-                        HStack(alignment: .center, spacing: 8) {
-                            HStack(alignment: .center, spacing: 5) {
-                                Text(tierBadge)
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(tierColor)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.8)
-                                    .background(tierColor.opacity(0.14), in: Capsule())
-                                    .fixedSize(horizontal: true, vertical: false)
-
-                                Text(overviewChargeTimeAndDuration(latestCharge))
+                                Text("\(latestCharge.startSoc)% → \(latestCharge.endSoc)% · \(overviewChargeTimeAndDuration(latestCharge))")
                                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                                     .foregroundStyle(TetePalette.textSecondary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.82)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                            Spacer(minLength: 6)
-
-                            if let costInfo {
-                                Text(String(format: "¥%.2f", costInfo.totalCost))
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text(String(format: "+%.2f kWh", latestCharge.energyAddedKwh))
                                     .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(TetePalette.price)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(TetePalette.emerald)
+
+                                if let costInfo {
+                                    Text(String(format: "¥%.2f", costInfo.totalCost))
+                                        .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(TetePalette.price)
+                                }
                             }
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     .contentShape(Rectangle())
