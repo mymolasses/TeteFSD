@@ -1306,6 +1306,8 @@ struct CamCutTabView: View {
     @State private var expandStatusAndTrajectorySection = false
     @State private var expandWatermarkSection = false
     @State private var expandChartSection = false
+    @State private var showExportFormatSheet = false
+    @State private var scrolledDistance: CGFloat = 0
 
     private enum ImportSheet: Identifiable {
         case usbFolder
@@ -1429,25 +1431,53 @@ struct CamCutTabView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    importToolbarCard
-                    if !vm.usbEvents.isEmpty {
-                        usbLibraryBrowserCard
-                    } else if vm.clipGroups.count > 1 {
-                        clipGroupStrip
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        UnifiedTabHeaderRow(title: "行车影像") {
+                            EmptyView()
+                        } trailing: {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showExportFormatSheet = true
+                            } label: {
+                                UnifiedHeaderCapsuleLabel(icon: "film.stack", title: "导出设置")
+                            }
+                            .buttonStyle(PressableScaleStyle())
+                        }
+
+                        importToolbarCard
+                        if !vm.usbEvents.isEmpty {
+                            usbLibraryBrowserCard
+                        } else if vm.clipGroups.count > 1 {
+                            clipGroupStrip
+                        }
+                        previewCanvasCard
+                        timelineAndTakeoverCard
+                        studioSettingsGroupSection
+                        exportActionCard
                     }
-                    previewCanvasCard
-                    timelineAndTakeoverCard
-                    studioSettingsGroupSection
-                    exportActionCard
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 32)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 32)
+                .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
+                .background(TetePalette.canvas.ignoresSafeArea())
+
+                PinnedCollapsedTabBar(title: "行车影像", scrolledDistance: scrolledDistance) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showExportFormatSheet = true
+                    } label: {
+                        UnifiedHeaderCapsuleLabel(icon: "film.stack", title: "导出设置", compact: true)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .background(TetePalette.canvas.ignoresSafeArea())
-            .navigationTitle("行车影像")
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showExportFormatSheet) {
+                VideoExportSettingsSheet()
+            }
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .usbFolder:

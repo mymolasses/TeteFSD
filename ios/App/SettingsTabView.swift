@@ -27,38 +27,68 @@ struct SettingsTabView: View {
     @State private var didInitExpansion = false
     @State private var showChangelogSheet = false
     @State private var pendingScrollTarget: String? = nil
+    @State private var scrolledDistance: CGFloat = 0
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(spacing: 16) {
-                        // Reversed order as requested, with FSD 启用起点校准 placed at the very bottom:
-                        aboutVersionCard
-                        grafanaCard.id("settings-grafana")
-                        fleetWizardCard.id("settings-fleet")
-                        notificationCard.id("settings-notify")
-                        videoExportFormatCard.id("settings-export")
-                        chargingPriceCard.id("settings-tariff")
-                        themeCard
-                        fsdBaselineCard.id("settings-baseline")
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 76)
-                }
-                .onChange(of: pendingScrollTarget) { target in
-                    guard let target else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            scrollProxy.scrollTo(target, anchor: target == "settings-baseline" ? .bottom : .center)
+            ZStack(alignment: .top) {
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            UnifiedTabHeaderRow(title: "设置") {
+                                EmptyView()
+                            } trailing: {
+                                Button {
+                                    #if os(iOS)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    #endif
+                                    showChangelogSheet = true
+                                } label: {
+                                    UnifiedHeaderCapsuleLabel(icon: "clock.arrow.circlepath", title: "更新记录")
+                                }
+                                .buttonStyle(PressableScaleStyle())
+                            }
+
+                            // Reversed order as requested, with FSD 启用起点校准 placed at the very bottom:
+                            aboutVersionCard
+                            grafanaCard.id("settings-grafana")
+                            fleetWizardCard.id("settings-fleet")
+                            notificationCard.id("settings-notify")
+                            videoExportFormatCard.id("settings-export")
+                            chargingPriceCard.id("settings-tariff")
+                            themeCard
+                            fsdBaselineCard.id("settings-baseline")
                         }
-                        pendingScrollTarget = nil
+                        .padding(.horizontal, 20)
+                        .padding(.top, 10)
+                        .padding(.bottom, 76)
                     }
+                    .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
+                    .onChange(of: pendingScrollTarget) { target in
+                        guard let target else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                scrollProxy.scrollTo(target, anchor: target == "settings-baseline" ? .bottom : .center)
+                            }
+                            pendingScrollTarget = nil
+                        }
+                    }
+                }
+                .background(TetePalette.canvas.ignoresSafeArea())
+
+                PinnedCollapsedTabBar(title: "设置", scrolledDistance: scrolledDistance) {
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        showChangelogSheet = true
+                    } label: {
+                        UnifiedHeaderCapsuleLabel(icon: "clock.arrow.circlepath", title: "更新记录", compact: true)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .background(TetePalette.canvas.ignoresSafeArea())
-            .navigationTitle("设置")
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showChangelogSheet) {
                 AppChangelogSheet(currentVersionLabel: appVersionLabel)
             }
@@ -184,96 +214,7 @@ struct SettingsTabView: View {
 
             if expandVideoExport {
                 Divider().overlay(TetePalette.hairline)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("当前生效导出规格")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(TetePalette.textSecondary)
-                    Text(spec.detailDescription)
-                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(TetePalette.textPrimary)
-                    Text("保留记录仪原片帧率（~36fps）、音轨及 FastStart 流媒体秒开元数据。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textTertiary)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("1. 视频封装文件格式")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    HStack(spacing: 6) {
-                        ForEach(DashcamExportContainer.allCases) { item in
-                            let selected = (spec.container == item)
-                            Button {
-                                exportContainerRaw = item.rawValue
-                            } label: {
-                                Text(item.title)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Text(spec.container.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textSecondary)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("2. 视频硬件编码格式")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    HStack(spacing: 6) {
-                        ForEach(DashcamExportCodec.allCases) { item in
-                            let selected = (spec.codec == item)
-                            Button {
-                                exportCodecRaw = item.rawValue
-                            } label: {
-                                Text(item.title)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Text(spec.codec.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textSecondary)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("3. 输出分辨率画质")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                    HStack(spacing: 6) {
-                        ForEach(DashcamExportResolution.allCases) { item in
-                            let selected = (spec.resolution == item)
-                            Button {
-                                exportResolutionRaw = item.rawValue
-                            } label: {
-                                Text(item.title)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Text(spec.resolution.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(TetePalette.textSecondary)
-                }
+                VideoExportFormatEditorSection()
             }
         }
         .surfaceCard(padding: 18)
@@ -599,8 +540,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.6"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "26"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.7"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "27"
         return "v\(ver) (Build \(build))"
     }
 
@@ -1062,6 +1003,142 @@ struct ChargingTariffEditorSection: View {
     }
 }
 
+struct VideoExportFormatEditorSection: View {
+    @AppStorage(DashcamExportFormatSpec.containerStorageKey) private var exportContainerRaw: String = DashcamExportContainer.mp4.rawValue
+    @AppStorage(DashcamExportFormatSpec.codecStorageKey) private var exportCodecRaw: String = DashcamExportCodec.h264.rawValue
+    @AppStorage(DashcamExportFormatSpec.resolutionStorageKey) private var exportResolutionRaw: String = DashcamExportResolution.hd1080p.rawValue
+
+    private var spec: DashcamExportFormatSpec {
+        DashcamExportFormatSpec(
+            container: DashcamExportContainer(rawValue: exportContainerRaw) ?? .mp4,
+            codec: DashcamExportCodec(rawValue: exportCodecRaw) ?? .h264,
+            resolution: DashcamExportResolution(rawValue: exportResolutionRaw) ?? .hd1080p
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("当前生效导出规格")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(TetePalette.textSecondary)
+                Text(spec.detailDescription)
+                    .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(TetePalette.textPrimary)
+                Text("保留记录仪原片帧率（~36fps）、音轨及 FastStart 流媒体秒开元数据。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textTertiary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("1. 视频封装文件格式")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                HStack(spacing: 6) {
+                    ForEach(DashcamExportContainer.allCases) { item in
+                        let selected = (spec.container == item)
+                        Button {
+                            exportContainerRaw = item.rawValue
+                        } label: {
+                            Text(item.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text(spec.container.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("2. 视频硬件编码格式")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                HStack(spacing: 6) {
+                    ForEach(DashcamExportCodec.allCases) { item in
+                        let selected = (spec.codec == item)
+                        Button {
+                            exportCodecRaw = item.rawValue
+                        } label: {
+                            Text(item.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text(spec.codec.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("3. 输出分辨率画质")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                HStack(spacing: 6) {
+                    ForEach(DashcamExportResolution.allCases) { item in
+                        let selected = (spec.resolution == item)
+                        Button {
+                            exportResolutionRaw = item.rawValue
+                        } label: {
+                            Text(item.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(selected ? Color.white : TetePalette.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? TetePalette.accent : TetePalette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text(spec.resolution.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textSecondary)
+            }
+        }
+    }
+}
+
+struct VideoExportSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VideoExportFormatEditorSection()
+                        .surfaceCard(padding: 18)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+            .background(TetePalette.canvas.ignoresSafeArea())
+            .navigationTitle("视频导出格式与画质设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                }
+            }
+        }
+    }
+}
+
 struct ChargingPriceSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -1105,10 +1182,21 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.8.7",
+            build: "Build 27",
+            subtitle: "特特管家同款今日看板与 24h 状态流 · 五大 Tab 顶栏高度与右侧设置平齐统一",
+            isLatest: true,
+            highlights: [
+                "新增「今日看板」与「近 24 小时车辆状态」：首页支持一键切换今日/昨日用车看板（总里程、时长、能耗 Wh/km、耗电量 kWh、驾驶次数），并直连 TeslaMate 状态流绘制近 24 小时连续行驶/充电/在线/休眠彩色时间轴。",
+                "五大 Tab 顶栏高度与右侧按钮平齐统一：统一总览、行程、充电、影像、设置五大标签页顶部大标题高度（30pt Bold）、同行水平居中操作按钮及下滑悬浮毛玻璃标题栏。",
+                "影像页右上角新增「导出设置」& 充电价格电光蓝高亮：行车影像右上角新增导出格式与画质快捷设置弹窗；充电列表金额文字升级为醒目电光蓝。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.8.6",
             build: "Build 26",
             subtitle: "转弯轨迹自然曲率精调 · iOS 26 滚动顶栏标题 · 影像设置分类折叠 · 充电页电价快捷入口",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "转弯轨迹曲率精调：基于 Model Y 14.3:1 实际转向比与车体圆弧路径重构，消除底端斜跳与大转角过度外甩，使中小弯与打满方向均贴合真实行车路径。",
                 "iOS 18 / iOS 26 滚动悬浮标题修复：采用系统原生 onScrollGeometryChange 引擎级滚动偏移追踪，总览与行程页下滑后稳定浮现居中毛玻璃标题栏。",

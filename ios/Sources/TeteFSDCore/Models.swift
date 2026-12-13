@@ -1190,6 +1190,277 @@ public struct FleetSetupStatus: Codable, Equatable, Sendable {
     }
 }
 
+public struct RawVehicleStateInterval: Codable, Equatable, Sendable {
+    public var state: String
+    public var startDate: Date
+    public var endDate: Date
+
+    public init(state: String, startDate: Date, endDate: Date) {
+        self.state = state
+        self.startDate = startDate
+        self.endDate = endDate
+    }
+}
+
+public enum VehicleTimelineStateKind: String, CaseIterable, Codable, Equatable, Sendable {
+    case driving = "driving"
+    case charging = "charging"
+    case online = "online"
+    case asleep = "asleep"
+    case offline = "offline"
+
+    public var labelChinese: String {
+        switch self {
+        case .driving: return "行驶"
+        case .charging: return "充电"
+        case .online: return "在线"
+        case .asleep: return "休眠"
+        case .offline: return "离线"
+        }
+    }
+}
+
+public struct VehicleTimelineSegment: Identifiable, Equatable, Sendable {
+    public var id: Int
+    public var kind: VehicleTimelineStateKind
+    public var startFraction: Double
+    public var endFraction: Double
+    public var durationSec: Double
+
+    public init(
+        id: Int,
+        kind: VehicleTimelineStateKind,
+        startFraction: Double,
+        endFraction: Double,
+        durationSec: Double
+    ) {
+        self.id = id
+        self.kind = kind
+        self.startFraction = startFraction
+        self.endFraction = endFraction
+        self.durationSec = durationSec
+    }
+}
+
+public struct TodayBoardSummary: Equatable, Sendable {
+    public var dayOffset: Int // 0 = 今日, -1 = 昨日
+    public var driveCount: Int
+    public var totalDistanceKm: Double
+    public var totalDurationMin: Int
+    public var totalEnergyUsedKwh: Double
+    public var avgConsumptionWhPerKm: Double
+    public var fsdDistanceKm: Double
+    public var fsdPercentage: Double?
+    public var timelineSegments: [VehicleTimelineSegment]
+    public var drivingSec24h: Double
+    public var chargingSec24h: Double
+    public var onlineSec24h: Double
+    public var asleepSec24h: Double
+    public var offlineSec24h: Double
+}
+
+public enum TodayBoardAggregator {
+    public static func compute(
+        dayOffset: Int = 0,
+        referenceNow: Date = Date(),
+        calendar: Calendar = .current,
+        overview: VehicleOverview?,
+        drives: [DriveRecord],
+        charges: [ChargeRecord],
+        recentStates: [RawVehicleStateInterval]
+    ) -> TodayBoardSummary {
+        let targetDate = calendar.date(byAdding: .day, value: dayOffset, to: referenceNow) ?? referenceNow
+        let dayDrives = drives.filter { calendar.isDate($0.startDate, inSameDayAs: targetDate) }
+
+        let driveCount = dayDrives.count
+        let totalKm = dayDrives.map(\.distanceKm).reduce(0, +)
+        let totalMin = dayDrives.map(\.durationMin).reduce(0, +)
+
+        // TeslaMate baseline vehicle efficiency (e.g. 140 Wh/km = 0.140 kWh/km on Model Y SR)
+        let baselineWhPerKm = min(260.0, max(105.0, overview?.efficiencyWhPerKm ?? 140.0))
+        let effKwhPerKm = baselineWhPerKm / 1000.0
+
+        var energySumKwh = 0.0
+        for d in dayDrives {
+            if let sr = d.startRatedRangeKm, let er = d.endRatedRangeKm, sr >= er {
+                energySumKwh += max(0.0, (sr - er) * effKwhPerKm)
+            } else if let s = d.startSoc, let e = d.endSoc, s >= e {
+                energySumKwh += max(0.0, Double(s - e) / 100.0 * 60.0)
+            } else if d.distanceKm > 0.01 {
+                energySumKwh += d.distanceKm * effKwhPerKm
+            }
+        }
+        let avgWhKm = totalKm > 0.05 ? (energySumKwh * 1000.0 / totalKm) : 0.0
+
+        let trackedDayDrives = dayDrives.filter { $0.fsdKm != nil }
+        let trackedDayTotal = trackedDayDrives.map(\.distanceKm).reduce(0, +)
+        let trackedDayFsd = trackedDayDrives.compactMap(\.fsdKm).reduce(0, +)
+        let dayFsdPct: Double? = trackedDayTotal > 0.05
+            ? min(100.0, max(0.0, (trackedDayFsd / trackedDayTotal) * 100.0))
+            : nil
+
+        // Build exact 24-hour continuous state timeline over [now - 86400s, now]
+        let windowSpanSec: Double = 86_400.0
+        let winEnd = referenceNow
+        let winStart = winEnd.addingTimeInterval(-windowSpanSec)
+
+        let driveSpans: [(Date, Date)] = drives.compactMap { d in
+            let s = d.startDate
+            let e = d.endDate ?? (d.durationMin > 0 ? s.addingTimeInterval(Double(d.durationMin) * 60.0) : s)
+            guard e > winStart, s < winEnd, e > s else { return nil }
+            return (max(winStart, s), min(winEnd, e))
+        }
+
+        let chargeSpans: [(Date, Date)] = charges.compactMap { c in
+            let s = c.startDate
+            let e = c.endDate ?? (c.durationMin > 0 ? s.addingTimeInterval(Double(c.durationMin) * 60.0) : s)
+            guard e > winStart, s < winEnd, e > s else { return nil }
+            return (max(winStart, s), min(winEnd, e))
+        }
+
+        let clippedStates: [(VehicleTimelineStateKind, Date, Date)] = recentStates.compactMap { st in
+            guard st.endDate > winStart, st.startDate < winEnd, st.endDate > st.startDate else { return nil }
+            let kind = classifyBaseState(st.state)
+            return (kind, max(winStart, st.startDate), min(winEnd, st.endDate))
+        }
+
+        var boundaryTimestamps: [TimeInterval] = [winStart.timeIntervalSince1970, winEnd.timeIntervalSince1970]
+        for (s, e) in driveSpans {
+            boundaryTimestamps.append(s.timeIntervalSince1970)
+            boundaryTimestamps.append(e.timeIntervalSince1970)
+        }
+        for (s, e) in chargeSpans {
+            boundaryTimestamps.append(s.timeIntervalSince1970)
+            boundaryTimestamps.append(e.timeIntervalSince1970)
+        }
+        for (_, s, e) in clippedStates {
+            boundaryTimestamps.append(s.timeIntervalSince1970)
+            boundaryTimestamps.append(e.timeIntervalSince1970)
+        }
+        boundaryTimestamps.sort()
+
+        var dedupBounds: [TimeInterval] = []
+        dedupBounds.reserveCapacity(boundaryTimestamps.count)
+        for ts in boundaryTimestamps {
+            if let last = dedupBounds.last, abs(ts - last) < 0.25 {
+                continue
+            }
+            dedupBounds.append(ts)
+        }
+
+        let fallbackKind: VehicleTimelineStateKind = {
+            guard let raw = overview?.state else { return .asleep }
+            let k = classifyBaseState(raw)
+            // Do not smear instantaneous "driving"/"charging" across 24h fallback gaps
+            return (k == .driving || k == .charging) ? .online : k
+        }()
+
+        var rawSlices: [(kind: VehicleTimelineStateKind, startTs: TimeInterval, endTs: TimeInterval)] = []
+        if dedupBounds.count >= 2 {
+            for idx in 0..<(dedupBounds.count - 1) {
+                let t0 = dedupBounds[idx]
+                let t1 = dedupBounds[idx + 1]
+                guard t1 > t0 else { continue }
+                let midDate = Date(timeIntervalSince1970: 0.5 * (t0 + t1))
+
+                let resolvedKind: VehicleTimelineStateKind
+                if driveSpans.contains(where: { midDate >= $0.0 && midDate <= $0.1 }) {
+                    resolvedKind = .driving
+                } else if chargeSpans.contains(where: { midDate >= $0.0 && midDate <= $0.1 }) {
+                    resolvedKind = .charging
+                } else if let matched = clippedStates.last(where: { midDate >= $0.1 && midDate <= $0.2 }) {
+                    resolvedKind = matched.0
+                } else {
+                    resolvedKind = fallbackKind
+                }
+
+                if let last = rawSlices.last, last.kind == resolvedKind {
+                    rawSlices[rawSlices.count - 1].endTs = t1
+                } else {
+                    rawSlices.append((resolvedKind, t0, t1))
+                }
+            }
+        }
+
+        let winStartTs = winStart.timeIntervalSince1970
+        var drivingSec = 0.0
+        var chargingSec = 0.0
+        var onlineSec = 0.0
+        var asleepSec = 0.0
+        var offlineSec = 0.0
+
+        var segments: [VehicleTimelineSegment] = []
+        segments.reserveCapacity(rawSlices.count)
+
+        for (i, sl) in rawSlices.enumerated() {
+            let dur = max(0, sl.endTs - sl.startTs)
+            let sf = min(1.0, max(0.0, (sl.startTs - winStartTs) / windowSpanSec))
+            let ef = min(1.0, max(sf, (sl.endTs - winStartTs) / windowSpanSec))
+            segments.append(
+                VehicleTimelineSegment(
+                    id: i,
+                    kind: sl.kind,
+                    startFraction: sf,
+                    endFraction: ef,
+                    durationSec: dur
+                )
+            )
+            switch sl.kind {
+            case .driving: drivingSec += dur
+            case .charging: chargingSec += dur
+            case .online: onlineSec += dur
+            case .asleep: asleepSec += dur
+            case .offline: offlineSec += dur
+            }
+        }
+
+        return TodayBoardSummary(
+            dayOffset: dayOffset,
+            driveCount: driveCount,
+            totalDistanceKm: totalKm,
+            totalDurationMin: totalMin,
+            totalEnergyUsedKwh: energySumKwh,
+            avgConsumptionWhPerKm: avgWhKm,
+            fsdDistanceKm: trackedDayFsd,
+            fsdPercentage: dayFsdPct,
+            timelineSegments: segments,
+            drivingSec24h: drivingSec,
+            chargingSec24h: chargingSec,
+            onlineSec24h: onlineSec,
+            asleepSec24h: asleepSec,
+            offlineSec24h: offlineSec
+        )
+    }
+
+    public static func classifyBaseState(_ raw: String) -> VehicleTimelineStateKind {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "driving": return .driving
+        case "charging": return .charging
+        case "asleep", "suspended": return .asleep
+        case "offline": return .offline
+        default: return .online
+        }
+    }
+
+    public static func formatMinutesChinese(_ totalMinutes: Int) -> String {
+        let mins = max(0, totalMinutes)
+        if mins == 0 { return "0 分" }
+        if mins < 60 { return "\(mins) 分" }
+        let h = mins / 60
+        let m = mins % 60
+        return m > 0 ? "\(h)时\(m)分" : "\(h)时"
+    }
+
+    public static func formatSecondsChinese(_ seconds: Double) -> String {
+        let mins = Int((max(0, seconds) / 60.0).rounded())
+        if mins == 0 { return "0分" }
+        if mins < 60 { return "\(mins)分" }
+        let h = mins / 60
+        let m = mins % 60
+        return m > 0 ? "\(h)时\(m)分" : "\(h)时"
+    }
+}
+
 public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
     public var overview: VehicleOverview?
     public var drives: [DriveRecord]
@@ -1197,6 +1468,7 @@ public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
     public var fsdSummary: FSDSummary?
     public var fleetStatus: FleetSetupStatus?
     public var firmwareUpdates: [FirmwareUpdateRecord]?
+    public var recentStates: [RawVehicleStateInterval]?
     public var cachedAt: Date
 
     public init(
@@ -1206,6 +1478,7 @@ public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
         fsdSummary: FSDSummary? = nil,
         fleetStatus: FleetSetupStatus? = nil,
         firmwareUpdates: [FirmwareUpdateRecord]? = nil,
+        recentStates: [RawVehicleStateInterval]? = nil,
         cachedAt: Date = Date()
     ) {
         self.overview = overview
@@ -1214,6 +1487,7 @@ public struct DashboardCacheSnapshot: Codable, Equatable, Sendable {
         self.fsdSummary = fsdSummary
         self.fleetStatus = fleetStatus
         self.firmwareUpdates = firmwareUpdates
+        self.recentStates = recentStates
         self.cachedAt = cachedAt
     }
 }

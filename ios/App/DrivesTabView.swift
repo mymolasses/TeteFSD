@@ -71,16 +71,7 @@ struct DrivesTabView: View {
                     NavigationLink {
                         MultiDriveSummaryView(initialPreset: .last7Days)
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "map.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("多段汇总")
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                        .foregroundStyle(TetePalette.accent)
-                        .padding(.horizontal, 9.5)
-                        .padding(.vertical, 5)
-                        .background(TetePalette.accentSoft, in: Capsule())
+                        UnifiedHeaderCapsuleLabel(icon: "map.fill", title: "多段汇总", compact: true)
                     }
                     .buttonStyle(.plain)
                 }
@@ -90,24 +81,13 @@ struct DrivesTabView: View {
     }
 
     private var topHeaderRow: some View {
-        HStack(alignment: .center) {
-            Text("行程记录")
-                .font(.system(size: 31, weight: .bold))
-                .foregroundStyle(TetePalette.textPrimary)
-            Spacer()
+        UnifiedTabHeaderRow(title: "行程记录") {
+            EmptyView()
+        } trailing: {
             NavigationLink {
                 MultiDriveSummaryView(initialPreset: .last7Days)
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "map.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("多段汇总")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundStyle(TetePalette.accent)
-                .padding(.horizontal, 12.5)
-                .padding(.vertical, 7.5)
-                .background(TetePalette.accentSoft, in: Capsule())
+                UnifiedHeaderCapsuleLabel(icon: "map.fill", title: "多段汇总")
             }
             .buttonStyle(PressableScaleStyle())
         }

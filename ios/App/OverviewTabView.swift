@@ -172,6 +172,63 @@ struct ReliableScrollOffsetModifier: ViewModifier {
     }
 }
 
+/// 100% Unified Root Tab Top Header Row:
+/// Guarantees identical Y-position (`padding(.top, 10)`), identical `30pt .bold` title baseline,
+/// and 100% horizontally level right-side setting/action pill (`height: 38` container) across all 5 tabs!
+struct UnifiedTabHeaderRow<Accessory: View, Trailing: View>: View {
+    let title: String
+    @ViewBuilder var accessory: () -> Accessory
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(
+        title: String,
+        @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() },
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.title = title
+        self.accessory = accessory
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                accessory()
+            }
+
+            Spacer(minLength: 8)
+
+            trailing()
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(minHeight: 38)
+    }
+}
+
+struct UnifiedHeaderCapsuleLabel: View {
+    let icon: String
+    let title: String
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: compact ? 4 : 5) {
+            Image(systemName: icon)
+                .font(.system(size: compact ? 10.5 : 12, weight: .semibold))
+            Text(title)
+                .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
+        }
+        .foregroundStyle(TetePalette.accent)
+        .padding(.horizontal, compact ? 9.5 : 12.5)
+        .frame(height: compact ? 28 : 34)
+        .background(TetePalette.accentSoft, in: Capsule())
+    }
+}
+
 /// Native-matched frosted sticky inline navigation bar + status-bar safe-area blur shield for tabs with custom top headers.
 struct PinnedCollapsedTabBar<Trailing: View>: View {
     let title: String
@@ -231,6 +288,9 @@ struct OverviewTabView: View {
     @State private var showFSDBreakdownNote = false
     @State private var mapRecenterTrigger: Int = 0
     @State private var scrolledDistance: CGFloat = 0
+    @State private var boardDayOffset: Int = 0 // 0 = 今日看板, -1 = 昨日看板
+    @State private var showTodayEnergyHint = false
+    @State private var show24hStateHint = false
 
     private var activeFSDMode: OverviewFSDMileageMode {
         OverviewFSDMileageMode(rawValue: fsdMileageModeRaw) ?? .vehicleTotal
@@ -243,6 +303,7 @@ struct OverviewTabView: View {
                     VStack(spacing: 13) {
                         headerBar
                         vehicleHeroCard
+                        todayBoardCard
                         fsdOverviewSection
                         if !store.drives.isEmpty {
                             todayAndLatestDriveCard
@@ -251,7 +312,7 @@ struct OverviewTabView: View {
                         vehicleMapCard
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 6)
+                    .padding(.top, 10)
                     .padding(.bottom, 28)
                 }
                 .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
@@ -292,28 +353,18 @@ struct OverviewTabView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 8) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(store.displayCarName)
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(TetePalette.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-
-                    if let sw = ov?.softwareVersion, !sw.isEmpty {
-                        let shortVer = sw.split(separator: " ").first.map(String.init) ?? sw
-                        Text("固件 \(shortVer)")
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(TetePalette.subtle, in: Capsule())
-                            .foregroundStyle(TetePalette.textSecondary)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
+            UnifiedTabHeaderRow(title: store.displayCarName) {
+                if let sw = ov?.softwareVersion, !sw.isEmpty {
+                    let shortVer = sw.split(separator: " ").first.map(String.init) ?? sw
+                    Text("固件 \(shortVer)")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(TetePalette.subtle, in: Capsule())
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-
-                Spacer(minLength: 6)
-
+            } trailing: {
                 HStack(spacing: 8) {
                     Button {
                         toggleDayNight()
@@ -348,7 +399,6 @@ struct OverviewTabView: View {
                     }
                     .buttonStyle(PressableScaleStyle())
                 }
-                .fixedSize(horizontal: true, vertical: false)
             }
 
             // Second Row: Sync status on left + FSD Version capsule neatly positioned below Firmware badge (zero overlap even while syncing!)
@@ -382,7 +432,6 @@ struct OverviewTabView: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(.top, 6)
     }
 
     private var subtitleText: String {
@@ -504,6 +553,311 @@ struct OverviewTabView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
+    }
+
+    // MARK: - 特特管家同款「今日看板」+「近 24 小时车辆状态」连续时间轴
+
+    private var todayBoardCard: some View {
+        let board = TodayBoardAggregator.compute(
+            dayOffset: boardDayOffset,
+            referenceNow: Date(),
+            calendar: .current,
+            overview: store.overview,
+            drives: store.drives,
+            charges: store.charges,
+            recentStates: store.recentStates
+        )
+        let isYesterday = (boardDayOffset == -1)
+        let tealAccent = Color(red: 13/255, green: 180/255, blue: 185/255)
+        let currentStateText = store.overview?.stateLabelChinese ?? "在线"
+        let currentStateColor = statusDotColor(store.overview?.state)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            // 1. Header Row: Teal 4-bar chart icon + 今日看板/昨日看板 + 驾驶 X 次 + Day Switch Circle Button
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 7) {
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(tealAccent)
+                    Text(isYesterday ? "昨日看板" : "今日看板")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(alignment: .center, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3.5) {
+                        Image(systemName: "car.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(TetePalette.textTertiary)
+                        Text("驾驶")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Text("\(board.driveCount)")
+                            .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text("次")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+
+                    Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            boardDayOffset = (boardDayOffset == 0) ? -1 : 0
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(tealAccent.opacity(0.14))
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    Circle().stroke(tealAccent.opacity(0.55), lineWidth: 1)
+                                )
+                            Image(systemName: "square.on.square")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(tealAccent)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isYesterday ? "切换回今日看板" : "查看昨日看板")
+                }
+            }
+
+            // 2. 4-Column Daily Driving & Energy Metrics (总里程 / 时长 / 能耗 / 耗电量)
+            HStack(alignment: .top, spacing: 6) {
+                boardMetricColumn(
+                    title: "总里程",
+                    value: String(format: "%.1f", board.totalDistanceKm),
+                    unit: "km",
+                    showInfoIcon: false
+                )
+                Spacer(minLength: 2)
+                boardMetricColumn(
+                    title: "时长",
+                    value: TodayBoardAggregator.formatMinutesChinese(board.totalDurationMin),
+                    unit: "",
+                    showInfoIcon: false
+                )
+                Spacer(minLength: 2)
+                boardMetricColumn(
+                    title: "能耗",
+                    value: String(format: "%.1f", board.avgConsumptionWhPerKm),
+                    unit: "Wh/km",
+                    showInfoIcon: true
+                ) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showTodayEnergyHint.toggle()
+                    }
+                }
+                Spacer(minLength: 2)
+                boardMetricColumn(
+                    title: "耗电量",
+                    value: String(format: "%.1f", board.totalEnergyUsedKwh),
+                    unit: "kWh",
+                    showInfoIcon: true
+                ) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showTodayEnergyHint.toggle()
+                    }
+                }
+            }
+
+            if showTodayEnergyHint {
+                Text("说明：耗电量与能耗依据 TeslaMate 行程起止表显额定续航差值 × 车型基准效率系数换算；点击右上角双卡图标可一键切换查看今日 / 昨日看板。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(TetePalette.textSecondary)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+
+            if board.driveCount > 0, let dayPct = board.fsdPercentage {
+                NavigationLink {
+                    MultiDriveSummaryView(initialPreset: .daily)
+                } label: {
+                    HStack(spacing: 6) {
+                        TeslaFSDSteeringWheelIcon(size: 14)
+                        Text(String(format: "%@ FSD 智驾 %.1f km（占比 %.1f%%）", isYesterday ? "昨日" : "今日", board.fsdDistanceKm, dayPct))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(TetePalette.accent)
+                        Spacer()
+                        if !isYesterday {
+                            HStack(spacing: 2) {
+                                Text("今日轨迹")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .bold))
+                            }
+                            .foregroundStyle(TetePalette.accent)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6.5)
+                    .background(TetePalette.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider().overlay(TetePalette.hairline)
+
+            // 3. 近 24 小时车辆状态 (Continuous Segmented Timeline Bar + Axis + Durations)
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text("近 24 小时车辆状态")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+
+                    Spacer()
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(currentStateColor)
+                            .frame(width: 6.5, height: 6.5)
+                        Text(currentStateText)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            show24hStateHint.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "questionmark")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(TetePalette.textSecondary)
+                            .frame(width: 22, height: 22)
+                            .background(TetePalette.subtle, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Segmented 24h Capsule Timeline Bar
+                Canvas { context, size in
+                    let fullRect = CGRect(origin: .zero, size: size)
+                    context.fill(Path(roundedRect: fullRect, cornerRadius: size.height / 2.0), with: .color(Color(red: 34/255, green: 197/255, blue: 94/255)))
+                    for seg in board.timelineSegments {
+                        let x0 = CGFloat(seg.startFraction) * size.width
+                        let x1 = CGFloat(seg.endFraction) * size.width
+                        let w = max(1.0, x1 - x0)
+                        let segRect = CGRect(x: x0, y: 0, width: w, height: size.height)
+                        context.fill(Path(segRect), with: .color(timelineColor(for: seg.kind)))
+                    }
+                }
+                .frame(height: 13.5)
+                .clipShape(Capsule())
+
+                // 24h Time Axis Labels
+                HStack {
+                    Text("24小时前")
+                    Spacer()
+                    Text("18小时前")
+                    Spacer()
+                    Text("12小时前")
+                    Spacer()
+                    Text("6小时前")
+                    Spacer()
+                    Text("现在")
+                }
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(TetePalette.textTertiary)
+
+                // State Duration Legend (Zero Truncation!)
+                HStack(spacing: 12) {
+                    stateDurationLegendItem(kind: .driving, seconds: board.drivingSec24h)
+                    if board.chargingSec24h >= 60 {
+                        stateDurationLegendItem(kind: .charging, seconds: board.chargingSec24h)
+                    }
+                    stateDurationLegendItem(kind: .online, seconds: board.onlineSec24h)
+                    stateDurationLegendItem(kind: .asleep, seconds: board.asleepSec24h)
+                    if board.offlineSec24h >= 60 {
+                        stateDurationLegendItem(kind: .offline, seconds: board.offlineSec24h)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                if show24hStateHint {
+                    Text("状态流融合了过去 24 小时 TeslaMate 车辆在线/休眠记录与行程、补能区间：蓝色代表行驶、橙色代表充电、绿色代表在线唤醒、紫色代表深度休眠。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineSpacing(2)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+        }
+        .surfaceCard(padding: 16)
+    }
+
+    private func boardMetricColumn(
+        title: String,
+        value: String,
+        unit: String,
+        showInfoIcon: Bool,
+        onTapInfo: (() -> Void)? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(TetePalette.textSecondary)
+                if showInfoIcon, let onTapInfo {
+                    Button(action: onTapInfo) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 17.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(TetePalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if !unit.isEmpty {
+                    Text(unit)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func timelineColor(for kind: VehicleTimelineStateKind) -> Color {
+        switch kind {
+        case .driving: return Color(red: 29/255, green: 148/255, blue: 242/255)
+        case .charging: return Color.orange
+        case .online: return Color(red: 34/255, green: 197/255, blue: 94/255)
+        case .asleep: return Color(red: 99/255, green: 102/255, blue: 241/255)
+        case .offline: return Color(red: 148/255, green: 163/255, blue: 184/255)
+        }
+    }
+
+    private func stateDurationLegendItem(kind: VehicleTimelineStateKind, seconds: Double) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(timelineColor(for: kind))
+                .frame(width: 6.5, height: 6.5)
+            Text(kind.labelChinese)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(TetePalette.textPrimary)
+            Text(TodayBoardAggregator.formatSecondsChinese(seconds))
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(TetePalette.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var fsdOverviewSection: some View {
@@ -1080,7 +1434,7 @@ struct OverviewTabView: View {
                             if let costInfo {
                                 Text(String(format: "¥%.2f", costInfo.totalCost))
                                     .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textPrimary)
+                                    .foregroundStyle(TetePalette.accent)
                             }
                         }
                         .fixedSize(horizontal: true, vertical: false)

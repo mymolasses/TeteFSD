@@ -7,6 +7,7 @@ struct ChargesTabView: View {
     @EnvironmentObject var store: AppStore
     @State private var editingChargeForCost: ChargeRecord?
     @State private var showTariffSettingsSheet = false
+    @State private var scrolledDistance: CGFloat = 0
     @State private var selectedYear: Int? = nil
     @State private var selectedMonth: Int? = nil
 
@@ -101,78 +102,85 @@ struct ChargesTabView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    if !store.charges.isEmpty {
-                        yearMonthFilterBar
-                    }
-                    summaryCard
-                    if filteredCharges.isEmpty {
-                        VStack(spacing: 8) {
-                            Text("该时段暂无充电记录")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(TetePalette.textPrimary)
-                            Button("查看全部记录") {
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    selectedYear = nil
-                                    selectedMonth = nil
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        UnifiedTabHeaderRow(title: "充电记录") {
+                            EmptyView()
+                        } trailing: {
+                            Button {
+                                #if os(iOS)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                showTariffSettingsSheet = true
+                            } label: {
+                                UnifiedHeaderCapsuleLabel(icon: "yensign.circle.fill", title: "电价设置")
+                            }
+                            .buttonStyle(PressableScaleStyle())
+                        }
+
+                        if !store.charges.isEmpty {
+                            yearMonthFilterBar
+                        }
+                        summaryCard
+                        if filteredCharges.isEmpty {
+                            VStack(spacing: 8) {
+                                Text("该时段暂无充电记录")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                Button("查看全部记录") {
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        selectedYear = nil
+                                        selectedMonth = nil
+                                    }
+                                }
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(TetePalette.accent)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(24)
+                            .surfaceCard(padding: 16)
+                        } else {
+                            LazyVStack(spacing: 12) {
+                                ForEach(filteredCharges) { chg in
+                                    NavigationLink {
+                                        ChargeDetailView(charge: chg)
+                                    } label: {
+                                        chargeCard(chg)
+                                    }
+                                    .buttonStyle(PressableScaleStyle())
                                 }
                             }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(TetePalette.accent)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(24)
-                        .surfaceCard(padding: 16)
-                    } else {
-                        LazyVStack(spacing: 12) {
-                            ForEach(filteredCharges) { chg in
-                                NavigationLink {
-                                    ChargeDetailView(charge: chg)
-                                } label: {
-                                    chargeCard(chg)
-                                }
-                                .buttonStyle(PressableScaleStyle())
-                            }
                         }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
-            }
-            .background(TetePalette.canvas.ignoresSafeArea())
-            .navigationTitle("充电记录")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
+                .background(TetePalette.canvas.ignoresSafeArea())
+                .refreshable {
+                    await store.refreshAll()
+                }
+
+                PinnedCollapsedTabBar(title: "充电记录", scrolledDistance: scrolledDistance) {
                     Button {
                         #if os(iOS)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         #endif
                         showTariffSettingsSheet = true
                     } label: {
-                        HStack(spacing: 4.5) {
-                            Image(systemName: "yensign.circle.fill")
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Text("电价设置")
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .foregroundStyle(TetePalette.accent)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(TetePalette.accentSoft, in: Capsule())
+                        UnifiedHeaderCapsuleLabel(icon: "yensign.circle.fill", title: "电价设置", compact: true)
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $editingChargeForCost) { target in
                 ChargeCostEditorSheet(charge: target)
             }
             .sheet(isPresented: $showTariffSettingsSheet) {
                 ChargingPriceSettingsSheet()
-            }
-            .refreshable {
-                await store.refreshAll()
             }
         }
     }
@@ -508,14 +516,10 @@ struct ChargesTabView: View {
                             .foregroundStyle(
                                 costInfo?.source == .customOverride
                                     ? Color.orange
-                                    : TetePalette.textTertiary
+                                    : TetePalette.accent.opacity(0.78)
                             )
                     }
-                    .foregroundStyle(
-                        costInfo?.source == .customOverride
-                            ? Color.orange
-                            : (costInfo != nil ? TetePalette.textPrimary : TetePalette.textSecondary)
-                    )
+                    .foregroundStyle(costInfo != nil ? TetePalette.accent : TetePalette.textSecondary)
                     .padding(.vertical, 1)
                     .contentShape(Rectangle())
                 }

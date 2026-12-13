@@ -335,6 +335,23 @@ public actor GrafanaClient {
         return try GrafanaDecoder.decodeFirmwareUpdates(from: data, refId: "updates")
     }
 
+    public func fetchRecentStates(config: AppConfiguration, hours: Int = 28) async throws -> [RawVehicleStateInterval] {
+        let cid = config.carID
+        let safeHours = max(24, min(72, hours))
+        let sql = """
+            SELECT state, start_date, COALESCE(end_date, NOW()) AS end_date
+            FROM states
+            WHERE car_id = \(cid)
+              AND COALESCE(end_date, NOW()) >= (NOW() - INTERVAL '\(safeHours) hours')
+            ORDER BY start_date ASC;
+            """
+        let data = try await executeQueries(
+            config: config,
+            queries: [makeQuery(refId: "states", uid: config.datasourceUID, sql: sql)]
+        )
+        return try GrafanaDecoder.decodeVehicleStates(from: data, refId: "states")
+    }
+
     private func makeQuery(refId: String, uid: String, sql: String) -> [String: Any] {
         [
             "refId": refId,

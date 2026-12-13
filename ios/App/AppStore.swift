@@ -34,6 +34,7 @@ final class AppStore: ObservableObject {
     @Published var fsdSummary: FSDSummary?
     @Published var fleetStatus: FleetSetupStatus?
     @Published var firmwareUpdates: [FirmwareUpdateRecord] = []
+    @Published var recentStates: [RawVehicleStateInterval] = []
     @Published var notifications: [DriveFSDNotification] = []
 
     @Published var isLoading = false
@@ -175,6 +176,7 @@ final class AppStore: ObservableObject {
         if let sum = snap.fsdSummary { self.fsdSummary = sum }
         if let flt = snap.fleetStatus { self.fleetStatus = flt }
         if let upds = snap.firmwareUpdates, !upds.isEmpty { self.firmwareUpdates = upds }
+        if let sts = snap.recentStates, !sts.isEmpty { self.recentStates = sts }
     }
 
     private func persistDashboardSnapshot() {
@@ -186,6 +188,7 @@ final class AppStore: ObservableObject {
             fsdSummary: fsdSummary,
             fleetStatus: fleetStatus,
             firmwareUpdates: firmwareUpdates,
+            recentStates: recentStates,
             cachedAt: Date()
         )
         Task.detached(priority: .utility) {
@@ -229,6 +232,7 @@ final class AppStore: ObservableObject {
         async let drvTask = try? grafana.fetchDrives(config: config, limit: 5000)
         async let chgTask = try? grafana.fetchCharges(config: config, limit: 2000)
         async let updTask = try? grafana.fetchFirmwareUpdates(config: config, limit: 60)
+        async let stTask = try? grafana.fetchRecentStates(config: config, hours: 28)
         async let sumTask = try? companion.fetchFSDSummary(config: config)
         async let fltTask = try? companion.fetchFleetStatus(config: config)
         async let ntfTask = try? companion.fetchNotifications(
@@ -236,11 +240,12 @@ final class AppStore: ObservableObject {
             afterID: 0
         )
 
-        let (ov, drv, chg, upd, sum, flt, ntf) = await (ovTask, drvTask, chgTask, updTask, sumTask, fltTask, ntfTask)
+        let (ov, drv, chg, upd, sts, sum, flt, ntf) = await (ovTask, drvTask, chgTask, updTask, stTask, sumTask, fltTask, ntfTask)
         if let ov { self.overview = ov }
         if let drv { self.drives = drv }
         if let chg { self.charges = chg }
         if let upd { self.firmwareUpdates = upd }
+        if let sts { self.recentStates = sts }
         if let sum { self.fsdSummary = sum }
         if let flt { self.fleetStatus = flt }
         if let ntf {

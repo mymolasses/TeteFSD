@@ -243,6 +243,20 @@ public enum GrafanaDecoder {
         }
     }
 
+    public static func decodeVehicleStates(from data: Data, refId: String = "states") throws -> [RawVehicleStateInterval] {
+        let rows = try extractRows(from: data, refId: refId)
+        let now = Date()
+        return rows.compactMap { row in
+            guard let state = asString(row["state"]),
+                  let start = asDate(row["start_date"]) else {
+                return nil
+            }
+            let end = asDate(row["end_date"]) ?? now
+            guard end >= start else { return nil }
+            return RawVehicleStateInterval(state: state, startDate: start, endDate: end)
+        }
+    }
+
     public static func decodeOverview(from data: Data) throws -> VehicleOverview? {
         let posRows = try extractRows(from: data, refId: "pos")
         guard let pos = posRows.first else { return nil }

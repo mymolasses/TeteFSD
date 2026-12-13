@@ -877,4 +877,111 @@ final class TeteFSDCoreTests: XCTestCase {
         )
         XCTAssertEqual(roadOnlyAddr, "武汉市洪山区梨园街道才汇巷18号")
     }
+
+    func testTodayBoardAggregatorComputesDailyEnergyAnd24HourVehicleStateTimeline() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        func dt(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int = 0) -> Date {
+            cal.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+        }
+
+        let now = dt(2026, 12, 13, 12, 42)
+        let ov = VehicleOverview(
+            carName: "Model Y SR",
+            vin: "TEST123456",
+            model: "Model Y",
+            state: "online",
+            stateSince: dt(2026, 12, 13, 0, 10),
+            batteryLevel: 62,
+            ratedRangeKm: 260,
+            odometerKm: 11280,
+            insideTemp: 18,
+            outsideTemp: 11,
+            tpmsFL: 2.8, tpmsFR: 2.8, tpmsRL: 2.8, tpmsRR: 2.9,
+            latitude: 30.58, longitude: 114.27,
+            updatedAt: now,
+            efficiencyWhPerKm: 140.0
+        )
+
+        // Yesterday had 2 drives (24.3 km + 36.8 km = 61.1 km, 118 min), Today has 0 drives yet at 12:42
+        let yDrive1 = DriveRecord(
+            id: 1,
+            startDate: dt(2026, 12, 12, 17, 43),
+            endDate: dt(2026, 12, 12, 18, 23),
+            startAddress: "两湖路",
+            endAddress: "才汇巷",
+            distanceKm: 24.3,
+            durationMin: 40,
+            startSoc: 62,
+            endSoc: 55,
+            speedMaxKmh: 76,
+            fsdKm: 24.2,
+            fsdPercentage: 99.6,
+            startRatedRangeKm: 270.0,
+            endRatedRangeKm: 242.0 // 28.0 km * 0.140 = 3.92 kWh
+        )
+        let yDrive2 = DriveRecord(
+            id: 2,
+            startDate: dt(2026, 12, 12, 20, 35),
+            endDate: dt(2026, 12, 12, 21, 53),
+            startAddress: "才汇巷",
+            endAddress: "两湖路",
+            distanceKm: 36.8,
+            durationMin: 78,
+            startSoc: 53,
+            endSoc: 41,
+            speedMaxKmh: 82,
+            fsdKm: 36.8,
+            fsdPercentage: 100.0,
+            startRatedRangeKm: 235.0,
+            endRatedRangeKm: 185.0 // 50.0 km * 0.140 = 7.00 kWh
+        )
+
+        // Base 24h states: online 12-12 12:00..22:30 -> asleep 22:30..22:41 (11 min!) -> online 22:41..12-13 12:42
+        let rawStates: [RawVehicleStateInterval] = [
+            RawVehicleStateInterval(state: "online", startDate: dt(2026, 12, 12, 12, 0), endDate: dt(2026, 12, 12, 22, 30)),
+            RawVehicleStateInterval(state: "asleep", startDate: dt(2026, 12, 12, 22, 30), endDate: dt(2026, 12, 12, 22, 41)),
+            RawVehicleStateInterval(state: "online", startDate: dt(2026, 12, 12, 22, 41), endDate: now)
+        ]
+
+        // 1. Today Board (dayOffset = 0): 0 drives, 0.0 km, 0 分, 0.0 Wh/km, 0.0 kWh, yet 24h timeline shows 118m driving + 11m asleep + 1311m online!
+        let todayBoard = TodayBoardAggregator.compute(
+            dayOffset: 0,
+            referenceNow: now,
+            calendar: cal,
+            overview: ov,
+            drives: [yDrive2, yDrive1],
+            charges: [],
+            recentStates: rawStates
+        )
+        XCTAssertEqual(todayBoard.driveCount, 0)
+        XCTAssertEqual(todayBoard.totalDistanceKm, 0.0, accuracy: 0.001)
+        XCTAssertEqual(todayBoard.totalDurationMin, 0)
+        XCTAssertEqual(todayBoard.totalEnergyUsedKwh, 0.0, accuracy: 0.001)
+        XCTAssertEqual(todayBoard.avgConsumptionWhPerKm, 0.0, accuracy: 0.001)
+
+        // 24h timeline sum == 86,400s (118 min driving = 7080s, 11 min asleep = 660s, remaining 78660s online)
+        XCTAssertEqual(todayBoard.drivingSec24h, 118.0 * 60.0, accuracy: 1.0)
+        XCTAssertEqual(todayBoard.asleepSec24h, 11.0 * 60.0, accuracy: 1.0)
+        XCTAssertEqual(todayBoard.onlineSec24h, 86_400.0 - (118.0 + 11.0) * 60.0, accuracy: 1.0)
+        XCTAssertEqual(TodayBoardAggregator.formatSecondsChinese(todayBoard.drivingSec24h), "1时58分")
+        XCTAssertEqual(TodayBoardAggregator.formatSecondsChinese(todayBoard.asleepSec24h), "11分")
+
+        // 2. Yesterday Board (dayOffset = -1): 2 drives, 61.1 km, 118 min, 10.92 kWh, ~178.7 Wh/km!
+        let yesterdayBoard = TodayBoardAggregator.compute(
+            dayOffset: -1,
+            referenceNow: now,
+            calendar: cal,
+            overview: ov,
+            drives: [yDrive2, yDrive1],
+            charges: [],
+            recentStates: rawStates
+        )
+        XCTAssertEqual(yesterdayBoard.driveCount, 2)
+        XCTAssertEqual(yesterdayBoard.totalDistanceKm, 61.1, accuracy: 0.01)
+        XCTAssertEqual(yesterdayBoard.totalDurationMin, 118)
+        XCTAssertEqual(yesterdayBoard.totalEnergyUsedKwh, 10.92, accuracy: 0.02)
+        XCTAssertEqual(yesterdayBoard.avgConsumptionWhPerKm, 178.7, accuracy: 0.5)
+        XCTAssertEqual(yesterdayBoard.fsdPercentage ?? 0, (61.0 / 61.1) * 100.0, accuracy: 0.2)
+    }
 }
