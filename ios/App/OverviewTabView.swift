@@ -310,7 +310,8 @@ struct OverviewTabView: View {
     @State private var showFSDBreakdownNote = false
     @State private var mapRecenterTrigger: Int = 0
     @State private var scrolledDistance: CGFloat = 0
-    @State private var boardDayOffset: Int = 0 // 0 = 今日看板, -1 = 昨日看板
+    @State private var boardDayOffset: Int = 0 // 0 = 今日, -1 = 昨日, -N = 任意历史日期
+    @State private var showBoardDatePickerSheet = false
     @State private var showTodayEnergyHint = false
     @State private var show24hStateHint = false
 
@@ -363,6 +364,12 @@ struct OverviewTabView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showBoardDatePickerSheet) {
+                TodayBoardDatePickerSheet(
+                    boardDayOffset: $boardDayOffset,
+                    drives: store.drives
+                )
+            }
         }
     }
 
@@ -579,74 +586,195 @@ struct OverviewTabView: View {
 
     // MARK: - 特特管家同款「今日看板」+「近 24 小时车辆状态」连续时间轴
 
+    private struct ActiveDriveDayInfo {
+        let dayOffset: Int
+        let date: Date
+        let shortLabel: String
+        let driveCount: Int
+        let totalKm: Double
+    }
+
+    private func formatBoardShortDayLabel(offset: Int, date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        switch offset {
+        case 0: return "今日"
+        case -1: return "昨日"
+        case -2: return "前日"
+        default:
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "zh_CN")
+            df.dateFormat = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+                ? "MM月dd日"
+                : "yy/MM/dd"
+            return df.string(from: date)
+        }
+    }
+
+    private func fallbackActiveDriveDay(forCurrentOffset currentOffset: Int, now: Date = Date(), calendar: Calendar = .current) -> ActiveDriveDayInfo? {
+        guard !store.drives.isEmpty else { return nil }
+        let todayStart = calendar.startOfDay(for: now)
+        let currentStart = calendar.date(byAdding: .day, value: currentOffset, to: todayStart) ?? todayStart
+
+        // Group drives by startOfDay descending
+        var buckets: [Date: [DriveRecord]] = [:]
+        for d in store.drives {
+            let day = calendar.startOfDay(for: d.startDate)
+            buckets[day, default: []].append(d)
+        }
+        let sortedDays = buckets.keys.sorted(by: >)
+        // Prefer the nearest active day strictly earlier than currentStart; otherwise fall back to most recent active day overall
+        guard let targetDay = sortedDays.first(where: { $0 < currentStart }) ?? sortedDays.first(where: { $0 != currentStart }),
+              let list = buckets[targetDay] else {
+            return nil
+        }
+        let offset = calendar.dateComponents([.day], from: todayStart, to: targetDay).day ?? -1
+        let short = formatBoardShortDayLabel(offset: offset, date: targetDay, now: now, calendar: calendar)
+        let km = list.map(\.distanceKm).reduce(0, +)
+        return ActiveDriveDayInfo(
+            dayOffset: min(0, offset),
+            date: targetDay,
+            shortLabel: short,
+            driveCount: list.count,
+            totalKm: km
+        )
+    }
+
     private var todayBoardCard: some View {
+        let now = Date()
+        let cal = Calendar.current
+        let targetBoardDate = cal.date(byAdding: .day, value: boardDayOffset, to: now) ?? now
+        let shortDayLabel = formatBoardShortDayLabel(offset: boardDayOffset, date: targetBoardDate, now: now, calendar: cal)
+        let boardTitleText = "\(shortDayLabel)看板"
+
         let board = TodayBoardAggregator.compute(
             dayOffset: boardDayOffset,
-            referenceNow: Date(),
-            calendar: .current,
+            referenceNow: now,
+            calendar: cal,
             overview: store.overview,
             drives: store.drives,
             charges: store.charges,
             recentStates: store.recentStates
         )
-        let isYesterday = (boardDayOffset == -1)
         let tealAccent = Color(red: 13/255, green: 180/255, blue: 185/255)
         let currentStateText = store.overview?.stateLabelChinese ?? "在线"
         let currentStateColor = statusDotColor(store.overview?.state)
+        let canStepForward = (boardDayOffset < 0)
 
         return VStack(alignment: .leading, spacing: 14) {
-            // 1. Header Row: Unified 22×22 Teal Badge + 今日看板/昨日看板 + 驾驶 X 次 + Day Switch Circle Button
-            HStack(alignment: .center, spacing: 8) {
-                OverviewSectionTitleLabel(title: isYesterday ? "昨日看板" : "今日看板") {
-                    ZStack {
-                        Circle()
-                            .fill(tealAccent.opacity(0.15))
-                        Image(systemName: "chart.bar.xaxis")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(tealAccent)
-                    }
-                }
-
-                Spacer(minLength: 6)
-
-                HStack(alignment: .center, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3.5) {
-                        Image(systemName: "car.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(TetePalette.textTertiary)
-                        Text("驾驶")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(TetePalette.textSecondary)
-                        Text("\(board.driveCount)")
-                            .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(TetePalette.textPrimary)
-                        Text("次")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
-
-                    Button {
-                        #if os(iOS)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            boardDayOffset = (boardDayOffset == 0) ? -1 : 0
-                        }
-                    } label: {
+            // 1. Header Row: Unified 22×22 Teal Badge + 动态日期看板标题 (+ 回今日) + 驾驶 X 次 + [ ‹ | 📅 | › ] 日期切换胶囊
+            HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
+                    OverviewSectionTitleLabel(title: boardTitleText) {
                         ZStack {
                             Circle()
-                                .fill(tealAccent.opacity(0.14))
-                                .frame(width: 28, height: 28)
-                                .overlay(
-                                    Circle().stroke(tealAccent.opacity(0.55), lineWidth: 1)
-                                )
-                            Image(systemName: "square.on.square")
-                                .font(.system(size: 12, weight: .semibold))
+                                .fill(tealAccent.opacity(0.15))
+                            Image(systemName: "chart.bar.xaxis")
+                                .font(.system(size: 11.5, weight: .bold))
                                 .foregroundStyle(tealAccent)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isYesterday ? "切换回今日看板" : "查看昨日看板")
+
+                    if boardDayOffset < 0 {
+                        Button {
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                boardDayOffset = 0
+                            }
+                        } label: {
+                            Text("回今日")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(tealAccent)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2.5)
+                                .background(tealAccent.opacity(0.13), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(alignment: .center, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("驾驶")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Text("\(board.driveCount)")
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                        Text("次")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    // Unmistakable Date Stepper + Calendar Picker Capsule (replaces copy-looking square.on.square!)
+                    HStack(spacing: 0) {
+                        Button {
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                boardDayOffset -= 1
+                            }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(tealAccent)
+                                .frame(width: 26, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("前一天看板")
+
+                        Rectangle()
+                            .fill(tealAccent.opacity(0.25))
+                            .frame(width: 0.8, height: 14)
+
+                        Button {
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            showBoardDatePickerSheet = true
+                        } label: {
+                            Image(systemName: "calendar")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(tealAccent)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("选择看板日期")
+
+                        Rectangle()
+                            .fill(tealAccent.opacity(0.25))
+                            .frame(width: 0.8, height: 14)
+
+                        Button {
+                            guard canStepForward else { return }
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                boardDayOffset = min(0, boardDayOffset + 1)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(canStepForward ? tealAccent : TetePalette.textTertiary.opacity(0.45))
+                                .frame(width: 26, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canStepForward)
+                        .accessibilityLabel("后一天看板")
+                    }
+                    .background(tealAccent.opacity(0.12), in: Capsule())
+                    .overlay(
+                        Capsule().stroke(tealAccent.opacity(0.42), lineWidth: 0.9)
+                    )
                 }
             }
 
@@ -690,7 +818,7 @@ struct OverviewTabView: View {
             }
 
             if showTodayEnergyHint {
-                Text("说明：耗电量与能耗依据 TeslaMate 行程起止表显额定续航差值 × 车型基准效率系数换算；点击右上角双卡图标可一键切换查看今日 / 昨日看板。")
+                Text("说明：耗电量与能耗依据 TeslaMate 行程起止表显额定续航差值 × 车型基准效率系数换算；右上角可通过「‹ / 日历 / ›」切换任意日期或一键跳至最近有行程的日期。")
                     .font(.system(size: 11))
                     .foregroundStyle(TetePalette.textSecondary)
                     .lineSpacing(2)
@@ -699,29 +827,78 @@ struct OverviewTabView: View {
                     .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
 
-            if board.driveCount > 0, let dayPct = board.fsdPercentage {
+            if board.driveCount > 0 {
                 NavigationLink {
-                    MultiDriveSummaryView(initialPreset: .daily)
+                    MultiDriveSummaryView(
+                        initialPreset: .daily,
+                        initialDailyAnchor: targetBoardDate
+                    )
                 } label: {
                     HStack(spacing: 6) {
-                        TeslaFSDSteeringWheelIcon(size: 14)
-                        Text(String(format: "%@ FSD 智驾 %.1f km（占比 %.1f%%）", isYesterday ? "昨日" : "今日", board.fsdDistanceKm, dayPct))
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(TetePalette.accent)
-                        Spacer()
-                        if !isYesterday {
-                            HStack(spacing: 2) {
-                                Text("今日轨迹")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9.5, weight: .bold))
-                            }
-                            .foregroundStyle(TetePalette.accent)
+                        if let dayPct = board.fsdPercentage {
+                            TeslaFSDSteeringWheelIcon(size: 14)
+                            Text(String(format: "%@ FSD 智驾 %.1f km（占比 %.1f%%）", shortDayLabel, board.fsdDistanceKm, dayPct))
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(TetePalette.accent)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        } else {
+                            Image(systemName: "road.lanes")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(TetePalette.accent)
+                            Text(String(format: "%@共行驶 %d 段 · %.1f km", shortDayLabel, board.driveCount, board.totalDistanceKm))
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(TetePalette.accent)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 2) {
+                            Text("\(boardDayOffset == 0 ? "今日" : (boardDayOffset == -1 ? "昨日" : "当日"))轨迹")
+                                .font(.system(size: 11, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6.5)
                     .background(TetePalette.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else if let fallbackDay = fallbackActiveDriveDay(forCurrentOffset: boardDayOffset, now: now, calendar: cal) {
+                Button {
+                    #if os(iOS)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        boardDayOffset = fallbackDay.dayOffset
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "calendar.badge.clock")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(tealAccent)
+                        Text("\(shortDayLabel)未出行")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(TetePalette.textSecondary)
+                        Spacer(minLength: 4)
+                        HStack(spacing: 2.5) {
+                            Text(String(format: "跳至%@（%d段·%.1fkm）", fallbackDay.shortLabel, fallbackDay.driveCount, fallbackDay.totalKm))
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(tealAccent)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6.5)
+                    .background(tealAccent.opacity(0.11), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -1631,6 +1808,158 @@ struct OverviewTabView: View {
         case "driving": return TetePalette.accent
         case "charging", "online": return TetePalette.emerald
         default: return TetePalette.textSecondary
+        }
+    }
+}
+
+private struct TodayBoardDatePickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var boardDayOffset: Int
+    let drives: [DriveRecord]
+
+    @State private var pickedDate: Date = Date()
+
+    private struct ActiveDayChip: Identifiable {
+        let offset: Int
+        let date: Date
+        let label: String
+        let count: Int
+        let km: Double
+        var id: Int { offset }
+    }
+
+    private var recentActiveDays: [ActiveDayChip] {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        var buckets: [Date: [DriveRecord]] = [:]
+        for d in drives {
+            buckets[cal.startOfDay(for: d.startDate), default: []].append(d)
+        }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "MM月dd日"
+
+        return buckets.keys.sorted(by: >).prefix(8).map { day in
+            let off = min(0, cal.dateComponents([.day], from: todayStart, to: day).day ?? 0)
+            let list = buckets[day] ?? []
+            let prefix: String
+            switch off {
+            case 0: prefix = "今日"
+            case -1: prefix = "昨日"
+            case -2: prefix = "前日"
+            default: prefix = df.string(from: day)
+            }
+            return ActiveDayChip(
+                offset: off,
+                date: day,
+                label: prefix,
+                count: list.count,
+                km: list.map(\.distanceKm).reduce(0, +)
+            )
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !recentActiveDays.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("最近有行程的日期（一键直达）")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(TetePalette.textSecondary)
+
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                                ForEach(recentActiveDays) { item in
+                                    let isSel = (boardDayOffset == item.offset)
+                                    Button {
+                                        #if os(iOS)
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        #endif
+                                        boardDayOffset = item.offset
+                                        dismiss()
+                                    } label: {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(item.label)
+                                                    .font(.system(size: 13, weight: .bold))
+                                                    .foregroundStyle(isSel ? Color.white : TetePalette.textPrimary)
+                                                Text(String(format: "%d 段 · %.1f km", item.count, item.km))
+                                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                                    .foregroundStyle(isSel ? Color.white.opacity(0.88) : TetePalette.textSecondary)
+                                            }
+                                            Spacer()
+                                            Image(systemName: isSel ? "checkmark.circle.fill" : "chevron.right")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(isSel ? Color.white : TetePalette.textTertiary)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            isSel ? TetePalette.accent : TetePalette.subtle,
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .surfaceCard(padding: 14)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("按日历自选任意日期")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(TetePalette.textSecondary)
+
+                        DatePicker(
+                            "看板日期",
+                            selection: $pickedDate,
+                            in: ...Date(),
+                            displayedComponents: .date
+                        )
+                        .datePickerStyle(.graphical)
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                        .onChange(of: pickedDate) { newDate in
+                            let cal = Calendar.current
+                            let todayStart = cal.startOfDay(for: Date())
+                            let targetStart = cal.startOfDay(for: newDate)
+                            let off = min(0, cal.dateComponents([.day], from: todayStart, to: targetStart).day ?? 0)
+                            if off != boardDayOffset {
+                                boardDayOffset = off
+                                dismiss()
+                            }
+                        }
+                    }
+                    .surfaceCard(padding: 14)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(TetePalette.canvas.ignoresSafeArea())
+            .navigationTitle("切换看板日期")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if boardDayOffset != 0 {
+                        Button("回到今日") {
+                            boardDayOffset = 0
+                            dismiss()
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        dismiss()
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                }
+            }
+            .onAppear {
+                let cal = Calendar.current
+                pickedDate = cal.date(byAdding: .day, value: boardDayOffset, to: Date()) ?? Date()
+            }
         }
     }
 }

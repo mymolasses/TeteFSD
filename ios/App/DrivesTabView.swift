@@ -496,12 +496,22 @@ struct DrivesTabView: View {
 struct DriveRowCard: View {
     @EnvironmentObject var store: AppStore
     let drive: DriveRecord
+    var rendersCardChrome: Bool = true
 
     private var era: DriveFSDEra {
         drive.fsdEra(activatedAt: store.fsdActivatedAt, telemetryEnabledAt: store.telemetryEnabledAt)
     }
 
     var body: some View {
+        if rendersCardChrome {
+            cardContent
+                .surfaceCard(padding: 16)
+        } else {
+            cardContent
+        }
+    }
+
+    private var cardContent: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .center) {
                 Text("\(drive.startDate.formatted(.dateTime.month().day().hour().minute())) · \(drive.durationMin) 分钟")
@@ -580,7 +590,6 @@ struct DriveRowCard: View {
                 .frame(height: 4.5)
             }
         }
-        .surfaceCard(padding: 16)
     }
 
     @ViewBuilder

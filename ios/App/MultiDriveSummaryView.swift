@@ -56,6 +56,7 @@ struct MultiDriveSummaryView: View {
 
     init(
         initialPreset: MultiDriveQuickRange = .last7Days,
+        initialDailyAnchor: Date? = nil,
         customStart: Date? = nil,
         customEnd: Date? = nil
     ) {
@@ -67,9 +68,10 @@ struct MultiDriveSummaryView: View {
             _startDate = State(initialValue: min(customStart, customEnd))
             _endDate = State(initialValue: max(customStart, customEnd))
         } else {
-            let win = initialPreset.resolveWindow(referenceNow: now, dailyAnchor: now, calendar: cal)
+            let anchor = initialDailyAnchor ?? now
+            let win = initialPreset.resolveWindow(referenceNow: now, dailyAnchor: anchor, calendar: cal)
             _quickRange = State(initialValue: initialPreset)
-            _dailyAnchorDate = State(initialValue: now)
+            _dailyAnchorDate = State(initialValue: anchor)
             _startDate = State(initialValue: win.start)
             _endDate = State(initialValue: win.end)
         }
@@ -78,6 +80,9 @@ struct MultiDriveSummaryView: View {
 
     private var effectiveScope: MultiDriveScopeFilter {
         if store.fsdActivatedAt == nil && scopeFilter == .postActivation {
+            return .allInRange
+        }
+        if let act = store.fsdActivatedAt, scopeFilter == .postActivation, endDate < act {
             return .allInRange
         }
         return scopeFilter
@@ -933,16 +938,22 @@ struct MultiDriveSummaryView: View {
 
             LazyVStack(spacing: 12) {
                 ForEach(list) { drive in
-                    VStack(spacing: 0) {
+                    let hasTrack = (trackCache[drive.id]?.count ?? 0) >= 2
+                    let isFocused = (highlightedDriveID == drive.id)
+
+                    VStack(alignment: .leading, spacing: 11) {
                         NavigationLink {
                             DriveDetailView(drive: drive)
                         } label: {
-                            DriveRowCard(drive: drive)
+                            DriveRowCard(drive: drive, rendersCardChrome: false)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(PressableScaleStyle())
-                        .overlay(alignment: .bottomLeading) {
-                            if trackCache[drive.id]?.count ?? 0 >= 2 {
-                                let isFocused = (highlightedDriveID == drive.id)
+
+                        if hasTrack {
+                            Divider().overlay(TetePalette.hairline)
+
+                            HStack(alignment: .center, spacing: 8) {
                                 Button {
                                     #if os(iOS)
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -952,23 +963,37 @@ struct MultiDriveSummaryView: View {
                                         scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
                                     }
                                 } label: {
-                                    HStack(spacing: 3) {
+                                    HStack(spacing: 4) {
                                         Image(systemName: isFocused ? "eye.fill" : "location.magnifyingglass")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                        Text(isFocused ? "地图高亮中" : "地图定位")
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .font(.system(size: 10, weight: .bold))
+                                        Text(isFocused ? "地图高亮中 · 再点取消" : "地图定位")
+                                            .font(.system(size: 11, weight: .semibold))
                                     }
                                     .foregroundStyle(isFocused ? Color.white : TetePalette.accent)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
+                                    .padding(.horizontal, 9.5)
+                                    .padding(.vertical, 4.5)
                                     .background(isFocused ? TetePalette.accent : TetePalette.accentSoft, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .padding(.leading, 14)
-                                .padding(.bottom, 10)
+
+                                Spacer()
+
+                                NavigationLink {
+                                    DriveDetailView(drive: drive)
+                                } label: {
+                                    HStack(spacing: 2.5) {
+                                        Text("行程详情")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
+                    .surfaceCard(padding: 16)
                 }
             }
         }
