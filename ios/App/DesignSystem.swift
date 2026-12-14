@@ -25,7 +25,157 @@ public enum AppThemeMode: String, CaseIterable, Identifiable {
         case .dark: return .dark
         }
     }
+
+    /// Maps in-app theme mode + system Dark Mode state to iOS alternate AppIcon (`nil` = Light C primary, `"AppIconDark"` = Dark B2).
+    public func desiredAlternateIconName(systemIsDark: Bool) -> String? {
+        switch self {
+        case .system: return systemIsDark ? "AppIconDark" : nil
+        case .light: return nil
+        case .dark: return "AppIconDark"
+        }
+    }
 }
+
+#if os(iOS)
+@MainActor
+enum AppIconThemeManager {
+    static let syncWithThemeStorageKey = "tetefsd.syncAppIconWithTheme"
+
+    static var currentAlternateIconName: String? {
+        guard UIApplication.shared.supportsAlternateIcons else { return nil }
+        return UIApplication.shared.alternateIconName
+    }
+
+    static var isSystemDarkMode: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let scene = scenes.first {
+            return scene.screen.traitCollection.userInterfaceStyle == .dark
+        }
+        return UIScreen.main.traitCollection.userInterfaceStyle == .dark
+    }
+
+    static func apply(for mode: AppThemeMode, systemIsDark: Bool? = nil, onApplied: ((String?) -> Void)? = nil, onError: ((String) -> Void)? = nil) {
+        let dark = systemIsDark ?? isSystemDarkMode
+        apply(alternateName: mode.desiredAlternateIconName(systemIsDark: dark), onApplied: onApplied, onError: onError)
+    }
+
+    static func apply(alternateName: String?, onApplied: ((String?) -> Void)? = nil, onError: ((String) -> Void)? = nil) {
+        guard UIApplication.shared.supportsAlternateIcons else { return }
+        guard UIApplication.shared.alternateIconName != alternateName else {
+            onApplied?(alternateName)
+            return
+        }
+        UIApplication.shared.setAlternateIconName(alternateName) { error in
+            DispatchQueue.main.async {
+                if let error {
+                    onError?(error.localizedDescription)
+                } else {
+                    onApplied?(alternateName)
+                }
+            }
+        }
+    }
+}
+
+/// Miniature vector replica of the Light (C) / Dark (B2) FSD Steering Wheel App Icon for Settings preview.
+struct FSDAppIconMiniPreview: View {
+    let isDark: Bool
+    var size: CGFloat = 32
+    var isSelected: Bool = false
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let w = min(canvasSize.width, canvasSize.height)
+            let rect = CGRect(x: 0, y: 0, width: w, height: w)
+            let corner = w * 0.2237
+            let squircle = Path(roundedRect: rect, cornerRadius: corner, style: .continuous)
+
+            if isDark {
+                context.fill(
+                    squircle,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color(red: 26/255, green: 28/255, blue: 33/255),
+                            Color(red: 8/255, green: 9/255, blue: 12/255)
+                        ]),
+                        startPoint: CGPoint(x: w * 0.5, y: 0),
+                        endPoint: CGPoint(x: w * 0.5, y: w)
+                    )
+                )
+            } else {
+                context.fill(
+                    squircle,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            Color.white,
+                            Color(red: 235/255, green: 241/255, blue: 250/255)
+                        ]),
+                        startPoint: CGPoint(x: w * 0.5, y: 0),
+                        endPoint: CGPoint(x: w * 0.5, y: w)
+                    )
+                )
+            }
+
+            let cx = w * 0.5
+            let cy = w * 0.5
+            let R = w * (318.0 / 1024.0)
+            let rIn = 0.785 * R
+            func p(_ ux: CGFloat, _ uy: CGFloat) -> CGPoint {
+                CGPoint(x: cx + ux * R, y: cy + uy * R)
+            }
+
+            var wheel = Path()
+            wheel.addEllipse(in: CGRect(x: cx - R, y: cy - R, width: R * 2, height: R * 2))
+
+            var topWin = Path()
+            topWin.addArc(center: CGPoint(x: cx, y: cy), radius: rIn, startAngle: .degrees(-153), endAngle: .degrees(-27), clockwise: false)
+            topWin.addQuadCurve(to: p(0.6373, -0.2550), control: p(0.7511, -0.2550))
+            topWin.addQuadCurve(to: p(-0.6373, -0.2550), control: p(0.0, -0.2760))
+            topWin.addQuadCurve(to: p(-0.6994, -0.3564), control: p(-0.7511, -0.2550))
+            topWin.closeSubpath()
+            wheel.addPath(topWin)
+
+            var rightKid = Path()
+            rightKid.addArc(center: CGPoint(x: cx, y: cy), radius: rIn, startAngle: .degrees(16), endAngle: .degrees(69), clockwise: false)
+            rightKid.addQuadCurve(to: p(0.1550, 0.6461), control: p(0.1550, 0.7814))
+            rightKid.addCurve(to: p(0.6782, 0.1150), control1: p(0.1550, 0.3650), control2: p(0.3950, 0.1150))
+            rightKid.addQuadCurve(to: p(0.7546, 0.2164), control: p(0.7837, 0.1150))
+            rightKid.closeSubpath()
+            wheel.addPath(rightKid)
+
+            var leftKid = Path()
+            leftKid.addArc(center: CGPoint(x: cx, y: cy), radius: rIn, startAngle: .degrees(111), endAngle: .degrees(164), clockwise: false)
+            leftKid.addQuadCurve(to: p(-0.6782, 0.1150), control: p(-0.7837, 0.1150))
+            leftKid.addCurve(to: p(-0.1550, 0.6461), control1: p(-0.3950, 0.1150), control2: p(-0.1550, 0.3650))
+            leftKid.addQuadCurve(to: p(-0.2813, 0.7329), control: p(-0.1550, 0.7814))
+            leftKid.closeSubpath()
+            wheel.addPath(leftKid)
+
+            let holeR = 0.192 * R
+            let holeC = p(0.0, 0.088)
+            wheel.addEllipse(in: CGRect(x: holeC.x - holeR, y: holeC.y - holeR, width: holeR * 2, height: holeR * 2))
+
+            let wheelFill: GraphicsContext.Shading = isDark
+                ? .color(.white)
+                : .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 59/255, green: 138/255, blue: 255/255),
+                        Color(red: 26/255, green: 73/255, blue: 208/255)
+                    ]),
+                    startPoint: CGPoint(x: cx, y: cy - R),
+                    endPoint: CGPoint(x: cx, y: cy + R)
+                )
+            context.fill(wheel, with: wheelFill, style: FillStyle(eoFill: true))
+        }
+        .frame(width: size, height: size)
+        .overlay(
+            RoundedRectangle(cornerRadius: size * 0.2237, style: .continuous)
+                .stroke(isSelected ? TetePalette.accent : Color.primary.opacity(0.14), lineWidth: isSelected ? 2 : 0.8)
+        )
+        .shadow(color: Color.black.opacity(0.10), radius: 3, x: 0, y: 1.5)
+    }
+}
+#endif
 
 #if os(iOS)
 enum TetePalette {

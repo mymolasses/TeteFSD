@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.3-b33.ipa`、`TeteFSD-v1.9.2-b32.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.4-b34.ipa`、`TeteFSD-v1.9.3-b33.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,9 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.9.4` (Build 34)**：
+  - **全新现代极简 FSD 智驾方向盘日夜双主题图标**：以真实特斯拉 FSD 智驾方向盘为核心比例进行 `4096×4096` 矢量超采样重绘——白昼版采用 **「苹果陶瓷霜白底 + 智驾电光蓝方向盘」**，暗夜版采用 **「1:1 等大对称曜石纯黑底 + 纯白方向盘」**；
+  - **支持 iOS 18 / iOS 26 桌面无感日夜切换 & App 外观联动换标**：原生内置双外观 `Assets.xcassets` 动态图标目录（在「跟随系统」模式下随手机深浅色桌面无弹窗自动切换），并在「设置 → 外观、桌面图标与车辆名称」中支持切换「纯净白昼 / 曜石暗夜」时同步更换桌面图标。
 - **`v1.9.3` (Build 33)**：
   - **精简首页「最近一次行程」标题与今日汇总胶囊**：将过长易截断的「今日出行与最近行程」精简为与下方补能卡对称的 **「最近一次行程」**，右上角收敛为单行防折行的 **`今日X段 · X.Xkm ›`** 快捷跳转胶囊（点击直达行程列表），彻底告别标题截断与胶囊 `km` 折行；
   - **精简最近单程时间、时长与均速文案**：统一采用紧凑的 **`MM/dd HH:mm · XX分 · 均速XXkm/h`** 格式与精简 `FSD 100%` 徽标，彻底消除 `均速 16 k...` 截断。

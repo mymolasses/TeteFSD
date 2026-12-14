@@ -7,6 +7,7 @@ struct SettingsTabView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.openURL) private var openURL
     @AppStorage("tetefsd.themeMode") private var themeModeRaw: String = AppThemeMode.system.rawValue
+    @AppStorage("tetefsd.syncAppIconWithTheme") private var syncAppIconWithTheme: Bool = true
     @AppStorage(DashcamExportFormatSpec.containerStorageKey) private var exportContainerRaw: String = DashcamExportContainer.mp4.rawValue
     @AppStorage(DashcamExportFormatSpec.codecStorageKey) private var exportCodecRaw: String = DashcamExportCodec.h264.rawValue
     @AppStorage(DashcamExportFormatSpec.resolutionStorageKey) private var exportResolutionRaw: String = DashcamExportResolution.hd1080p.rawValue
@@ -28,6 +29,7 @@ struct SettingsTabView: View {
     @State private var showChangelogSheet = false
     @State private var pendingScrollTarget: String? = nil
     @State private var scrolledDistance: CGFloat = 0
+    @State private var currentAltIconName: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -92,7 +94,12 @@ struct SettingsTabView: View {
             .sheet(isPresented: $showChangelogSheet) {
                 AppChangelogSheet(currentVersionLabel: appVersionLabel)
             }
-            .onAppear(perform: syncFromFleetStatus)
+            .onAppear {
+                syncFromFleetStatus()
+                #if os(iOS)
+                currentAltIconName = AppIconThemeManager.currentAlternateIconName
+                #endif
+            }
             .onChange(of: store.fleetStatus) { _ in
                 syncFromFleetStatus()
             }
@@ -100,8 +107,9 @@ struct SettingsTabView: View {
     }
 
     private var themeCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("外观与车辆名称")
+        let currentMode = AppThemeMode(rawValue: themeModeRaw) ?? .system
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("外观、桌面图标与车辆名称")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(TetePalette.textPrimary)
 
@@ -109,9 +117,21 @@ struct SettingsTabView: View {
                 ForEach(AppThemeMode.allCases) { mode in
                     let selected = (themeModeRaw == mode.rawValue)
                     Button {
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
                         withAnimation(.easeOut(duration: 0.22)) {
                             themeModeRaw = mode.rawValue
                         }
+                        #if os(iOS)
+                        if syncAppIconWithTheme {
+                            AppIconThemeManager.apply(for: mode, onApplied: { name in
+                                currentAltIconName = name
+                            }, onError: { err in
+                                store.showToast("切换桌面图标失败：\(err)", isError: true)
+                            })
+                        }
+                        #endif
                     } label: {
                         Text(mode.title)
                             .font(.system(size: 13, weight: .semibold))
@@ -132,6 +152,75 @@ struct SettingsTabView: View {
             }
             .padding(4)
             .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+            #if os(iOS)
+            HStack(alignment: .center, spacing: 10) {
+                HStack(spacing: 7) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        AppIconThemeManager.apply(alternateName: nil, onApplied: { name in
+                            currentAltIconName = name
+                        }, onError: { err in
+                            store.showToast("切换桌面图标失败：\(err)", isError: true)
+                        })
+                    } label: {
+                        FSDAppIconMiniPreview(
+                            isDark: false,
+                            size: 32,
+                            isSelected: currentAltIconName == nil
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        AppIconThemeManager.apply(alternateName: "AppIconDark", onApplied: { name in
+                            currentAltIconName = name
+                        }, onError: { err in
+                            store.showToast("切换桌面图标失败：\(err)", isError: true)
+                        })
+                    } label: {
+                        FSDAppIconMiniPreview(
+                            isDark: true,
+                            size: 32,
+                            isSelected: currentAltIconName == "AppIconDark"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text("桌面图标随主题联动")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(TetePalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Text("跟随系统自动日夜 · 切主题同步换标")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Toggle("", isOn: $syncAppIconWithTheme)
+                    .labelsHidden()
+                    .tint(TetePalette.accent)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(TetePalette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onChange(of: syncAppIconWithTheme) { enabled in
+                if enabled {
+                    let mode = AppThemeMode(rawValue: themeModeRaw) ?? .system
+                    AppIconThemeManager.apply(for: mode, onApplied: { name in
+                        currentAltIconName = name
+                    }, onError: { err in
+                        store.showToast("切换桌面图标失败：\(err)", isError: true)
+                    })
+                }
+            }
+            #endif
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -541,8 +630,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.8.7"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "27"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.4"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "34"
         return "v\(ver) (Build \(build))"
     }
 
@@ -1170,10 +1259,20 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.4",
+            build: "Build 34",
+            subtitle: "全新现代极简 FSD 智驾方向盘双主题桌面图标 · 支持随系统日夜与 App 外观联动切换",
+            isLatest: true,
+            highlights: [
+                "全新设计现代极简 FSD 智驾方向盘图标（4096×4096 矢量超采样）：白昼版采用「苹果陶瓷霜白底 + 电光蓝精雕方向盘」，暗夜版采用「1:1 等大对称曜石纯黑底 + 纯白方向盘」，日夜切换零位移跳动。",
+                "支持双重主题图标切换：适配 iOS 18 / iOS 26 原生双外观桌面图标（跟随系统深浅色桌面无感自动切换），并在「设置 → 外观、桌面图标与车辆名称」中支持随白昼/暗夜主题联动或点选切换桌面图标。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.9.3",
             build: "Build 33",
             subtitle: "精简首页「最近一次行程」标题、今日胶囊与单程摘要 · 彻底消除文字截断与折行",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "精简首页「最近一次行程」标题与今日胶囊：将过长的 9 字标题精简为与下方对称的「最近一次行程」，右上角升级为单行不折行的「今日X段 · X.Xkm ›」快捷跳转胶囊（去除与上方今日看板重复的 FSD% 叠加），标题与胶囊均 100% 完整展示。",
                 "优化最近行程单程时间与均速排版：统一精简为「MM/dd HH:mm · XX分 · 均速XXkm/h」与紧凑「FSD 100%」徽标，彻底消除「均速 16 k...」尾部截断。"

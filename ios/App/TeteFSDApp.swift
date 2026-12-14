@@ -10,7 +10,9 @@ import BackgroundTasks
 struct TeteFSDApp: App {
     @StateObject private var store = AppStore()
     @AppStorage("tetefsd.themeMode") private var themeModeRaw: String = AppThemeMode.system.rawValue
+    @AppStorage("tetefsd.syncAppIconWithTheme") private var syncAppIconWithTheme: Bool = true
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var systemColorScheme
 
     private var themeMode: AppThemeMode {
         AppThemeMode(rawValue: themeModeRaw) ?? .system
@@ -68,7 +70,17 @@ struct TeteFSDApp: App {
                 store.handleEnteringBackground()
             } else if newPhase == .active {
                 store.startSSEListener()
+                if syncAppIconWithTheme {
+                    AppIconThemeManager.apply(for: themeMode, systemIsDark: systemColorScheme == .dark)
+                }
                 Task { await store.refreshAll() }
+            }
+            #endif
+        }
+        .onChange(of: systemColorScheme) { newScheme in
+            #if os(iOS)
+            if scenePhase == .active && syncAppIconWithTheme && themeMode == .system {
+                AppIconThemeManager.apply(for: .system, systemIsDark: newScheme == .dark)
             }
             #endif
         }
