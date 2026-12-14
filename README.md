@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.2-b32.ipa`、`TeteFSD-v1.9.1-b31.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.3-b33.ipa`、`TeteFSD-v1.9.2-b32.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,9 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.9.3` (Build 33)**：
+  - **精简首页「最近一次行程」标题与今日汇总胶囊**：将过长易截断的「今日出行与最近行程」精简为与下方补能卡对称的 **「最近一次行程」**，右上角收敛为单行防折行的 **`今日X段 · X.Xkm ›`** 快捷跳转胶囊（点击直达行程列表），彻底告别标题截断与胶囊 `km` 折行；
+  - **精简最近单程时间、时长与均速文案**：统一采用紧凑的 **`MM/dd HH:mm · XX分 · 均速XXkm/h`** 格式与精简 `FSD 100%` 徽标，彻底消除 `均速 16 k...` 截断。
 - **`v1.9.2` (Build 32)**：
   - **地图左上角精简为单胶囊按钮零延迟切换**：将左上角双按钮合并为单个清爽的 `FSD着色 ⇄ 车速着色` 胶囊按钮，同时完整保留 `34pt` 热区、`highPriorityGesture` 高优先级防吞点击与 `MKOverlayRenderer` 原位重绘，点一次立刻顺滑切换且绝不遮挡地图；
   - **修复多段汇总「区间每日里程与 FSD 分布」X 轴日期截断问题**：升级为与智驾统计页一致的横向可滑动防截断交互式堆叠柱状图（每列 `≥46pt` 完整展示 `11/21`、`12/12` 等日期与月份辅助行、自动定位最新日期、支持点选任意柱体查看当日里程与 FSD 占比），彻底告别 `11... / 1...` 截断。

@@ -1170,10 +1170,20 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.3",
+            build: "Build 33",
+            subtitle: "精简首页「最近一次行程」标题、今日胶囊与单程摘要 · 彻底消除文字截断与折行",
+            isLatest: true,
+            highlights: [
+                "精简首页「最近一次行程」标题与今日胶囊：将过长的 9 字标题精简为与下方对称的「最近一次行程」，右上角升级为单行不折行的「今日X段 · X.Xkm ›」快捷跳转胶囊（去除与上方今日看板重复的 FSD% 叠加），标题与胶囊均 100% 完整展示。",
+                "优化最近行程单程时间与均速排版：统一精简为「MM/dd HH:mm · XX分 · 均速XXkm/h」与紧凑「FSD 100%」徽标，彻底消除「均速 16 k...」尾部截断。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.9.2",
             build: "Build 32",
             subtitle: "地图左上角精简为单按钮零延迟切换 · 多段汇总每日分布图 X 轴防截断滑动重构",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "地图左上角精简为单按钮秒切：将左上角两个并列着色按钮收敛为单个紧凑胶囊（FSD着色 ⇄ 车速着色），保留高优先级防吞点击与 GPU 原位重绘，单点即切不卡顿、不遮挡地图。",
                 "修复多段汇总「区间每日里程与 FSD 分布」X 轴日期截断：升级为横向可滑动防截断堆叠柱状图（每列固定 ≥46pt 宽、自动滚至最新日期、支持点选柱体查看单日里程与 FSD 占比），彻底告别 11... / 1... 截断。"

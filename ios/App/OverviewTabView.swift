@@ -836,8 +836,9 @@ struct OverviewTabView: View {
                 } label: {
                     HStack(spacing: 6) {
                         if let dayPct = board.fsdPercentage {
+                            let pctStr = dayPct >= 99.95 ? "100%" : String(format: "%.1f%%", dayPct)
                             TeslaFSDSteeringWheelIcon(size: 14)
-                            Text(String(format: "%@ FSD 智驾 %.1f km（占比 %.1f%%）", shortDayLabel, board.fsdDistanceKm, dayPct))
+                            Text(String(format: "%@ FSD 智驾 %.1f km（%@）", shortDayLabel, board.fsdDistanceKm, pctStr))
                                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(TetePalette.accent)
                                 .lineLimit(1)
@@ -1362,14 +1363,10 @@ struct OverviewTabView: View {
         let cal = Calendar.current
         let todayDrives = store.drives.filter { cal.isDateInToday($0.startDate) }
         let todayKm = todayDrives.map(\.distanceKm).reduce(0, +)
-        let todayTracked = todayDrives.filter { $0.fsdKm != nil }
-        let todayTrackedTotal = todayTracked.map(\.distanceKm).reduce(0, +)
-        let todayTrackedFsd = todayTracked.compactMap(\.fsdKm).reduce(0, +)
-        let todayFsdPct: Double? = todayTrackedTotal > 0.05 ? min(100, (todayTrackedFsd / todayTrackedTotal) * 100.0) : nil
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                OverviewSectionTitleLabel(title: "今日出行与最近行程") {
+                OverviewSectionTitleLabel(title: "最近一次行程") {
                     ZStack {
                         Circle()
                             .fill(TetePalette.accentSoft)
@@ -1378,25 +1375,33 @@ struct OverviewTabView: View {
                             .foregroundStyle(TetePalette.accent)
                     }
                 }
-                Spacer()
-                if !todayDrives.isEmpty {
-                    HStack(spacing: 4) {
-                        Text(String(format: "今日 %d 段 · %.1f km", todayDrives.count, todayKm))
-                        if let todayFsdPct {
-                            Text(String(format: "· FSD %.0f%%", todayFsdPct))
-                                .foregroundStyle(TetePalette.accent)
-                        }
+                Spacer(minLength: 6)
+
+                Button {
+                    #if os(iOS)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                    store.selectedTab = 1
+                } label: {
+                    HStack(alignment: .center, spacing: 3.5) {
+                        Text(
+                            !todayDrives.isEmpty
+                                ? String(format: "今日%d段 · %.1fkm", todayDrives.count, todayKm)
+                                : "全部行程"
+                        )
+                        .font(.system(size: 11.2, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .bold))
                     }
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(!todayDrives.isEmpty ? TetePalette.accent : TetePalette.textSecondary)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(TetePalette.subtle, in: Capsule())
-                    .foregroundStyle(TetePalette.textSecondary)
-                } else {
-                    Text("今日暂无新行程")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(TetePalette.textTertiary)
+                    .background(!todayDrives.isEmpty ? TetePalette.accentSoft : TetePalette.subtle, in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
                 }
+                .buttonStyle(.plain)
             }
 
             if let latest = store.drives.first {
@@ -1409,26 +1414,22 @@ struct OverviewTabView: View {
                     DriveDetailView(drive: latest)
                 } label: {
                     VStack(alignment: .leading, spacing: 10) {
-                        // Top metadata bar: Start time · duration · avg/max speed on left, FSD ratio capsule on right
-                        HStack(alignment: .center, spacing: 8) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "location.north.line.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(TetePalette.accent)
-                                Text(latestDriveMetaSubtitle(latest, avgSpeedKmh: avgSpeedKmh))
-                                    .font(.system(size: 11.8, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textSecondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                            }
+                        // Top metadata bar: Concise MM/dd HH:mm · duration · avg speed on left, FSD ratio capsule on right (zero truncation!)
+                        HStack(alignment: .center, spacing: 6) {
+                            Text(latestDriveMetaSubtitle(latest, avgSpeedKmh: avgSpeedKmh))
+                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(TetePalette.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
 
-                            Spacer(minLength: 6)
+                            Spacer(minLength: 4)
 
                             if let pct = latest.fsdPercentage {
-                                Text(String(format: "FSD %.1f%%", pct))
-                                    .font(.system(size: 11.5, weight: .bold).monospacedDigit())
-                                    .padding(.horizontal, 8.5)
-                                    .padding(.vertical, 3.5)
+                                let pctText = pct >= 99.95 ? "FSD 100%" : String(format: "FSD %.1f%%", pct)
+                                Text(pctText)
+                                    .font(.system(size: 11.2, weight: .bold).monospacedDigit())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
                                     .background(TetePalette.accentSoft, in: Capsule())
                                     .foregroundStyle(TetePalette.accent)
                                     .fixedSize(horizontal: true, vertical: false)
@@ -1443,7 +1444,7 @@ struct OverviewTabView: View {
                             }
 
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(TetePalette.textTertiary)
                         }
 
@@ -1536,9 +1537,24 @@ struct OverviewTabView: View {
     }
 
     private func latestDriveMetaSubtitle(_ drive: DriveRecord, avgSpeedKmh: Int?) -> String {
-        let base = "\(drive.startDate.formatted(.dateTime.month().day().hour().minute())) · \(drive.durationMin) 分钟"
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "MM/dd HH:mm"
+        let timeStr = df.string(from: drive.startDate)
+
+        let mins = max(0, drive.durationMin)
+        let durStr: String
+        if mins >= 60 {
+            let h = mins / 60
+            let m = mins % 60
+            durStr = m > 0 ? "\(h)h\(m)m" : "\(h)h"
+        } else {
+            durStr = "\(mins)分"
+        }
+
+        let base = "\(timeStr) · \(durStr)"
         if let avgSpeedKmh, avgSpeedKmh > 0 {
-            return "\(base) · 均速 \(avgSpeedKmh) km/h"
+            return "\(base) · 均速\(avgSpeedKmh)km/h"
         }
         return base
     }
@@ -1645,7 +1661,7 @@ struct OverviewTabView: View {
         let cal = Calendar.current
         let startFmt = DateFormatter()
         startFmt.locale = Locale(identifier: "zh_CN")
-        startFmt.dateFormat = "MM月dd日 HH:mm"
+        startFmt.dateFormat = "MM/dd HH:mm"
         let startStr = startFmt.string(from: chg.startDate)
 
         let durText: String = {
@@ -1656,7 +1672,7 @@ struct OverviewTabView: View {
                 let m = mins % 60
                 return m > 0 ? " · \(h)h\(m)m" : " · \(h)h"
             }
-            return " · \(mins)分钟"
+            return " · \(mins)分"
         }()
 
         let resolvedEnd = chg.endDate ?? (chg.durationMin > 0 ? chg.startDate.addingTimeInterval(Double(chg.durationMin) * 60.0) : nil)
