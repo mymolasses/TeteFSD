@@ -1047,7 +1047,8 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(seg.phase, .midRoute)
         XCTAssertGreaterThanOrEqual(seg.startIndex, 30)
         XCTAssertLessThanOrEqual(seg.endIndex, 42)
-        XCTAssertEqual(seg.formattedDistance, "30m")
+        XCTAssertEqual(seg.formattedDistance, "31m")
+        XCTAssertEqual(seg.formattedDistanceKmTwoDecimals, "0.03 km")
         XCTAssertTrue(seg.durationSeconds >= 4 && seg.durationSeconds <= 35, "Unexpected duration: \(seg.durationSeconds)")
         XCTAssertTrue(seg.mapCalloutLabel.hasPrefix("接管 "))
 
@@ -1092,5 +1093,123 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(decodedSamples.count, 2)
         XCTAssertEqual(decodedSamples[1].milesSinceReset ?? 0, 125.4, accuracy: 0.001)
         XCTAssertEqual(decodedSamples[1].fsdMilesSinceReset ?? 0, 95.38, accuracy: 0.001)
+
+        // 5. Real-world regression for 12/12 17:43 24.26km 99.9% zero-takeover drive:
+        //    MCU (0, 0) wake-up glitch + 15 split-packet 1-mile ticks (MilesSinceReset arriving 1~30s before SelfDrivingMilesSinceReset)
+        //    + 19m P/D gear parking shift creep + mid-route red-light stop => MUST return 0 takeovers (ZERO "0m" records!)
+        let d1212Start = Date(timeIntervalSince1970: 1_797_058_995)
+        var d1212Track: [DriveTrackPoint] = []
+        for i in 0..<160 {
+            let isRedLightWait = (i >= 70 && i <= 76)
+            d1212Track.append(
+                DriveTrackPoint(
+                    id: i + 1,
+                    date: d1212Start.addingTimeInterval(Double(i) * 15.0),
+                    latitude: 30.5200 + Double(i) * 0.0013,
+                    longitude: 114.2200 + Double(i) * 0.0006,
+                    speedKmh: isRedLightWait ? 0 : (i == 69 ? 18 : 56),
+                    powerKw: (i == 69) ? -28 : 16,
+                    batteryLevel: 60
+                )
+            )
+        }
+        let drive1212 = DriveRecord(
+            id: 282,
+            startDate: d1212Start,
+            endDate: d1212Start.addingTimeInterval(2387),
+            startAddress: "洲头街道两湖路",
+            endAddress: "梨园街道才汇巷",
+            distanceKm: 24.256,
+            durationMin: 40,
+            startSoc: 62,
+            endSoc: 55,
+            speedMaxKmh: 78,
+            fsdKm: 24.23,
+            fsdPercentage: 99.9,
+            fsdVersion: "14.3.8"
+        )
+        var splitSamples: [FSDTelemetrySamplePoint] = [
+            // MCU wake-up (0, 0) glitch followed 10s later by true baseline
+            FSDTelemetrySamplePoint(id: 1239, ts: d1212Start.addingTimeInterval(-70), milesSinceReset: 0.0, fsdMilesSinceReset: 0.0),
+            FSDTelemetrySamplePoint(id: 1241, ts: d1212Start.addingTimeInterval(-18), milesSinceReset: 1358.04773, fsdMilesSinceReset: 550.46283)
+        ]
+        var curMi = 1358.04773
+        var curFsd = 550.46283
+        for mile in 1...15 {
+            let tTick = d1212Start.addingTimeInterval(Double(mile) * 150.0)
+            let dMi = (mile == 15) ? 1.00903 : 1.00200
+            let dFsd = (mile == 15) ? 0.99701 : 1.00150 // <= 19.3m park creep on mile 15, <= 0.8m float jitter on miles 1..14
+            curMi += dMi
+            // Packet 1: MilesSinceReset arrives first while SelfDrivingMilesSinceReset still holds previous mile!
+            splitSamples.append(
+                FSDTelemetrySamplePoint(id: 1300 + mile * 2, ts: tTick, milesSinceReset: curMi, fsdMilesSinceReset: curFsd)
+            )
+            curFsd += dFsd
+            // Packet 2: SelfDrivingMilesSinceReset arrives 3~45s later!
+            splitSamples.append(
+                FSDTelemetrySamplePoint(id: 1301 + mile * 2, ts: tTick.addingTimeInterval(mile == 15 ? 85.0 : 3.0), milesSinceReset: curMi, fsdMilesSinceReset: curFsd)
+            )
+        }
+
+        let detected1212 = ManualTakeoverLocator.locate(drive: drive1212, track: d1212Track, samples: splitSamples)
+        XCTAssertTrue(detected1212.isEmpty, "Expected 0 takeovers on 12/12 17:43 pure-FSD drive, got: \(detected1212)")
+
+        // 6. Real-world regression for 12/15 08:09 -> 08:48 Henglong underground parking garage drive:
+        //    4 split 1-mile ticks (08:10, 08:14, 08:25, 08:32) with 0m manual + last cellular packet at 08:40:35 (at a red light)
+        //    before entering underground garage and manually parking at 08:47:50..08:48:28 => MUST output ONLY 1 .arrival takeover in garage!
+        let d1215Start = Date(timeIntervalSince1970: 1_797_312_541) // 08:09:01
+        var d1215Track: [DriveTrackPoint] = []
+        for i in 0..<240 {
+            let sec = Double(i) * 10.0 // 0 .. 2390s (~39.8 min -> 08:48:51)
+            let isRedLight0840 = (sec >= 1880 && sec <= 1940) // 08:40:21 .. 08:41:21 stationary red light
+            let isGarageParking = (sec >= 2320)               // 08:47:41 .. 08:48:51 underground parking bay maneuver
+            let spd = isRedLight0840 ? 0 : (sec == 1870 ? 15 : (isGarageParking ? 6 : 42))
+            d1215Track.append(
+                DriveTrackPoint(
+                    id: i + 1,
+                    date: d1215Start.addingTimeInterval(sec),
+                    latitude: 30.5500 + Double(i) * 0.0003,
+                    longitude: 114.2600 + (isGarageParking ? Double(i - 232) * 0.0004 : Double(i) * 0.0001),
+                    speedKmh: spd,
+                    powerKw: (sec == 1870) ? -22 : 12,
+                    batteryLevel: 95
+                )
+            )
+        }
+        let drive1215 = DriveRecord(
+            id: 286,
+            startDate: d1215Start,
+            endDate: d1215Start.addingTimeInterval(2390),
+            startAddress: "晴川大道",
+            endAddress: "武汉恒隆广场",
+            distanceKm: 7.912,
+            durationMin: 39,
+            startSoc: 98,
+            endSoc: 95,
+            speedMaxKmh: 43,
+            fsdKm: 7.88,
+            fsdPercentage: 99.6,
+            fsdVersion: "14.3.8"
+        )
+        let samples1215: [FSDTelemetrySamplePoint] = [
+            FSDTelemetrySamplePoint(id: 2189, ts: d1215Start.addingTimeInterval(-440), milesSinceReset: 0, fsdMilesSinceReset: 0),
+            FSDTelemetrySamplePoint(id: 2192, ts: d1215Start.addingTimeInterval(-130), milesSinceReset: 1406.92139, fsdMilesSinceReset: 598.78973),
+            FSDTelemetrySamplePoint(id: 2193, ts: d1215Start.addingTimeInterval(100), milesSinceReset: 1407.92261, fsdMilesSinceReset: 598.78973),
+            FSDTelemetrySamplePoint(id: 2194, ts: d1215Start.addingTimeInterval(100), milesSinceReset: 1407.92261, fsdMilesSinceReset: 599.79095),
+            FSDTelemetrySamplePoint(id: 2196, ts: d1215Start.addingTimeInterval(352), milesSinceReset: 1407.92261, fsdMilesSinceReset: 600.79095),
+            FSDTelemetrySamplePoint(id: 2197, ts: d1215Start.addingTimeInterval(352), milesSinceReset: 1408.92261, fsdMilesSinceReset: 600.79095),
+            FSDTelemetrySamplePoint(id: 2200, ts: d1215Start.addingTimeInterval(998), milesSinceReset: 1409.92322, fsdMilesSinceReset: 600.79095),
+            FSDTelemetrySamplePoint(id: 2201, ts: d1215Start.addingTimeInterval(1029), milesSinceReset: 1409.92322, fsdMilesSinceReset: 601.79102),
+            FSDTelemetrySamplePoint(id: 2205, ts: d1215Start.addingTimeInterval(1411), milesSinceReset: 1410.92383, fsdMilesSinceReset: 601.79102),
+            FSDTelemetrySamplePoint(id: 2206, ts: d1215Start.addingTimeInterval(1413), milesSinceReset: 1410.92383, fsdMilesSinceReset: 602.79346),
+            // Last packet at 08:40:35 (+1894s) before underground garage cutoff at 08:48:51 (+2390s)
+            FSDTelemetrySamplePoint(id: 2210, ts: d1215Start.addingTimeInterval(1894), milesSinceReset: 1410.92383, fsdMilesSinceReset: 603.75891),
+            FSDTelemetrySamplePoint(id: 2211, ts: d1215Start.addingTimeInterval(1894), milesSinceReset: 1411.90930, fsdMilesSinceReset: 603.75891)
+        ]
+
+        let detected1215 = ManualTakeoverLocator.locate(drive: drive1215, track: d1215Track, samples: samples1215)
+        XCTAssertEqual(detected1215.count, 1)
+        XCTAssertEqual(detected1215.first?.phase, .arrival)
+        XCTAssertGreaterThanOrEqual(detected1215.first?.startIndex ?? 0, 228)
     }
 }

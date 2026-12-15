@@ -371,7 +371,7 @@ public actor GrafanaClient {
             )
               AND s.ts >= TO_TIMESTAMP(\(fromEpoch))
               AND s.ts <= TO_TIMESTAMP(\(toEpoch))
-            ORDER BY s.ts ASC
+            ORDER BY s.ts ASC, s.id ASC
             LIMIT \(safeLimit);
             """
         let data = try await executeQueries(

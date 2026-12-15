@@ -726,12 +726,20 @@ public struct ManualTakeoverSegment: Identifiable, Codable, Equatable, Sendable 
         }
     }
 
+    public static func formatKmTwoDecimals(_ km: Double) -> String {
+        String(format: "%.2f km", max(0.0, km))
+    }
+
     public var formattedDuration: String {
         Self.formatDuration(seconds: durationSeconds)
     }
 
     public var formattedDistance: String {
         Self.formatDistance(km: distanceKm)
+    }
+
+    public var formattedDistanceKmTwoDecimals: String {
+        Self.formatKmTwoDecimals(distanceKm)
     }
 
     public var mapCalloutLabel: String {
@@ -756,6 +764,18 @@ public struct ManualTakeoverSegment: Identifiable, Codable, Equatable, Sendable 
         return df.string(from: startTime)
     }
 
+    public var calloutBubbleTitle: String {
+        if phase == .fullManual {
+            return "⚠ 全程手动驾驶 · \(formattedDuration)"
+        }
+        return "⚠ \(phase.title) · 接管 \(formattedDuration)"
+    }
+
+    public func calloutBubbleSubtitle(timeZone: TimeZone = .current) -> String {
+        let clock = formattedClockTime(timeZone: timeZone)
+        return "\(clock) 介入 · 手动 \(formattedDistanceKmTwoDecimals) (\(formattedDistance))"
+    }
+
     public var detailHeadline: String {
         if phase == .fullManual {
             return "全程手动驾驶 · 用时 \(formattedDuration)"
@@ -766,17 +786,22 @@ public struct ManualTakeoverSegment: Identifiable, Codable, Equatable, Sendable 
     public func detailSubline(timeZone: TimeZone = .current) -> String {
         let clock = formattedClockTime(timeZone: timeZone)
         if phase == .fullManual {
-            return "\(clock) 出发 · 手动行驶 \(formattedDistance)"
+            return "\(clock) 出发 · 手动行驶 \(formattedDistanceKmTwoDecimals)"
         }
-        return "\(clock) 人工介入 · 手动行驶 \(formattedDistance)"
+        return "\(clock) 人工介入 · 手动行驶 \(formattedDistanceKmTwoDecimals)"
     }
 }
 
 public enum ManualTakeoverLocator {
     private static let kmPerMile = 1.609344
+    /// Minimum genuine manual takeover distance (25 meters = 0.025 km).
+    /// Sub-25m residuals come from 5-decimal float quantization (±5m/mile) or P/D/R parking-bay shift creep,
+    /// NEVER a road takeover — eliminating phantom "0m" records completely.
+    public static let minimumTakeoverKm: Double = 0.025
 
     /// Pinpoints manual driving / takeover segments along `track` and computes their elapsed control duration in seconds,
-    /// combining `fsd_telemetry_samples` counter deltas (when available) with GPS/kinematic trajectory analysis.
+    /// pairing split-packet `MilesSinceReset` / `SelfDrivingMilesSinceReset` 1-mile checkpoints, filtering MCU `(0,0)` wake glitches,
+    /// and excluding routine stationary red-light stops.
     public static func locate(
         drive: DriveRecord,
         track: [DriveTrackPoint],
@@ -784,7 +809,7 @@ public enum ManualTakeoverLocator {
     ) -> [ManualTakeoverSegment] {
         guard track.count >= 2, let fsdKm = drive.fsdKm else { return [] }
         let totalManualKm = max(0.0, drive.distanceKm - fsdKm)
-        guard totalManualKm >= 0.004 else { return [] }
+        guard totalManualKm >= minimumTakeoverKm else { return [] }
 
         let cumKm = buildCalibratedCumulativeKm(drive: drive, track: track)
         let totalTrackKm = max(0.001, cumKm.last ?? drive.distanceKm)
@@ -816,16 +841,18 @@ public enum ManualTakeoverLocator {
             ]
         }
 
-        // Case 2: Narrow manual distance into telemetry sample intervals [wStart...wEnd] when available
+        // Case 2: Extract settled paired telemetry windows (returns [] when full-trip settled telemetry proves 0 real >=25m takeovers!)
         let windows = extractManualWindows(
             drive: drive,
             track: track,
             samples: samples,
             totalManualKm: totalManualKm
         )
+        guard !windows.isEmpty else { return [] }
 
-        // Case 3: Inside each telemetry window, locate the exact contiguous track slice matching its manual distance
-        let affinities = computePointManualAffinities(track: track)
+        // Case 3: Inside each confirmed window, locate the exact contiguous track slice while excluding routine red-light stops
+        let redLightMask = buildRoutineRedLightStopMask(track: track, cumKm: cumKm, totalKm: totalTrackKm)
+        let affinities = computePointManualAffinities(track: track, redLightMask: redLightMask)
         struct RawSlice {
             var startIdx: Int
             var endIdx: Int
@@ -833,11 +860,12 @@ public enum ManualTakeoverLocator {
         }
 
         var rawSlices: [RawSlice] = []
-        for win in windows {
+        for win in windows where win.manualKm >= minimumTakeoverKm {
             let slice = selectBestManualSubsegment(
                 track: track,
                 cumKm: cumKm,
                 affinities: affinities,
+                redLightMask: redLightMask,
                 wStart: win.startIdx,
                 wEnd: win.endIdx,
                 targetKm: win.manualKm
@@ -859,7 +887,8 @@ public enum ManualTakeoverLocator {
         }
 
         var results: [ManualTakeoverSegment] = []
-        for (idx, item) in merged.enumerated() {
+        var nextID = 1
+        for item in merged where item.manualKm >= minimumTakeoverKm {
             let sIdx = max(0, min(track.count - 2, item.startIdx))
             let eIdx = max(sIdx + 1, min(track.count - 1, item.endIdx))
             let dur = computeActiveControlSeconds(
@@ -879,7 +908,7 @@ public enum ManualTakeoverLocator {
             )
             results.append(
                 ManualTakeoverSegment(
-                    id: idx + 1,
+                    id: nextID,
                     driveID: drive.id,
                     startIndex: sIdx,
                     endIndex: eIdx,
@@ -892,6 +921,7 @@ public enum ManualTakeoverLocator {
                     phase: phase
                 )
             )
+            nextID += 1
         }
         return results
     }
@@ -902,81 +932,227 @@ public enum ManualTakeoverLocator {
         var manualKm: Double
     }
 
+    private struct SettledSample {
+        var ts: Date
+        var mi: Double
+        var fsd: Double
+    }
+
     private static func extractManualWindows(
         drive: DriveRecord,
         track: [DriveTrackPoint],
         samples: [FSDTelemetrySamplePoint],
         totalManualKm: Double
     ) -> [TelemetryWindow] {
-        let valid = samples
-            .filter { $0.milesSinceReset != nil && $0.fsdMilesSinceReset != nil }
-            .sorted { $0.ts < $1.ts }
-        guard valid.count >= 2 else {
+        // 1. Strip nil rows and MCU sleep/wake (0, 0) transient glitch packets
+        let nonNil = samples.compactMap { s -> (id: Int, ts: Date, mi: Double, fsd: Double)? in
+            guard let m = s.milesSinceReset, let f = s.fsdMilesSinceReset else { return nil }
+            return (s.id, s.ts, m, f)
+        }
+        let maxMi = nonNil.map(\.mi).max() ?? 0.0
+        let maxFsd = nonNil.map(\.fsd).max() ?? 0.0
+        let clean = nonNil
+            .filter { row in
+                if maxMi > 5.0 && row.mi <= 0.001 { return false }
+                if maxFsd > 5.0 && row.fsd <= 0.001 { return false }
+                return true
+            }
+            .sorted { lhs, rhs in
+                if lhs.ts != rhs.ts { return lhs.ts < rhs.ts }
+                return lhs.id < rhs.id
+            }
+
+        guard clean.count >= 2 else {
+            // Offline / no sample history fallback: suppress <= 30m rounding residual on >=99.85% FSD long trips
+            if (drive.fsdPercentage ?? 0) >= 99.85 && totalManualKm < 0.030 {
+                return []
+            }
             return [TelemetryWindow(startIdx: 0, endIdx: track.count - 1, manualKm: totalManualKm)]
         }
 
         let tripStart = min(drive.startDate, track.first!.date)
         let tripEnd = max(drive.endDate ?? track.last!.date, track.last!.date)
 
-        let baseline = valid.last {
+        let baseline = clean.last {
             $0.ts <= tripStart.addingTimeInterval(20) && $0.ts >= tripStart.addingTimeInterval(-43200)
         }
-        let inDrive = valid.filter {
-            $0.ts > tripStart.addingTimeInterval(20) && $0.ts <= tripEnd.addingTimeInterval(300)
+        let inDrive = clean.filter {
+            $0.ts > tripStart.addingTimeInterval(20) && $0.ts <= tripEnd.addingTimeInterval(240)
         }
 
-        var chain: [FSDTelemetrySamplePoint] = []
-        if let baseline { chain.append(baseline) }
-        chain.append(contentsOf: inDrive)
-        guard chain.count >= 2 else {
+        var rawChain: [SettledSample] = []
+        if let b = baseline {
+            rawChain.append(SettledSample(ts: b.ts, mi: b.mi, fsd: b.fsd))
+        }
+        for r in inDrive {
+            rawChain.append(SettledSample(ts: r.ts, mi: r.mi, fsd: r.fsd))
+        }
+
+        // Include delayed underground-garage post-park flush (up to +30 min) if no subsequent drive has begun
+        if let first = rawChain.first, let last = rawChain.last {
+            let coveredKm = (last.mi - first.mi) * kmPerMile
+            if coveredKm < drive.distanceKm * 0.88 {
+                let lateFlush = clean.filter {
+                    $0.ts > tripEnd.addingTimeInterval(240) && $0.ts <= tripEnd.addingTimeInterval(1800)
+                }
+                for lf in lateFlush {
+                    let candKm = (lf.mi - first.mi) * kmPerMile
+                    if candKm >= -0.01 && candKm <= drive.distanceKm + 0.25 {
+                        rawChain.append(SettledSample(ts: tripEnd, mi: lf.mi, fsd: lf.fsd))
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+
+        guard rawChain.count >= 2 else {
+            if (drive.fsdPercentage ?? 0) >= 99.85 && totalManualKm < 0.030 {
+                return []
+            }
             return [TelemetryWindow(startIdx: 0, endIdx: track.count - 1, manualKm: totalManualKm)]
         }
 
-        var extracted: [TelemetryWindow] = []
-        for k in 0..<(chain.count - 1) {
-            let a = chain[k]
-            let b = chain[k + 1]
-            guard let m0 = a.milesSinceReset, let m1 = b.milesSinceReset,
-                  let f0 = a.fsdMilesSinceReset, let f1 = b.fsdMilesSinceReset else { continue }
-            let dTotalMi = m1 - m0
-            let dFsdMi = f1 - f0
-            // Ignore counter reset discontinuities
+        // 2. Deduplicate heartbeat repeats & merge sub-second dual-topic updates
+        var transitions: [SettledSample] = []
+        for s in rawChain {
+            if transitions.isEmpty {
+                transitions.append(s)
+            } else {
+                var prev = transitions[transitions.count - 1]
+                if abs(s.mi - prev.mi) > 1e-5 || abs(s.fsd - prev.fsd) > 1e-5 {
+                    if abs(s.ts.timeIntervalSince(prev.ts)) < 1.0 {
+                        prev.mi = max(prev.mi, s.mi)
+                        prev.fsd = max(prev.fsd, s.fsd)
+                        prev.ts = max(prev.ts, s.ts)
+                        transitions[transitions.count - 1] = prev
+                    } else {
+                        transitions.append(s)
+                    }
+                }
+            }
+        }
+
+        // 3. Pair split-packet 1-mile MQTT arrivals (where MilesSinceReset ticks 1~150s before SelfDrivingMilesSinceReset or vice versa)
+        var settled: [SettledSample] = []
+        var idx = 0
+        while idx < transitions.count {
+            if idx == 0 {
+                settled.append(transitions[0])
+                idx += 1
+                continue
+            }
+            let prev = settled[settled.count - 1]
+            let cur = transitions[idx]
+            let dMi = cur.mi - prev.mi
+            let dFsd = cur.fsd - prev.fsd
+            let onlyMi = (dMi > 1e-5 && dFsd <= 1e-5)
+            let onlyFsd = (dFsd > 1e-5 && dMi <= 1e-5)
+
+            if (onlyMi || onlyFsd), idx + 1 < transitions.count {
+                let nxt = transitions[idx + 1]
+                let dtPair = nxt.ts.timeIntervalSince(cur.ts)
+                let nxtDMi = nxt.mi - cur.mi
+                let nxtDFsd = nxt.fsd - cur.fsd
+                let isComplementaryPair = (onlyMi && nxtDFsd > 1e-5 && nxtDMi <= 0.05)
+                    || (onlyFsd && nxtDMi > 1e-5 && nxtDFsd <= 0.05)
+                if dtPair <= 150.0 && isComplementaryPair {
+                    settled.append(
+                        SettledSample(
+                            ts: nxt.ts,
+                            mi: max(cur.mi, nxt.mi),
+                            fsd: max(cur.fsd, nxt.fsd)
+                        )
+                    )
+                    idx += 2
+                    continue
+                }
+            }
+            settled.append(cur)
+            idx += 1
+        }
+
+        guard settled.count >= 2 else {
+            if (drive.fsdPercentage ?? 0) >= 99.85 && totalManualKm < 0.030 {
+                return []
+            }
+            return [TelemetryWindow(startIdx: 0, endIdx: track.count - 1, manualKm: totalManualKm)]
+        }
+
+        // 4. Collect ONLY confirmed manual intervals (>= 25m = 0.025 km), eliminating float/gear-shift noise completely
+        var confirmed: [TelemetryWindow] = []
+        var sampledTotalKm = 0.0
+        for k in 0..<(settled.count - 1) {
+            let a = settled[k]
+            let b = settled[k + 1]
+            let dTotalMi = b.mi - a.mi
+            let dFsdMi = b.fsd - a.fsd
             guard dTotalMi >= -0.005, dFsdMi >= -0.005 else { continue }
 
             let wTotKm = max(0.0, dTotalMi * kmPerMile)
-            let wFsdKm = min(wTotKm, max(0.0, dFsdMi * kmPerMile))
-            let wManKm = max(0.0, wTotKm - wFsdKm)
-            guard wManKm >= 0.004 else { continue }
+            let wFsdKm = max(0.0, dFsdMi * kmPerMile)
+            sampledTotalKm += wTotKm
+            let rawManKm = wTotKm - wFsdKm
+            guard rawManKm >= minimumTakeoverKm else { continue }
 
+            let isFinalSettledInterval = (k == settled.count - 2)
             let clampedStart = max(track.first!.date, a.ts)
-            let clampedEnd = min(track.last!.date, b.ts)
+            // If the vehicle entered an underground parking garage near destination (losing cellular telemetry before Park),
+            // extend the final settled interval through track.last!.date so underground garage manual parking is not cut off!
+            let clampedEnd = isFinalSettledInterval
+                ? track.last!.date
+                : min(track.last!.date, b.ts)
             let wStart = firstTrackIndex(in: track, onOrAfter: clampedStart)
             let wEnd = max(min(track.count - 1, wStart + 1), lastTrackIndex(in: track, onOrBefore: clampedEnd))
             guard wEnd > wStart else { continue }
 
-            if let last = extracted.last, last.startIdx == wStart && last.endIdx == wEnd {
-                extracted[extracted.count - 1].manualKm += wManKm
+            if let last = confirmed.last, last.startIdx == wStart && last.endIdx == wEnd {
+                confirmed[confirmed.count - 1].manualKm += rawManKm
             } else {
-                extracted.append(TelemetryWindow(startIdx: wStart, endIdx: wEnd, manualKm: wManKm))
+                confirmed.append(TelemetryWindow(startIdx: wStart, endIdx: wEnd, manualKm: rawManKm))
             }
         }
 
-        let sumExtracted = extracted.reduce(0.0) { $0 + $1.manualKm }
-        guard !extracted.isEmpty, sumExtracted >= 0.004 else {
+        // If settled counters left an unsampled parking tail (e.g. parked deep underground without cellular signal)
+        // and that unsampled tail still carries >= 25m of unaccounted manual distance, assign it strictly to the tail!
+        let confirmedSumKm = confirmed.reduce(0.0) { $0 + $1.manualKm }
+        let unsampledDriveTailKm = drive.distanceKm - sampledTotalKm
+        let unaccountedManualKm = totalManualKm - confirmedSumKm
+        if unsampledDriveTailKm >= 0.08 && unaccountedManualKm >= minimumTakeoverKm {
+            let tailStartTs = max(track.first!.date, settled.last!.ts)
+            let tStartIdx = firstTrackIndex(in: track, onOrAfter: tailStartTs)
+            let tEndIdx = track.count - 1
+            if tEndIdx > tStartIdx {
+                confirmed.append(
+                    TelemetryWindow(
+                        startIdx: tStartIdx,
+                        endIdx: tEndIdx,
+                        manualKm: min(unsampledDriveTailKm, unaccountedManualKm)
+                    )
+                )
+            }
+        }
+
+        // CRITICAL: When settled telemetry already covered >= 88% of the drive and ZERO intervals had >= 25m manual delta
+        // (such as 12/12 17:43 24.26km 99.9% pure-FSD drive), return [] — NEVER fabricate phantom 0m takeovers!
+        if confirmed.isEmpty {
+            if sampledTotalKm >= drive.distanceKm * 0.88 {
+                return []
+            }
+            if (drive.fsdPercentage ?? 0) >= 99.85 && totalManualKm < 0.030 {
+                return []
+            }
             return [TelemetryWindow(startIdx: 0, endIdx: track.count - 1, manualKm: totalManualKm)]
         }
 
-        // Proportionally calibrate window manual distances to match the trip's authoritative totalManualKm
-        let scale = totalManualKm / sumExtracted
-        return extracted.map {
-            TelemetryWindow(startIdx: $0.startIdx, endIdx: $0.endIdx, manualKm: $0.manualKm * scale)
-        }
+        return confirmed
     }
 
     private static func selectBestManualSubsegment(
         track: [DriveTrackPoint],
         cumKm: [Double],
         affinities: [Double],
+        redLightMask: [Bool],
         wStart: Int,
         wEnd: Int,
         targetKm: Double
@@ -1003,7 +1179,6 @@ public enum ManualTakeoverLocator {
                 j += 1
             }
 
-            // Mean kinematic affinity across candidate [i...j]
             var sumAff = 0.0
             var sumSpd = 0.0
             let count = Double(j - i + 1)
@@ -1014,21 +1189,21 @@ public enum ManualTakeoverLocator {
             var score = sumAff / max(1.0, count)
             let meanSpd = sumSpd / max(1.0, count)
 
-            // Realistic departure / arrival parking hand-off bonuses
-            if i == 0 && meanSpd <= 26.0 {
-                score += 2.15
+            // Strong departure / arrival low-speed parking hand-off preference when window touches trip endpoints
+            if i == 0 && meanSpd <= 25.0 {
+                score += 2.65
             }
-            if j == track.count - 1 && meanSpd <= 26.0 {
-                score += 2.45
+            if j == track.count - 1 && meanSpd <= 25.0 {
+                score += 2.95
             }
 
-            // Explicit mid-route brake disengagement trigger right at entry (e.g. driver taps brake at >=22 km/h)
-            if i > 0 {
+            // Mid-route human brake disengagement trigger ONLY when NOT approaching a routine stationary red-light stop!
+            if i > 0 && !redLightMask[i] {
                 let dt = track[i].date.timeIntervalSince(track[i - 1].date)
                 if dt > 0.2 && dt <= 10.0 {
                     let accel = (Double(track[i].speedKmh - track[i - 1].speedKmh) / 3.6) / dt
-                    if track[i - 1].speedKmh >= 22 && accel <= -2.05 {
-                        score += 2.85
+                    if track[i - 1].speedKmh >= 22 && accel <= -2.35 {
+                        score += 2.40
                     }
                 }
             }
@@ -1041,6 +1216,36 @@ public enum ManualTakeoverLocator {
         }
 
         return trimIdleEdges(track: track, cumKm: cumKm, start: bestStart, end: bestEnd, targetKm: targetKm)
+    }
+
+    /// Identifies routine red-light / traffic-queue stops (stationary >= 6s away from trip start/end)
+    /// including their normal braking approach so FSD stopping at red lights is not mistaken for human takeover.
+    private static func buildRoutineRedLightStopMask(
+        track: [DriveTrackPoint],
+        cumKm: [Double],
+        totalKm: Double
+    ) -> [Bool] {
+        var mask = Array(repeating: false, count: track.count)
+        guard track.count >= 6, totalKm > 0.25 else { return mask }
+
+        var stopStart: Int? = nil
+        for i in 0..<track.count {
+            if track[i].speedKmh <= 2 {
+                if stopStart == nil { stopStart = i }
+            } else if let sIdx = stopStart {
+                let eIdx = max(sIdx, i - 1)
+                let waitSec = track[min(track.count - 1, eIdx + 1)].date.timeIntervalSince(track[sIdx].date)
+                if waitSec >= 6.0 && cumKm[sIdx] > 0.05 && (totalKm - cumKm[eIdx]) > 0.05 {
+                    let leadIn = max(0, sIdx - 4)
+                    let leadOut = min(track.count - 1, eIdx + 2)
+                    for k in leadIn...leadOut {
+                        mask[k] = true
+                    }
+                }
+                stopStart = nil
+            }
+        }
+        return mask
     }
 
     /// Trims leading/trailing stationary 0-1 km/h idle tails (such as sitting in Park or waiting at a red light)
@@ -1126,9 +1331,15 @@ public enum ManualTakeoverLocator {
         return max(4, Int(activeSec.rounded()))
     }
 
-    private static func computePointManualAffinities(track: [DriveTrackPoint]) -> [Double] {
+    private static func computePointManualAffinities(track: [DriveTrackPoint], redLightMask: [Bool]) -> [Double] {
         var scores = Array(repeating: 0.0, count: track.count)
         for i in 0..<track.count {
+            if redLightMask[i] {
+                // Routine red-light braking & stationary queue wait is normal FSD behavior, NOT human takeover
+                scores[i] = -2.40
+                continue
+            }
+
             let spd = track[i].speedKmh
             var sc = 0.0
 
@@ -1137,7 +1348,7 @@ public enum ManualTakeoverLocator {
             } else if spd >= 23 && spd <= 36 {
                 sc += 0.35
             } else if spd <= 1 {
-                sc -= 0.55
+                sc -= 0.75
             }
 
             var accel = 0.0
@@ -1145,18 +1356,18 @@ public enum ManualTakeoverLocator {
                 let dt = track[i].date.timeIntervalSince(track[i - 1].date)
                 if dt > 0.2 && dt <= 10.0 {
                     accel = (Double(spd - track[i - 1].speedKmh) / 3.6) / dt
-                    if accel <= -1.45 { sc += 2.40 }
-                    if accel <= -2.30 { sc += 1.20 }
+                    if accel <= -1.85 { sc += 1.80 }
+                    if accel <= -2.65 { sc += 1.30 }
                 }
                 let dPower = abs(track[i].powerKw - track[i - 1].powerKw)
-                if dPower >= 16 { sc += 0.85 }
+                if dPower >= 18 { sc += 0.85 }
             }
 
             var turnDeg = 0.0
             if i > 0 && i + 1 < track.count {
                 turnDeg = headingDeltaDegrees(a: track[i - 1], b: track[i], c: track[i + 1])
                 if turnDeg >= 24.0 && spd >= 3 {
-                    sc += 1.70
+                    sc += 1.85
                 }
             }
 

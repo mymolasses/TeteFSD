@@ -794,7 +794,7 @@ struct OverviewTabView: View {
             HStack(alignment: .top, spacing: 6) {
                 boardMetricColumn(
                     title: "总里程",
-                    value: String(format: "%.1f", board.totalDistanceKm),
+                    value: String(format: "%.2f", board.totalDistanceKm),
                     unit: "km",
                     showInfoIcon: false
                 )
@@ -850,7 +850,7 @@ struct OverviewTabView: View {
                         if let dayPct = board.fsdPercentage {
                             let pctStr = dayPct >= 99.95 ? "100%" : String(format: "%.1f%%", dayPct)
                             TeslaFSDSteeringWheelIcon(size: 14)
-                            Text(String(format: "%@ FSD 智驾 %.1f km（%@）", shortDayLabel, board.fsdDistanceKm, pctStr))
+                            Text(String(format: "%@ FSD 智驾 %.2f km（%@）", shortDayLabel, board.fsdDistanceKm, pctStr))
                                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(TetePalette.accent)
                                 .lineLimit(1)
@@ -859,7 +859,7 @@ struct OverviewTabView: View {
                             Image(systemName: "road.lanes")
                                 .font(.system(size: 11.5, weight: .bold))
                                 .foregroundStyle(TetePalette.accent)
-                            Text(String(format: "%@共行驶 %d 段 · %.1f km", shortDayLabel, board.driveCount, board.totalDistanceKm))
+                            Text(String(format: "%@共行驶 %d 段 · %.2f km", shortDayLabel, board.driveCount, board.totalDistanceKm))
                                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(TetePalette.accent)
                                 .lineLimit(1)
@@ -1194,31 +1194,40 @@ struct OverviewTabView: View {
                             }
                             Text(
                                 isTelemetryMode
-                                    ? "开启遥测后统计 FSD 占比"
-                                    : (actDate != nil ? "FSD 启用以来车机真实总占比" : "车机累计智驾里程占比")
+                                    ? "遥测后统计 FSD 占比"
+                                    : (actDate != nil ? "启用以来车机真实总占比" : "车机累计智驾占比")
                             )
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11))
                             .foregroundStyle(TetePalette.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
 
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 6)
 
                         VStack(alignment: .trailing, spacing: 3) {
-                            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(String(format: "FSD %.1f km", displayFsdKm))
-                                    .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(TetePalette.accent)
-                                Text(String(format: "/ %.1f km", displayTotalKm))
-                                    .font(.system(size: 13.5, weight: .medium, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textSecondary)
-                            }
+                            (
+                                Text(String(format: "FSD %.2f", displayFsdKm))
+                                    .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundColor(TetePalette.accent)
+                                +
+                                Text(String(format: " / %.2f km", displayTotalKm))
+                                    .font(.system(size: 12.2, weight: .medium, design: .rounded).monospacedDigit())
+                                    .foregroundColor(TetePalette.textSecondary)
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+
                             Text(
                                 isTelemetryMode
-                                    ? "遥测 FSD 总里程 / 遥测总行驶"
-                                    : (actDate != nil ? "车机智驾总里程 / 启用后总行驶" : "智驾里程 / 累计总行驶")
+                                    ? "遥测智驾 / 遥测总程"
+                                    : (actDate != nil ? "车机智驾 / 启用后总程" : "智驾里程 / 累计总程")
                             )
-                            .font(.system(size: 11).monospacedDigit())
+                            .font(.system(size: 10.8).monospacedDigit())
                             .foregroundStyle(TetePalette.textTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                         }
                     }
 
@@ -1237,7 +1246,7 @@ struct OverviewTabView: View {
                     HStack(spacing: 0) {
                         fsdBentoColumn(
                             label: isTelemetryMode ? "遥测 FSD 总程" : "车机 FSD 总程",
-                            value: String(format: "%.1f km", displayFsdKm),
+                            value: String(format: "%.2f km", displayFsdKm),
                             tint: TetePalette.accent,
                             alignment: .leading
                         )
@@ -1246,7 +1255,7 @@ struct OverviewTabView: View {
                         Spacer(minLength: 4)
                         fsdBentoColumn(
                             label: "人工驾驶",
-                            value: String(format: "%.1f km", displayManualKm),
+                            value: String(format: "%.2f km", displayManualKm),
                             tint: TetePalette.textPrimary,
                             alignment: .center
                         )
@@ -1256,8 +1265,8 @@ struct OverviewTabView: View {
                         fsdBentoColumn(
                             label: isTelemetryMode ? "车机 FSD 总表" : "遥测后已统计",
                             value: isTelemetryMode
-                                ? String(format: "%.1f km", vehicleFsdKm)
-                                : String(format: "%.1f km · %d段", trackedFsd, count),
+                                ? String(format: "%.2f km", vehicleFsdKm)
+                                : String(format: "%.2f km · %d段", trackedFsd, count),
                             tint: isTelemetryMode ? TetePalette.textPrimary : TetePalette.emerald,
                             alignment: .trailing
                         )
@@ -1306,7 +1315,7 @@ struct OverviewTabView: View {
                                 Spacer()
                                 Text(
                                     count > 0
-                                        ? String(format: "%d段 · FSD %.1f / %.1f km", count, trackedFsd, trackedTotal)
+                                        ? String(format: "%d段 · FSD %.2f / %.2f km", count, trackedFsd, trackedTotal)
                                         : "新行程停车自动逐段记录"
                                 )
                                 .foregroundStyle(TetePalette.textPrimary)
@@ -1317,7 +1326,7 @@ struct OverviewTabView: View {
                                     Text("未开遥测期累计" + (actDate.map { " (\($0)起)" } ?? ""))
                                         .foregroundStyle(TetePalette.textSecondary)
                                     Spacer()
-                                    Text(String(format: "FSD %.1f / %.1f km", untrackedFsd, untrackedTotal))
+                                    Text(String(format: "FSD %.2f / %.2f km", untrackedFsd, untrackedTotal))
                                         .foregroundStyle(TetePalette.textPrimary)
                                 }
                             }
@@ -1469,7 +1478,7 @@ struct OverviewTabView: View {
                                         .frame(width: 6, height: 6)
                                         .offset(y: -1)
                                     Text(latest.startAddress)
-                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .font(.system(size: 13, weight: .semibold))
                                         .foregroundStyle(TetePalette.textPrimary)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.leading)
@@ -1480,7 +1489,7 @@ struct OverviewTabView: View {
                                         .frame(width: 6, height: 6)
                                         .offset(y: -1)
                                     Text(latest.endAddress)
-                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .font(.system(size: 13, weight: .semibold))
                                         .foregroundStyle(TetePalette.textPrimary)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.leading)
@@ -1491,16 +1500,17 @@ struct OverviewTabView: View {
 
                             VStack(alignment: .trailing, spacing: 5) {
                                 if let fsdKm = latest.fsdKm {
-                                    HStack(alignment: .firstTextBaseline, spacing: 2.5) {
-                                        Text(String(format: "FSD %.1f", fsdKm))
-                                            .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                                        Text(String(format: "FSD %.2f", fsdKm))
+                                            .font(.system(size: 13.4, weight: .bold, design: .rounded).monospacedDigit())
                                             .foregroundStyle(TetePalette.accent)
-                                        Text(String(format: "/ %.1f km", latest.distanceKm))
-                                            .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
+                                        Text(String(format: "/ %.2f km", latest.distanceKm))
+                                            .font(.system(size: 11.2, weight: .medium, design: .rounded).monospacedDigit())
                                             .foregroundStyle(TetePalette.textSecondary)
                                     }
+                                    .fixedSize(horizontal: true, vertical: false)
                                 } else {
-                                    Text(String(format: "%.1f km", latest.distanceKm))
+                                    Text(String(format: "%.2f km", latest.distanceKm))
                                         .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
                                         .foregroundStyle(TetePalette.textPrimary)
                                 }

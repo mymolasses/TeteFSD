@@ -333,7 +333,7 @@ struct DrivesTabView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(TetePalette.textSecondary)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(String(format: "%.1f", totalKm))
+                    Text(String(format: "%.2f", totalKm))
                         .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(TetePalette.textPrimary)
                     Text("km")
@@ -352,7 +352,7 @@ struct DrivesTabView: View {
 
                 if let fsdPct {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(String(format: "遥测 FSD %.1f km", fsdKm))
+                        Text(String(format: "遥测 FSD %.2f km", fsdKm))
                             .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(TetePalette.accent)
                         Text(String(format: "(%.1f%%)", fsdPct))
@@ -529,7 +529,7 @@ struct DriveRowCard: View {
                             .frame(width: 6.5, height: 6.5)
                             .offset(y: -1)
                         Text(drive.startAddress)
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(TetePalette.textPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
@@ -540,29 +540,29 @@ struct DriveRowCard: View {
                             .frame(width: 6.5, height: 6.5)
                             .offset(y: -1)
                         Text(drive.endAddress)
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(TetePalette.textPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
 
                 VStack(alignment: .trailing, spacing: 4) {
                     if let fsdKm = drive.fsdKm {
-                        HStack(alignment: .firstTextBaseline, spacing: 2.5) {
-                            Text(String(format: "FSD %.1f", fsdKm))
-                                .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(String(format: "FSD %.2f", fsdKm))
+                                .font(.system(size: 13.6, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(TetePalette.accent)
-                            Text(String(format: "/ %.1f km", drive.distanceKm))
-                                .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
+                            Text(String(format: "/ %.2f km", drive.distanceKm))
+                                .font(.system(size: 11.2, weight: .medium, design: .rounded).monospacedDigit())
                                 .foregroundStyle(TetePalette.textSecondary)
                         }
                         .fixedSize(horizontal: true, vertical: false)
                     } else {
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
-                            Text(String(format: "%.1f", drive.distanceKm))
-                                .font(.system(size: 17.5, weight: .bold, design: .rounded).monospacedDigit())
+                            Text(String(format: "%.2f", drive.distanceKm))
+                                .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(TetePalette.textPrimary)
                             Text("km")
                                 .font(.system(size: 12, weight: .medium))

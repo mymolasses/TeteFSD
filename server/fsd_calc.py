@@ -383,12 +383,20 @@ class FsdTripTracker:
                 "odometer_km": None,
             },
         )
+        prev_m = state.get("miles")
+        prev_f = state.get("fsd_miles")
         recorded = False
         if field_name == "MilesSinceReset":
-            state["miles"] = float(value)
+            v = float(value)
+            if v == 0.0 and ((prev_m or 0.0) > 20.0 or (prev_f or 0.0) > 20.0):
+                return None
+            state["miles"] = v
             recorded = True
         elif field_name == "SelfDrivingMilesSinceReset":
-            state["fsd_miles"] = float(value)
+            v = float(value)
+            if v == 0.0 and ((prev_m or 0.0) > 20.0 or (prev_f or 0.0) > 20.0):
+                return None
+            state["fsd_miles"] = v
             recorded = True
         elif field_name == "SelfDrivingSoftwareVersion":
             ver = normalize_software_version(value)

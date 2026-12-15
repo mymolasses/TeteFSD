@@ -197,18 +197,21 @@ struct FSDAnalyticsView: View {
                 Spacer(minLength: 10)
 
                 VStack(alignment: .trailing, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(String(format: "FSD %.1f km", bucket.fsdKm))
-                            .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(bucket.trackedDrives > 0 ? TetePalette.accent : TetePalette.textPrimary)
-                        Text(String(format: "/ %.1f km", denomKm))
-                            .font(.system(size: 14, weight: .medium, design: .rounded).monospacedDigit())
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
+                    (
+                        Text(String(format: "FSD %.2f", bucket.fsdKm))
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundColor(bucket.trackedDrives > 0 ? TetePalette.accent : TetePalette.textPrimary)
+                        +
+                        Text(String(format: " / %.2f km", denomKm))
+                            .font(.system(size: 12.8, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundColor(TetePalette.textSecondary)
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
                     Text(
                         actual.km > denomKm + 0.05
-                            ? String(format: "含未遥测全期实跑 %.1f km", actual.km)
-                            : String(format: "人工接管 %.1f km", bucket.manualKm)
+                            ? String(format: "含未遥测全期实跑 %.2f km", actual.km)
+                            : String(format: "人工接管 %.2f km", bucket.manualKm)
                     )
                     .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(TetePalette.textTertiary)
@@ -222,7 +225,7 @@ struct FSDAnalyticsView: View {
             HStack(spacing: 0) {
                 cleanMetricColumn(
                     label: "开启遥测后总程",
-                    value: String(format: "%.1f km", bucket.trackedDistanceKm),
+                    value: String(format: "%.2f km", bucket.trackedDistanceKm),
                     tint: TetePalette.accent,
                     alignment: .leading
                 )
@@ -231,7 +234,7 @@ struct FSDAnalyticsView: View {
                 Spacer()
                 cleanMetricColumn(
                     label: "人工接管里程",
-                    value: bucket.trackedDrives > 0 ? String(format: "%.1f km", bucket.manualKm) : "--",
+                    value: bucket.trackedDrives > 0 ? String(format: "%.2f km", bucket.manualKm) : "--",
                     tint: TetePalette.textPrimary,
                     alignment: .center
                 )
@@ -240,7 +243,7 @@ struct FSDAnalyticsView: View {
                 Spacer()
                 cleanMetricColumn(
                     label: "本期实际总里程",
-                    value: String(format: "%.1f km", actual.km),
+                    value: String(format: "%.2f km", actual.km),
                     tint: TetePalette.textPrimary,
                     alignment: .trailing
                 )
@@ -370,15 +373,18 @@ struct FSDAnalyticsView: View {
                 Spacer(minLength: 10)
 
                 VStack(alignment: .trailing, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(String(format: "FSD %.1f km", b.fsdKm))
-                            .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(TetePalette.accent)
-                        Text(String(format: "/ %.1f km", b.totalDistanceKm))
-                            .font(.system(size: 14, weight: .medium, design: .rounded).monospacedDigit())
-                            .foregroundStyle(TetePalette.textSecondary)
-                    }
-                    Text(String(format: "人工驾驶 %.1f km · 已剔除开通前里程", max(0, b.totalDistanceKm - b.fsdKm)))
+                    (
+                        Text(String(format: "FSD %.2f", b.fsdKm))
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundColor(TetePalette.accent)
+                        +
+                        Text(String(format: " / %.2f km", b.totalDistanceKm))
+                            .font(.system(size: 12.8, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundColor(TetePalette.textSecondary)
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
+                    Text(String(format: "人工驾驶 %.2f km · 已剔除开通前里程", max(0, b.totalDistanceKm - b.fsdKm)))
                         .font(.system(size: 11.5).monospacedDigit())
                         .foregroundStyle(TetePalette.textTertiary)
                 }
@@ -394,20 +400,22 @@ struct FSDAnalyticsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(TetePalette.textSecondary)
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(String(format: "%.1f", trackedFsdKm))
-                            .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                        Text(String(format: "%.2f", trackedFsdKm))
+                            .font(.system(size: 13, weight: .bold).monospacedDigit())
                             .foregroundStyle(TetePalette.accent)
-                        Text(String(format: "/ %.1f km", trackedTotalKm))
-                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        Text(String(format: "/ %.2f km", trackedTotalKm))
+                            .font(.system(size: 11.2, weight: .medium).monospacedDigit())
                             .foregroundStyle(TetePalette.textSecondary)
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.80)
                 }
                 Spacer()
                 Rectangle().fill(TetePalette.hairline).frame(width: 1, height: 28)
                 Spacer()
                 cleanMetricColumn(
                     label: "启用后总里程",
-                    value: String(format: "%.1f km", b.totalDistanceKm),
+                    value: String(format: "%.2f km", b.totalDistanceKm),
                     tint: TetePalette.textPrimary,
                     alignment: .center
                 )
@@ -449,13 +457,13 @@ struct FSDAnalyticsView: View {
             AllTimeTileData(
                 id: 0,
                 title: "开启遥测后总里程",
-                value: String(format: "%.1f km", trackedTotalKm),
-                sub: String(format: "FSD %.1f / %.1f km（%d 段）", trackedFsdKm, trackedTotalKm, trackedCnt)
+                value: String(format: "%.2f km", trackedTotalKm),
+                sub: String(format: "FSD %.2f / %.2f km（%d 段）", trackedFsdKm, trackedTotalKm, trackedCnt)
             ),
             AllTimeTileData(
                 id: 1,
                 title: "车辆实际总里程",
-                value: String(format: "%.1f km", actualVehicleOdo),
+                value: String(format: "%.2f km", actualVehicleOdo),
                 sub: preExcl > 0.5
                     ? String(format: "已剔除开通前 %.0f km", preExcl)
                     : "全量历史共 \(store.drives.count) 段"
@@ -463,10 +471,10 @@ struct FSDAnalyticsView: View {
             AllTimeTileData(
                 id: 2,
                 title: "车机表显统计区间",
-                value: String(format: "%.1f km", b.totalDistanceKm),
+                value: String(format: "%.2f km", b.totalDistanceKm),
                 sub: (startOdo != nil && currOdo != nil)
                     ? String(format: "表显 %.0f → %.0f km", startOdo!, currOdo!)
-                    : "未开遥测期 FSD \(String(format: "%.1f", untrackedFsd)) km"
+                    : "未开遥测期 FSD \(String(format: "%.2f", untrackedFsd)) km"
             ),
             AllTimeTileData(
                 id: 3,
@@ -809,19 +817,22 @@ struct FSDAnalyticsView: View {
                             .foregroundStyle(TetePalette.emerald)
                     }
 
-                    HStack(alignment: .firstTextBaseline, spacing: 2.5) {
-                        if bucket.trackedDrives > 0 {
-                            Text(String(format: "FSD %.1f km", bucket.fsdKm))
+                    if bucket.trackedDrives > 0 {
+                        (
+                            Text(String(format: "FSD %.2f", bucket.fsdKm))
                                 .font(.system(size: 12.5, weight: .bold).monospacedDigit())
-                                .foregroundStyle(TetePalette.accent)
-                            Text(String(format: "/ %.1f km", denomKm))
+                                .foregroundColor(TetePalette.accent)
+                            +
+                            Text(String(format: " / %.2f km", denomKm))
                                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                        } else {
-                            Text(String(format: "实际总计 %.1f km", actual.km))
-                                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                .foregroundStyle(TetePalette.textSecondary)
-                        }
+                                .foregroundColor(TetePalette.textSecondary)
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.80)
+                    } else {
+                        Text(String(format: "实际总计 %.2f km", actual.km))
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textSecondary)
                     }
                 }
             }
