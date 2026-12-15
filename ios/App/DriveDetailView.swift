@@ -18,6 +18,7 @@ struct DriveDetailView: View {
     @State private var isStatsExpanded = true
     @State private var showTrafficSheet = false
     @State private var selectedCurveTab: Int = 0 // 0: 三线同屏, 1: 速度, 2: 功率, 3: 电量
+    @AppStorage(TeteMapStyle.storageKey) private var mapStyleRaw: String = TeteMapStyle.muted.rawValue
 
     init(drive: DriveRecord) {
         self.drive = drive
@@ -86,6 +87,8 @@ struct DriveDetailView: View {
     ) -> some View {
         let expandedMapH = max(435, viewportHeight - 208)
         let mapH: CGFloat = isMapExpanded ? expandedMapH : 268
+        let mapStyle = TeteMapStyle.resolve(mapStyleRaw)
+        let useDarkLegend = mapStyle.usesDarkTrajectoryPalette(appIsDark: colorScheme == .dark)
 
         return ZStack(alignment: .bottomLeading) {
             if track.count >= 2 {
@@ -95,6 +98,7 @@ struct DriveDetailView: View {
                     recenterSeed: mapRecenterSeed,
                     peakPoint: stats.maxSpeedPoint,
                     maxSpeedKmh: stats.maxSpeedKmh,
+                    mapStyle: mapStyle,
                     isDark: colorScheme == .dark
                 )
                 #endif
@@ -110,84 +114,82 @@ struct DriveDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(TetePalette.card)
             }
-
-            if track.count >= 2 {
-                // Bottom-left speed legend pill
-                HStack(spacing: 8) {
-                    speedLegendDot(color: Color(red: 239/255, green: 68/255, blue: 68/255), text: "<25")
-                    speedLegendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "25-50")
-                    speedLegendDot(color: Color(red: 34/255, green: 197/255, blue: 94/255), text: "50-80")
-                    speedLegendDot(color: Color(red: 14/255, green: 165/255, blue: 233/255), text: "80+")
-                    Text("km/h")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.black.opacity(0.64), in: Capsule())
-                .padding(10)
-            }
         }
-        .overlay(alignment: .topLeading) {
-            if track.count >= 2 && isMapExpanded {
-                HStack(spacing: 4.5) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .opacity(0.86)
-                    Text(formattedDriveTimeRange)
-                        .font(.system(size: 11.2, weight: .semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 11)
-                .frame(height: 34)
-                .background(Color.black.opacity(0.66), in: Capsule())
-                .padding(10)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: .top) {
             if track.count >= 2 {
-                HStack(spacing: 6) {
-                    Image(systemName: "location.viewfinder")
-                        .font(.system(size: 13, weight: .bold))
+                HStack(spacing: 4) {
+                    if isMapExpanded {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .opacity(0.86)
+                            Text(formattedDriveTimeRange)
+                                .font(.system(size: 10.8, weight: .semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.55)
+                        }
                         .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Color.black.opacity(0.66), in: Circle())
-                        .contentShape(Circle())
+                        .padding(.horizontal, 8.5)
+                        .frame(height: 32)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .layoutPriority(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        MapStyleSwitcherMenu()
+
+                        Image(systemName: "location.viewfinder")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Color.black.opacity(0.68), in: Circle())
+                            .contentShape(Circle())
+                            .highPriorityGesture(
+                                TapGesture().onEnded {
+                                    #if os(iOS)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    #endif
+                                    mapRecenterSeed += 1
+                                }
+                            )
+
+                        HStack(spacing: 3) {
+                            Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(isMapExpanded ? "收起" : "大图")
+                                .font(.system(size: 11.2, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8.5)
+                        .frame(height: 32)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .contentShape(Capsule())
                         .highPriorityGesture(
                             TapGesture().onEnded {
                                 #if os(iOS)
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 #endif
-                                mapRecenterSeed += 1
-                            }
-                        )
-
-                    HStack(spacing: 4) {
-                        Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(isMapExpanded ? "收起" : "大图")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .frame(height: 34)
-                    .background(Color.black.opacity(0.66), in: Capsule())
-                    .contentShape(Capsule())
-                    .highPriorityGesture(
-                        TapGesture().onEnded {
-                            #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            #endif
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                                isMapExpanded.toggle()
-                                if isMapExpanded {
-                                    scrollProxy.scrollTo("driveDetailMapTop", anchor: .top)
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                    isMapExpanded.toggle()
+                                    if isMapExpanded {
+                                        scrollProxy.scrollTo("driveDetailMapTop", anchor: .top)
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(10)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if track.count >= 2 {
+                HStack(spacing: 6) {
+                    SpeedRainbowLegendCapsule(isDarkMap: useDarkLegend)
+                    Spacer(minLength: 6)
                 }
                 .padding(10)
             }
@@ -198,17 +200,6 @@ struct DriveDetailView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(TetePalette.hairline, lineWidth: 1)
         )
-    }
-
-    private func speedLegendDot(color: Color, text: String) -> some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-            Text(text)
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
-        }
     }
 
     // MARK: - 2. Balanced Architectural FSD Breakdown Card + Interactive Takeover Duration Explanation
@@ -934,11 +925,13 @@ struct SinglePinMapView: UIViewRepresentable {
     let title: String
     let isDark: Bool
     var recenterTrigger: Int = 0
+    @AppStorage(TeteMapStyle.storageKey) private var mapStyleRaw: String = TeteMapStyle.muted.rawValue
 
     final class Coordinator {
         var lastLat: Double?
         var lastLon: Double?
         var lastTrigger: Int = 0
+        var lastStyleSignature: String?
         let annotation = MKPointAnnotation()
     }
 
@@ -954,8 +947,14 @@ struct SinglePinMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
-        map.overrideUserInterfaceStyle = isDark ? .dark : .light
         let coord = context.coordinator
+        let mapStyle = TeteMapStyle.resolve(mapStyleRaw)
+        let styleSig = "\(mapStyle.rawValue)-\(isDark)"
+        if coord.lastStyleSignature != styleSig {
+            coord.lastStyleSignature = styleSig
+            mapStyle.apply(to: map, appIsDark: isDark)
+        }
+
         coord.annotation.coordinate = coordinate
         coord.annotation.title = title
 
@@ -983,26 +982,24 @@ struct SinglePinMapView: UIViewRepresentable {
 }
 
 final class SpeedRouteOverlay: NSObject, MKOverlay {
-    struct Segment {
-        let start: MKMapPoint
-        let end: MKMapPoint
-        let speedKmh: Int
-    }
-
     let coordinate: CLLocationCoordinate2D
     let boundingMapRect: MKMapRect
-    let segments: [Segment]
+    let segments: [TeteRouteDrawing.RawMapSegment]
+    let startMapPoint: MKMapPoint?
+    let endMapPoint: MKMapPoint?
 
     init(points: [(coord: CLLocationCoordinate2D, speed: Int)]) {
         guard points.count >= 2 else {
             self.coordinate = points.first?.coord ?? CLLocationCoordinate2D(latitude: 30.58, longitude: 114.27)
             self.boundingMapRect = .world
             self.segments = []
+            self.startMapPoint = nil
+            self.endMapPoint = nil
             super.init()
             return
         }
 
-        var segs: [Segment] = []
+        var segs: [TeteRouteDrawing.RawMapSegment] = []
         segs.reserveCapacity(points.count - 1)
         var minX = Double.greatestFiniteMagnitude
         var minY = Double.greatestFiniteMagnitude
@@ -1013,7 +1010,7 @@ final class SpeedRouteOverlay: NSObject, MKOverlay {
             let mp0 = MKMapPoint(points[i].coord)
             let mp1 = MKMapPoint(points[i + 1].coord)
             let avgSpd = (points[i].speed + points[i + 1].speed) / 2
-            segs.append(Segment(start: mp0, end: mp1, speedKmh: avgSpd))
+            segs.append(TeteRouteDrawing.RawMapSegment(start: mp0, end: mp1, speedKmh: avgSpd))
             minX = min(minX, mp0.x, mp1.x)
             minY = min(minY, mp0.y, mp1.y)
             maxX = max(maxX, mp0.x, mp1.x)
@@ -1030,64 +1027,52 @@ final class SpeedRouteOverlay: NSObject, MKOverlay {
         self.boundingMapRect = rect
         self.coordinate = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
         self.segments = segs
+        self.startMapPoint = segs.first?.start
+        self.endMapPoint = segs.last?.end
         super.init()
     }
 }
 
 final class SpeedRouteOverlayRenderer: MKOverlayRenderer {
     private let routeOverlay: SpeedRouteOverlay
+    var mapStyle: TeteMapStyle
+    var appIsDark: Bool
 
-    init(routeOverlay: SpeedRouteOverlay) {
+    init(routeOverlay: SpeedRouteOverlay, mapStyle: TeteMapStyle, appIsDark: Bool) {
         self.routeOverlay = routeOverlay
+        self.mapStyle = mapStyle
+        self.appIsDark = appIsDark
         super.init(overlay: routeOverlay)
-    }
-
-    private static func color(forSpeed speed: Int) -> UIColor {
-        if speed < 20 {
-            return UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: 0.96)   // Congestion Red
-        } else if speed < 38 {
-            return UIColor(red: 249/255, green: 115/255, blue: 22/255, alpha: 0.96)  // Slow Orange
-        } else if speed < 55 {
-            return UIColor(red: 234/255, green: 179/255, blue: 8/255, alpha: 0.96)   // Urban Amber-Lime
-        } else if speed < 80 {
-            return UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: 0.96)   // Smooth Green
-        } else {
-            return UIColor(red: 14/255, green: 165/255, blue: 233/255, alpha: 0.96)  // Highway Electric Cyan
-        }
     }
 
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         guard !routeOverlay.segments.isEmpty else { return }
-        let coreWidth = max(2.0, 5.2 / zoomScale)
-        let casingWidth = coreWidth * 1.38
+        let safeZoom = max(zoomScale, 0.0000001)
+        let coreWidth = max(2.0, 5.2 / safeZoom)
 
         context.saveGState()
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
+        let screenSegs = TeteRouteDrawing.decimateToScreenSegments(
+            segments: routeOverlay.segments,
+            zoomScale: safeZoom,
+            pointConverter: { self.point(for: $0) }
+        )
 
-        // Base dark outer casing so route colors pop against both light & dark road maps
-        let fullPath = CGMutablePath()
-        for (idx, seg) in routeOverlay.segments.enumerated() {
-            let p0 = point(for: seg.start)
-            let p1 = point(for: seg.end)
-            if idx == 0 { fullPath.move(to: p0) }
-            fullPath.addLine(to: p1)
-        }
-        context.setStrokeColor(UIColor(white: 0.08, alpha: 0.32).cgColor)
-        context.setLineWidth(casingWidth)
-        context.addPath(fullPath)
-        context.strokePath()
+        var avoidPts: [CGPoint] = []
+        if let s = routeOverlay.startMapPoint { avoidPts.append(point(for: s)) }
+        if let e = routeOverlay.endMapPoint { avoidPts.append(point(for: e)) }
+        var placedChevrons: [CGPoint] = []
 
-        context.setLineWidth(coreWidth)
-        for seg in routeOverlay.segments {
-            let p0 = point(for: seg.start)
-            let p1 = point(for: seg.end)
-            context.setStrokeColor(Self.color(forSpeed: seg.speedKmh).cgColor)
-            context.move(to: p0)
-            context.addLine(to: p1)
-            context.strokePath()
-        }
-
+        TeteRouteDrawing.drawTrail(
+            screenSegments: screenSegs,
+            in: context,
+            zoomScale: safeZoom,
+            coreWidth: coreWidth,
+            mapStyle: mapStyle,
+            appIsDark: appIsDark,
+            isDimmed: false,
+            avoidPoints: avoidPts,
+            placedChevrons: &placedChevrons
+        )
         context.restoreGState()
     }
 }
@@ -1114,6 +1099,7 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
     let recenterSeed: Int
     let peakPoint: DriveTrackPoint?
     let maxSpeedKmh: Int
+    let mapStyle: TeteMapStyle
     let isDark: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -1126,7 +1112,15 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
-        map.overrideUserInterfaceStyle = isDark ? .dark : .light
+        context.coordinator.mapStyle = mapStyle
+        context.coordinator.appIsDark = isDark
+        let styleSig = "\(mapStyle.rawValue)-\(isDark)"
+        let styleChanged = (context.coordinator.lastStyleSignature != styleSig)
+        if styleChanged {
+            context.coordinator.lastStyleSignature = styleSig
+            mapStyle.apply(to: map, appIsDark: isDark)
+        }
+
         guard track.count >= 2 else { return }
 
         let geometrySig = "\(track.first?.id ?? 0)-\(track.last?.id ?? 0)-\(track.count)"
@@ -1145,8 +1139,16 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
                 return (CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude), pt.speedKmh)
             }
             let overlay = SpeedRouteOverlay(points: gcjPoints)
+            context.coordinator.currentOverlay = overlay
             context.coordinator.cachedGCJCoords = gcjPoints.map(\.coord)
             map.addOverlay(overlay)
+        } else if styleChanged, let overlay = context.coordinator.currentOverlay {
+            if let renderer = (map.renderer(for: overlay) as? SpeedRouteOverlayRenderer) ?? context.coordinator.activeRenderer {
+                renderer.mapStyle = mapStyle
+                renderer.appIsDark = isDark
+                renderer.setNeedsDisplay()
+                renderer.setNeedsDisplay(overlay.boundingMapRect)
+            }
         }
 
         if needsAnnotationRebuild {
@@ -1194,12 +1196,23 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
         var lastGeometrySignature: String?
         var lastAnnotationSignature: String?
         var lastInitialFitKey: String?
+        var lastStyleSignature: String?
         var lastRecenterSeed: Int = -1
+        var mapStyle: TeteMapStyle = .muted
+        var appIsDark: Bool = false
         var cachedGCJCoords: [CLLocationCoordinate2D] = []
+        var currentOverlay: SpeedRouteOverlay?
+        weak var activeRenderer: SpeedRouteOverlayRenderer?
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let speedOverlay = overlay as? SpeedRouteOverlay {
-                return SpeedRouteOverlayRenderer(routeOverlay: speedOverlay)
+                let r = SpeedRouteOverlayRenderer(
+                    routeOverlay: speedOverlay,
+                    mapStyle: mapStyle,
+                    appIsDark: appIsDark
+                )
+                activeRenderer = r
+                return r
             }
             return MKOverlayRenderer(overlay: overlay)
         }

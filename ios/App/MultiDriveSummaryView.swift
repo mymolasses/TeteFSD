@@ -40,6 +40,7 @@ struct MultiDriveSummaryView: View {
     @State private var listSortMode: MultiDriveListSortMode = .newest
     @State private var showCustomTimePickers: Bool = false
     @State private var selectedDailyChartItemID: String? = nil
+    @AppStorage(TeteMapStyle.storageKey) private var mapStyleRaw: String = TeteMapStyle.muted.rawValue
 
     init(
         initialPreset: MultiDriveQuickRange = .last7Days,
@@ -496,6 +497,8 @@ struct MultiDriveSummaryView: View {
         let mapH: CGFloat = isMapExpanded ? expandedMapH : 276
         let trails = activeTrails
         let peakInfo = overallPeakPointFromTracks
+        let mapStyle = TeteMapStyle.resolve(mapStyleRaw)
+        let useDarkLegend = mapStyle.usesDarkTrajectoryPalette(appIsDark: colorScheme == .dark)
 
         return ZStack(alignment: .bottomLeading) {
             if !trails.isEmpty {
@@ -506,6 +509,7 @@ struct MultiDriveSummaryView: View {
                     peakPoint: peakInfo?.point,
                     maxSpeedKmh: max(sum.maxSpeedKmh, peakInfo?.speedKmh ?? 0),
                     recenterSeed: mapRecenterSeed,
+                    mapStyle: mapStyle,
                     isDark: colorScheme == .dark
                 )
                 #endif
@@ -530,51 +534,97 @@ struct MultiDriveSummaryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(TetePalette.card)
             }
-
+        }
+        .overlay(alignment: .top) {
             if !trails.isEmpty {
-                // Bottom-left real-time speed legend
-                HStack(spacing: 7) {
-                    legendDot(color: Color(red: 239/255, green: 68/255, blue: 68/255), text: "<25")
-                    legendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "25-50")
-                    legendDot(color: Color(red: 34/255, green: 197/255, blue: 94/255), text: "50-80")
-                    legendDot(color: Color(red: 14/255, green: 165/255, blue: 233/255), text: "80+")
-                    Text("km/h")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
+                HStack(spacing: 4) {
+                    if isMapExpanded {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .opacity(0.86)
+                            Text(formattedRangeTimeBadge)
+                                .font(.system(size: 10.8, weight: .semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.55)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8.5)
+                        .frame(height: 32)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .layoutPriority(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        MapStyleSwitcherMenu()
+
+                        Image(systemName: "location.viewfinder")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Color.black.opacity(0.68), in: Circle())
+                            .contentShape(Circle())
+                            .highPriorityGesture(
+                                TapGesture().onEnded {
+                                    #if os(iOS)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    #endif
+                                    highlightedDriveID = nil
+                                    mapRecenterSeed += 1
+                                }
+                            )
+
+                        HStack(spacing: 3) {
+                            Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(isMapExpanded ? "收起" : "大图")
+                                .font(.system(size: 11.2, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8.5)
+                        .frame(height: 32)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .contentShape(Capsule())
+                        .highPriorityGesture(
+                            TapGesture().onEnded {
+                                #if os(iOS)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                    isMapExpanded.toggle()
+                                    if isMapExpanded {
+                                        scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.black.opacity(0.64), in: Capsule())
                 .padding(10)
             }
         }
-        .overlay(alignment: .topLeading) {
-            if !trails.isEmpty && isMapExpanded {
-                HStack(spacing: 4.5) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .opacity(0.86)
-                    Text(formattedRangeTimeBadge)
-                        .font(.system(size: 11.2, weight: .semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 11)
-                .frame(height: 34)
-                .background(Color.black.opacity(0.66), in: Capsule())
-                .padding(10)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: .bottom) {
             if !trails.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "location.viewfinder")
-                        .font(.system(size: 13, weight: .bold))
+                    SpeedRainbowLegendCapsule(isDarkMap: useDarkLegend)
+
+                    Spacer(minLength: 6)
+
+                    if highlightedDriveID != nil {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("全部 \(trails.count) 段")
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        }
                         .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Color.black.opacity(0.66), in: Circle())
-                        .contentShape(Circle())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(TetePalette.accent.opacity(0.94), in: Capsule())
+                        .contentShape(Capsule())
                         .highPriorityGesture(
                             TapGesture().onEnded {
                                 #if os(iOS)
@@ -584,73 +634,23 @@ struct MultiDriveSummaryView: View {
                                 mapRecenterSeed += 1
                             }
                         )
-
-                    HStack(spacing: 4) {
-                        Image(systemName: isMapExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(isMapExpanded ? "收起" : "大图")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .frame(height: 34)
-                    .background(Color.black.opacity(0.66), in: Capsule())
-                    .contentShape(Capsule())
-                    .highPriorityGesture(
-                        TapGesture().onEnded {
-                            #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            #endif
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                                isMapExpanded.toggle()
-                                if isMapExpanded {
-                                    scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
-                                }
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        HStack(spacing: 4) {
+                            if isLoadingTracks {
+                                ProgressView().tint(.white).scaleEffect(0.65)
                             }
+                            Text("\(trails.count) 段轨迹")
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
                         }
-                    )
+                        .padding(.horizontal, 9.5)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
                 .padding(10)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !trails.isEmpty {
-                if highlightedDriveID != nil {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 9.5, weight: .bold))
-                        Text("全部 \(trails.count) 段")
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(TetePalette.accent.opacity(0.94), in: Capsule())
-                    .contentShape(Capsule())
-                    .highPriorityGesture(
-                        TapGesture().onEnded {
-                            #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            #endif
-                            highlightedDriveID = nil
-                            mapRecenterSeed += 1
-                        }
-                    )
-                    .padding(10)
-                } else {
-                    HStack(spacing: 4) {
-                        if isLoadingTracks {
-                            ProgressView().tint(.white).scaleEffect(0.65)
-                        }
-                        Text("\(trails.count) 段轨迹")
-                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.64), in: Capsule())
-                    .padding(10)
-                }
             }
         }
         .frame(height: mapH)
@@ -659,17 +659,6 @@ struct MultiDriveSummaryView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(TetePalette.hairline, lineWidth: 1)
         )
-    }
-
-    private func legendDot(color: Color, text: String) -> some View {
-        HStack(spacing: 3.5) {
-            Circle()
-                .fill(color)
-                .frame(width: 6.8, height: 6.8)
-            Text(text)
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
-        }
     }
 
     // MARK: - 3. Multi-Trip FSD Ratio & Mileage Hero Card (1:1 Visually Aligned with DriveDetailView + Range Time Badge)
@@ -1435,15 +1424,9 @@ struct MultiDriveMapTrail {
 }
 
 final class MultiTripRouteOverlay: NSObject, MKOverlay {
-    struct Segment {
-        let start: MKMapPoint
-        let end: MKMapPoint
-        let speedKmh: Int
-    }
-
     struct RenderedTrail {
         let driveID: Int
-        let segments: [Segment]
+        let segments: [TeteRouteDrawing.RawMapSegment]
         let startCoord: CLLocationCoordinate2D
         let endCoord: CLLocationCoordinate2D
         let boundingRect: MKMapRect
@@ -1467,7 +1450,7 @@ final class MultiTripRouteOverlay: NSObject, MKOverlay {
                 let g = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
                 return (CLLocationCoordinate2D(latitude: g.latitude, longitude: g.longitude), pt.speedKmh)
             }
-            var segs: [Segment] = []
+            var segs: [TeteRouteDrawing.RawMapSegment] = []
             segs.reserveCapacity(gcjPts.count - 1)
             var tMinX = Double.greatestFiniteMagnitude
             var tMinY = Double.greatestFiniteMagnitude
@@ -1478,7 +1461,7 @@ final class MultiTripRouteOverlay: NSObject, MKOverlay {
                 let p0 = MKMapPoint(gcjPts[i].coord)
                 let p1 = MKMapPoint(gcjPts[i + 1].coord)
                 let avgSpd = (gcjPts[i].spd + gcjPts[i + 1].spd) / 2
-                segs.append(Segment(start: p0, end: p1, speedKmh: avgSpd))
+                segs.append(TeteRouteDrawing.RawMapSegment(start: p0, end: p1, speedKmh: avgSpd))
                 tMinX = min(tMinX, p0.x, p1.x)
                 tMinY = min(tMinY, p0.y, p1.y)
                 tMaxX = max(tMaxX, p0.x, p1.x)
@@ -1532,39 +1515,29 @@ final class MultiTripRouteOverlay: NSObject, MKOverlay {
 final class MultiTripRouteOverlayRenderer: MKOverlayRenderer {
     private let multiOverlay: MultiTripRouteOverlay
     var highlightedDriveID: Int?
+    var mapStyle: TeteMapStyle
+    var appIsDark: Bool
 
     init(
         multiOverlay: MultiTripRouteOverlay,
-        highlightedDriveID: Int?
+        highlightedDriveID: Int?,
+        mapStyle: TeteMapStyle,
+        appIsDark: Bool
     ) {
         self.multiOverlay = multiOverlay
         self.highlightedDriveID = highlightedDriveID
+        self.mapStyle = mapStyle
+        self.appIsDark = appIsDark
         super.init(overlay: multiOverlay)
-    }
-
-    private static func speedColor(_ speed: Int, alpha: CGFloat) -> UIColor {
-        if speed < 20 {
-            return UIColor(red: 239/255, green: 68/255, blue: 68/255, alpha: alpha)
-        } else if speed < 38 {
-            return UIColor(red: 249/255, green: 115/255, blue: 22/255, alpha: alpha)
-        } else if speed < 55 {
-            return UIColor(red: 234/255, green: 179/255, blue: 8/255, alpha: alpha)
-        } else if speed < 80 {
-            return UIColor(red: 34/255, green: 197/255, blue: 94/255, alpha: alpha)
-        } else {
-            return UIColor(red: 14/255, green: 165/255, blue: 233/255, alpha: alpha)
-        }
     }
 
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         guard !multiOverlay.trails.isEmpty else { return }
+        let safeZoom = max(zoomScale, 0.0000001)
+        let baseCoreW = max(1.8, (multiOverlay.trails.count > 20 ? 4.1 : 4.8) / safeZoom)
 
-        let baseCoreW = max(1.8, (multiOverlay.trails.count > 20 ? 4.0 : 4.8) / zoomScale)
         context.saveGState()
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
 
-        // Draw non-highlighted trails first, then highlighted trail on top
         let orderedTrails: [MultiTripRouteOverlay.RenderedTrail]
         if let hl = highlightedDriveID {
             orderedTrails = multiOverlay.trails.filter { $0.driveID != hl } + multiOverlay.trails.filter { $0.driveID == hl }
@@ -1572,35 +1545,42 @@ final class MultiTripRouteOverlayRenderer: MKOverlayRenderer {
             orderedTrails = multiOverlay.trails
         }
 
+        var avoidPts: [CGPoint] = []
+        if let hl = highlightedDriveID, let focused = multiOverlay.trails.first(where: { $0.driveID == hl }) {
+            avoidPts.append(point(for: MKMapPoint(focused.startCoord)))
+            avoidPts.append(point(for: MKMapPoint(focused.endCoord)))
+        } else {
+            if let first = multiOverlay.trails.first {
+                avoidPts.append(point(for: MKMapPoint(first.startCoord)))
+            }
+            if let last = multiOverlay.trails.last {
+                avoidPts.append(point(for: MKMapPoint(last.endCoord)))
+            }
+        }
+
+        var placedChevrons: [CGPoint] = []
         for trail in orderedTrails where !trail.segments.isEmpty {
             let isDimmed = (highlightedDriveID != nil && trail.driveID != highlightedDriveID)
             let isFocused = (highlightedDriveID != nil && trail.driveID == highlightedDriveID)
-            let alpha: CGFloat = isDimmed ? 0.22 : 0.94
             let lineW = isFocused ? (baseCoreW * 1.32) : baseCoreW
 
-            let fullPath = CGMutablePath()
-            for (idx, seg) in trail.segments.enumerated() {
-                let p0 = point(for: seg.start)
-                let p1 = point(for: seg.end)
-                if idx == 0 { fullPath.move(to: p0) }
-                fullPath.addLine(to: p1)
-            }
+            let screenSegs = TeteRouteDrawing.decimateToScreenSegments(
+                segments: trail.segments,
+                zoomScale: safeZoom,
+                pointConverter: { self.point(for: $0) }
+            )
 
-            // Outer contrast casing
-            context.setStrokeColor(UIColor(white: 0.06, alpha: isDimmed ? 0.10 : 0.28).cgColor)
-            context.setLineWidth(lineW * 1.34)
-            context.addPath(fullPath)
-            context.strokePath()
-
-            context.setLineWidth(lineW)
-            for seg in trail.segments {
-                let p0 = point(for: seg.start)
-                let p1 = point(for: seg.end)
-                context.setStrokeColor(Self.speedColor(seg.speedKmh, alpha: alpha).cgColor)
-                context.move(to: p0)
-                context.addLine(to: p1)
-                context.strokePath()
-            }
+            TeteRouteDrawing.drawTrail(
+                screenSegments: screenSegs,
+                in: context,
+                zoomScale: safeZoom,
+                coreWidth: lineW,
+                mapStyle: mapStyle,
+                appIsDark: appIsDark,
+                isDimmed: isDimmed,
+                avoidPoints: avoidPts,
+                placedChevrons: &placedChevrons
+            )
         }
 
         context.restoreGState()
@@ -1613,6 +1593,7 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
     let peakPoint: DriveTrackPoint?
     let maxSpeedKmh: Int
     let recenterSeed: Int
+    let mapStyle: TeteMapStyle
     let isDark: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -1625,14 +1606,22 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
-        map.overrideUserInterfaceStyle = isDark ? .dark : .light
+        context.coordinator.mapStyle = mapStyle
+        context.coordinator.appIsDark = isDark
+        let styleSig = "\(mapStyle.rawValue)-\(isDark)"
+        let styleChanged = (context.coordinator.lastStyleSignature != styleSig)
+        if styleChanged {
+            context.coordinator.lastStyleSignature = styleSig
+            mapStyle.apply(to: map, appIsDark: isDark)
+        }
+
         guard !trails.isEmpty else { return }
 
         let geometrySig = "\(trails.map(\.driveID))-\(trails.reduce(0) { $0 + $1.points.count })"
         let annotationSig = "\(geometrySig)-\(highlightedDriveID ?? -1)-\(maxSpeedKmh)"
         let needsGeometryRebuild = (context.coordinator.lastGeometrySignature != geometrySig)
         let needsAnnotationRebuild = needsGeometryRebuild || (context.coordinator.lastAnnotationSignature != annotationSig)
-        let needsStyleRepaint = (context.coordinator.highlightedDriveID != highlightedDriveID)
+        let needsStyleRepaint = styleChanged || (context.coordinator.highlightedDriveID != highlightedDriveID)
         let needsRecenter = (context.coordinator.lastRecenterSeed != recenterSeed)
             || (context.coordinator.lastHighlightedID != highlightedDriveID)
             || (context.coordinator.lastDriveSetKey != "\(trails.map(\.driveID))")
@@ -1649,6 +1638,8 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
             if let overlay = context.coordinator.currentOverlay,
                let renderer = (map.renderer(for: overlay) as? MultiTripRouteOverlayRenderer) ?? context.coordinator.activeRenderer {
                 renderer.highlightedDriveID = highlightedDriveID
+                renderer.mapStyle = mapStyle
+                renderer.appIsDark = isDark
                 renderer.setNeedsDisplay()
                 renderer.setNeedsDisplay(overlay.boundingMapRect)
             } else if let overlay = context.coordinator.currentOverlay {
@@ -1711,9 +1702,12 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
         var lastGeometrySignature: String?
         var lastAnnotationSignature: String?
         var lastDriveSetKey: String?
+        var lastStyleSignature: String?
         var lastRecenterSeed: Int = -1
         var lastHighlightedID: Int? = nil
         var highlightedDriveID: Int? = nil
+        var mapStyle: TeteMapStyle = .muted
+        var appIsDark: Bool = false
         var currentOverlay: MultiTripRouteOverlay?
         weak var activeRenderer: MultiTripRouteOverlayRenderer?
 
@@ -1721,7 +1715,9 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
             if let multi = overlay as? MultiTripRouteOverlay {
                 let r = MultiTripRouteOverlayRenderer(
                     multiOverlay: multi,
-                    highlightedDriveID: highlightedDriveID
+                    highlightedDriveID: highlightedDriveID,
+                    mapStyle: mapStyle,
+                    appIsDark: appIsDark
                 )
                 activeRenderer = r
                 return r

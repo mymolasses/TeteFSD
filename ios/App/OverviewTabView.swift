@@ -1740,6 +1740,10 @@ struct OverviewTabView: View {
                 )
                 .frame(height: 186)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    MapStyleSwitcherMenu()
+                        .padding(10)
+                }
 
                 Button {
                     #if os(iOS)
