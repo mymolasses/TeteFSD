@@ -107,7 +107,6 @@ struct SettingsTabView: View {
     }
 
     private var themeCard: some View {
-        let currentMode = AppThemeMode(rawValue: themeModeRaw) ?? .system
         return VStack(alignment: .leading, spacing: 14) {
             Text("外观、桌面图标与车辆名称")
                 .font(.system(size: 15, weight: .semibold))
@@ -1259,10 +1258,21 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.9",
+            build: "Build 39",
+            subtitle: "地图精简为纯粹实时车速路线 · 区间 FSD 汇总卡片与展开大图全面补齐区间时间展示",
+            isLatest: true,
+            highlights: [
+                "精简地图为纯粹的五档实时车速渐变路线：鉴于特斯拉云端仅推送 1 英里累计里程表、不含秒级 FSD 开关状态，彻底移除单程详情与多段行程汇总地图中的 FSD 路线着色、手动接管估算标点与展开列表，地图界面回归清爽纯粹的实时车速路线与极速锚点。",
+                "「区间 FSD 汇总」卡片新增区间时间胶囊：与单程详情卡片 1:1 呼应，在「区间 FSD 汇总」标题右侧清晰展示当前统计区间起止时间（智能适配单日、多日与自定义精确时分格式），右侧 2×2 矩阵同步展示 0.01 km 精度里程与段数耗时。",
+                "展开地图「大图」时同步展示行程/区间时间：在单程详情与多段汇总页点击「大图」放大地图时，地图左上角自动浮现半透明时间胶囊，且下方统计卡片顶栏时间亦保持同屏可见，查看大图或截图时时间信息一目了然。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.9.8",
             build: "Build 38",
             subtitle: "多段行程汇总 1:1 均衡重构 · 全站里程精确至 0.01 km · 地图接管文字/圆点开关与点击气泡 · 接管列表折叠 & 分包配对零误报校准",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "重构「多段行程路线与智驾汇总」卡片 1:1 对齐单程详情：升级为左侧大字号占比+版本胶囊、右侧等高 2×2 内嵌遥测矩阵（智驾里程 / 已遥测或区间总计 / 手动接管 / 累计耗时），并将全站单程、多程、列表与总览里程统一精确到小数点后两位（0.01 km）。",
                 "地图新增「💬 接管提示 ⇄ ● 仅标点」切换开关与点击详情气泡：单程详情与多段汇总地图左上角均支持一键隐藏悬浮文字气泡；关闭后在橙色高亮接管路段上仅保留精巧的白环橙芯标点，手指点击任意圆点即可弹出接管阶段、时刻、持续时长与精确距离气泡。",

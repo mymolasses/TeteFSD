@@ -5,27 +5,15 @@ import Charts
 import TeteFSDCore
 #endif
 
-enum DriveMapColorMode: String, CaseIterable, Identifiable {
-    case fsdHighlight = "fsdHighlight"
-    case speedGradient = "speedGradient"
-
-    var id: String { rawValue }
-}
-
 struct DriveDetailView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
     let drive: DriveRecord
 
-    @AppStorage("tetefsd.map.showTakeoverTextLabels") private var showTakeoverTextLabels: Bool = true
     @State private var track: [DriveTrackPoint] = []
-    @State private var fsdSamples: [FSDTelemetrySamplePoint] = []
     @State private var isLoadingTrack = true
     @State private var showEraNote = false
     @State private var isMapExpanded = false
-    @State private var mapColorMode: DriveMapColorMode
-    @State private var focusedTakeoverID: Int? = nil
-    @State private var isTakeoverListExpanded = false
     @State private var mapRecenterSeed: Int = 0
     @State private var isStatsExpanded = true
     @State private var showTrafficSheet = false
@@ -33,7 +21,6 @@ struct DriveDetailView: View {
 
     init(drive: DriveRecord) {
         self.drive = drive
-        _mapColorMode = State(initialValue: drive.fsdPercentage != nil ? .fsdHighlight : .speedGradient)
     }
 
     private var deepStats: DriveDeepStats {
@@ -48,14 +35,9 @@ struct DriveDetailView: View {
         TrafficEfficiencyAnalyzer.analyze(drive: drive, track: track)
     }
 
-    private var takeoverSegments: [ManualTakeoverSegment] {
-        ManualTakeoverLocator.locate(drive: drive, track: track, samples: fsdSamples)
-    }
-
     var body: some View {
         let stats = deepStats
         let traffic = trafficReport
-        let takeovers = takeoverSegments
 
         return GeometryReader { viewportGeo in
             ScrollViewReader { scrollProxy in
@@ -63,12 +45,11 @@ struct DriveDetailView: View {
                     VStack(spacing: 16) {
                         routeMapSection(
                             stats: stats,
-                            takeovers: takeovers,
                             viewportHeight: viewportGeo.size.height,
                             scrollProxy: scrollProxy
                         )
                         .id("driveDetailMapTop")
-                        fsdBreakdownCard(takeovers: takeovers, scrollProxy: scrollProxy)
+                        fsdBreakdownCard
                         if !track.isEmpty {
                             trafficEfficiencyEntryCard(report: traffic)
                         }
@@ -91,38 +72,26 @@ struct DriveDetailView: View {
         }
         .task {
             isLoadingTrack = true
-            let sampleFrom = drive.startDate.addingTimeInterval(-21600)
-            let sampleTo = (drive.endDate ?? drive.startDate.addingTimeInterval(Double(max(1, drive.durationMin)) * 60.0)).addingTimeInterval(1800)
-            async let fetchedTrack = store.grafana.fetchDriveTrack(config: store.config, driveID: drive.id)
-            async let fetchedSamples = store.grafana.fetchFSDSamples(config: store.config, from: sampleFrom, to: sampleTo)
-            track = (try? await fetchedTrack) ?? []
-            fsdSamples = (try? await fetchedSamples) ?? []
+            track = (try? await store.grafana.fetchDriveTrack(config: store.config, driveID: drive.id)) ?? []
             isLoadingTrack = false
         }
     }
 
-    // MARK: - 1. FSD / Speed Dual-Mode Route Map with High-Salience Manual Takeover Highlights & Duration Callouts
+    // MARK: - 1. Real-Time Speed Gradient Route Map
 
     private func routeMapSection(
         stats: DriveDeepStats,
-        takeovers: [ManualTakeoverSegment],
         viewportHeight: CGFloat,
         scrollProxy: ScrollViewProxy
     ) -> some View {
-        let expandedMapH = max(455, viewportHeight - 196)
+        let expandedMapH = max(435, viewportHeight - 208)
         let mapH: CGFloat = isMapExpanded ? expandedMapH : 268
-        let focusedTakeover = takeovers.first { $0.id == focusedTakeoverID }
 
         return ZStack(alignment: .bottomLeading) {
             if track.count >= 2 {
                 #if os(iOS)
                 SpeedGradientRouteMapView(
                     track: track,
-                    takeovers: takeovers,
-                    hasFSDTelemetry: drive.fsdPercentage != nil,
-                    colorMode: mapColorMode,
-                    showTakeoverTextLabels: showTakeoverTextLabels,
-                    focusedTakeover: focusedTakeover,
                     recenterSeed: mapRecenterSeed,
                     peakPoint: stats.maxSpeedPoint,
                     maxSpeedKmh: stats.maxSpeedKmh,
@@ -143,28 +112,15 @@ struct DriveDetailView: View {
             }
 
             if track.count >= 2 {
-                // Bottom-left adaptive legend pill
+                // Bottom-left speed legend pill
                 HStack(spacing: 8) {
-                    if mapColorMode == .fsdHighlight {
-                        if drive.fsdPercentage != nil {
-                            speedLegendDot(color: Color(red: 37/255, green: 99/255, blue: 235/255), text: "FSD智驾")
-                            speedLegendDot(
-                                color: Color(red: 249/255, green: 115/255, blue: 22/255),
-                                text: takeovers.isEmpty ? "全程零接管" : "手动接管(\(takeovers.count)处高亮)",
-                                hasWhiteRing: !takeovers.isEmpty
-                            )
-                        } else {
-                            speedLegendDot(color: Color(red: 16/255, green: 185/255, blue: 129/255), text: "未开单程遥测轨迹")
-                        }
-                    } else {
-                        speedLegendDot(color: Color(red: 239/255, green: 68/255, blue: 68/255), text: "<25")
-                        speedLegendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "25-50")
-                        speedLegendDot(color: Color(red: 34/255, green: 197/255, blue: 94/255), text: "50-80")
-                        speedLegendDot(color: Color(red: 14/255, green: 165/255, blue: 233/255), text: "80+")
-                        Text("km/h")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.78))
-                    }
+                    speedLegendDot(color: Color(red: 239/255, green: 68/255, blue: 68/255), text: "<25")
+                    speedLegendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "25-50")
+                    speedLegendDot(color: Color(red: 34/255, green: 197/255, blue: 94/255), text: "50-80")
+                    speedLegendDot(color: Color(red: 14/255, green: 165/255, blue: 233/255), text: "80+")
+                    Text("km/h")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.78))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -173,92 +129,20 @@ struct DriveDetailView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if track.count >= 2 {
-                HStack(spacing: 6) {
-                    HStack(spacing: 4.5) {
-                        Image(systemName: mapColorMode == .fsdHighlight ? "steeringwheel" : "speedometer")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(mapColorMode == .fsdHighlight ? "FSD着色" : "车速着色")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 8.8, weight: .bold))
-                            .opacity(0.76)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .frame(height: 34)
-                    .background(Color.black.opacity(0.68), in: Capsule())
-                    .contentShape(Capsule())
-                    .highPriorityGesture(
-                        TapGesture().onEnded {
-                            #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            #endif
-                            mapColorMode = (mapColorMode == .fsdHighlight) ? .speedGradient : .fsdHighlight
-                        }
-                    )
-
-                    if mapColorMode == .fsdHighlight && !takeovers.isEmpty {
-                        HStack(spacing: 4) {
-                            if showTakeoverTextLabels {
-                                Image(systemName: "text.bubble.fill")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                Text("接管提示")
-                                    .font(.system(size: 11.2, weight: .semibold))
-                            } else {
-                                Circle()
-                                    .fill(Color(red: 249/255, green: 115/255, blue: 22/255))
-                                    .frame(width: 7.5, height: 7.5)
-                                    .overlay(Circle().stroke(Color.white, lineWidth: 1.3))
-                                Text("仅标点")
-                                    .font(.system(size: 11.2, weight: .semibold))
-                            }
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 34)
-                        .background(
-                            showTakeoverTextLabels
-                                ? Color(red: 234/255, green: 88/255, blue: 12/255).opacity(0.90)
-                                : Color.black.opacity(0.68),
-                            in: Capsule()
-                        )
-                        .contentShape(Capsule())
-                        .highPriorityGesture(
-                            TapGesture().onEnded {
-                                #if os(iOS)
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                #endif
-                                showTakeoverTextLabels.toggle()
-                            }
-                        )
-                    }
-                }
-                .padding(10)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if track.count >= 2 && focusedTakeoverID != nil {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 9.5, weight: .bold))
-                    Text("全览路线")
-                        .font(.system(size: 11, weight: .bold))
+            if track.count >= 2 && isMapExpanded {
+                HStack(spacing: 4.5) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .opacity(0.86)
+                    Text(formattedDriveTimeRange)
+                        .font(.system(size: 11.2, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(red: 234/255, green: 88/255, blue: 12/255).opacity(0.94), in: Capsule())
-                .contentShape(Capsule())
-                .highPriorityGesture(
-                    TapGesture().onEnded {
-                        #if os(iOS)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        #endif
-                        focusedTakeoverID = nil
-                        mapRecenterSeed += 1
-                    }
-                )
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .background(Color.black.opacity(0.66), in: Capsule())
                 .padding(10)
             }
         }
@@ -276,7 +160,6 @@ struct DriveDetailView: View {
                                 #if os(iOS)
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 #endif
-                                focusedTakeoverID = nil
                                 mapRecenterSeed += 1
                             }
                         )
@@ -317,18 +200,11 @@ struct DriveDetailView: View {
         )
     }
 
-    private func speedLegendDot(color: Color, text: String, hasWhiteRing: Bool = false) -> some View {
+    private func speedLegendDot(color: Color, text: String) -> some View {
         HStack(spacing: 4) {
             Circle()
                 .fill(color)
                 .frame(width: 7, height: 7)
-                .overlay(
-                    Group {
-                        if hasWhiteRing {
-                            Circle().stroke(Color.white, lineWidth: 1.3)
-                        }
-                    }
-                )
             Text(text)
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.white)
@@ -390,10 +266,7 @@ struct DriveDetailView: View {
         return ("行驶耗时", drive.durationMin < 100 ? "\(drive.durationMin) 分钟" : durStr)
     }
 
-    private func fsdBreakdownCard(
-        takeovers: [ManualTakeoverSegment],
-        scrollProxy: ScrollViewProxy
-    ) -> some View {
+    private var fsdBreakdownCard: some View {
         let era = drive.fsdEra(activatedAt: store.fsdActivatedAt, telemetryEnabledAt: store.telemetryEnabledAt)
         let actDate = store.fsdActivatedDateString ?? "启用日"
         let telTime = store.telemetryEnabledDisplayText ?? "开启实时遥测"
@@ -401,8 +274,6 @@ struct DriveDetailView: View {
             guard let s = drive.startSoc, let e = drive.endSoc else { return nil }
             return "\(s)%→\(e)%"
         }()
-        let takeoverTint = Color(red: 234/255, green: 88/255, blue: 12/255)
-        let takeoverBarTint = Color(red: 249/255, green: 115/255, blue: 22/255)
 
         return VStack(alignment: .leading, spacing: 12) {
             // Row 1: Pure 2-Column Header — [🛞 FSD 智驾统计] on Left <-> [🕒 MM/dd HH:mm - HH:mm] on Right
@@ -434,10 +305,7 @@ struct DriveDetailView: View {
             }
 
             if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
-                let rawManualVal = max(0.0, drive.manualKm ?? (drive.distanceKm - fsdKm))
-                let confirmedTakeoverKm = takeovers.reduce(0.0) { $0 + $1.distanceKm }
-                let hasConfirmedTakeover = !takeovers.isEmpty || (isLoadingTrack && rawManualVal >= ManualTakeoverLocator.minimumTakeoverKm)
-                let displayedManualKm = hasConfirmedTakeover ? max(rawManualVal, confirmedTakeoverKm) : 0.0
+                let manualVal = max(0.0, drive.manualKm ?? (drive.distanceKm - fsdKm))
                 let durSoc = compactDurationAndSocValue
 
                 // Row 2: Visually Balanced 1:1 Height Split — Left Hero (Caption + Percentage + Version) <-> Right 2×2 Recessed Matrix
@@ -497,9 +365,9 @@ struct DriveDetailView: View {
 
                         HStack(spacing: 8) {
                             fsdRightMatrixCell(
-                                caption: "手动接管",
-                                value: formatBalancedKm(displayedManualKm),
-                                valueTint: hasConfirmedTakeover ? takeoverTint : TetePalette.emerald
+                                caption: "人工驾驶",
+                                value: formatBalancedKm(manualVal),
+                                valueTint: manualVal < 0.005 ? TetePalette.emerald : TetePalette.textPrimary
                             )
                             Rectangle()
                                 .fill(TetePalette.hairline)
@@ -521,43 +389,17 @@ struct DriveDetailView: View {
                     )
                 }
 
-                // Row 3: Dual-Color FSD vs Manual Takeover Progress Bar (guarantees >=8pt visible orange tip when confirmed takeover > 0)
+                // Row 3: Clean Blue FSD Ratio Progress Bar
                 GeometryReader { geo in
-                    let totalW = geo.size.width
                     let clampedPct = min(100.0, max(0.0, pct))
-                    let manW: CGFloat = hasConfirmedTakeover
-                        ? max(8.0, totalW * CGFloat(100.0 - clampedPct) / 100.0)
-                        : 0.0
-                    let spacing: CGFloat = (hasConfirmedTakeover && clampedPct > 0.5) ? 2.0 : 0.0
-                    let fsdW = max(0.0, min(totalW - manW - spacing, totalW * CGFloat(clampedPct) / 100.0))
-
                     ZStack(alignment: .leading) {
                         Capsule().fill(TetePalette.subtle)
-                        HStack(spacing: spacing) {
-                            if fsdW > 0.5 {
-                                Rectangle()
-                                    .fill(TetePalette.accent)
-                                    .frame(width: fsdW)
-                            }
-                            if manW > 0.5 {
-                                Rectangle()
-                                    .fill(takeoverBarTint)
-                                    .frame(width: manW)
-                            }
-                        }
-                        .clipShape(Capsule())
+                        Capsule()
+                            .fill(TetePalette.accent)
+                            .frame(width: geo.size.width * CGFloat(clampedPct) / 100.0)
                     }
                 }
-                .frame(height: 8)
-
-                // Row 4: Collapsible / Expandable Manual Takeover Summary & Details ("总共几处接管和接管详情，可以收起和展开")
-                takeoverExplanationBanner(
-                    takeovers: takeovers,
-                    manualKm: displayedManualKm,
-                    hasManual: hasConfirmedTakeover,
-                    takeoverTint: takeoverTint,
-                    scrollProxy: scrollProxy
-                )
+                .frame(height: 7.5)
 
                 if let sampledKm = drive.sampledTotalKm, sampledKm > 0, drive.distanceKm - sampledKm > 0.15 {
                     collapsibleDriveNote(
@@ -633,153 +475,14 @@ struct DriveDetailView: View {
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(TetePalette.textSecondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.75)
             Text(value)
                 .font(.system(size: 12.8, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(valueTint)
                 .lineLimit(1)
-                .minimumScaleFactor(0.78)
+                .minimumScaleFactor(0.68)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func takeoverExplanationBanner(
-        takeovers: [ManualTakeoverSegment],
-        manualKm: Double,
-        hasManual: Bool,
-        takeoverTint: Color,
-        scrollProxy: ScrollViewProxy
-    ) -> some View {
-        if !hasManual {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(TetePalette.emerald)
-                Text("全程 FSD 零手动接管 · 智驾连续完成全部行程")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(TetePalette.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7.5)
-            .background(TetePalette.emerald.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        } else if takeovers.isEmpty {
-            HStack(spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(takeoverTint)
-                Text(
-                    isLoadingTrack
-                        ? "正在分析手动接管路段与持续时长（\(formatBalancedKm(manualKm))）..."
-                        : "本程含手动控制 \(formatBalancedKm(manualKm))（暂无 GPS 轨迹点定位具体路段）"
-                )
-                .font(.system(size: 11.3, weight: .medium).monospacedDigit())
-                .foregroundStyle(TetePalette.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.80)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(takeoverTint.opacity(0.09), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(takeoverTint.opacity(0.24), lineWidth: 1)
-            )
-        } else {
-            let totalSec = takeovers.reduce(0) { $0 + $1.durationSeconds }
-            VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    #if os(iOS)
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    #endif
-                    withAnimation(.easeInOut(duration: 0.22)) {
-                        isTakeoverListExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(takeoverTint)
-                        Text("共 \(takeovers.count) 处手动接管 · 累计 \(ManualTakeoverSegment.formatDuration(seconds: totalSec)) (\(formatBalancedKm(manualKm)))")
-                            .font(.system(size: 11.8, weight: .bold).monospacedDigit())
-                            .foregroundStyle(TetePalette.textPrimary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.76)
-                        Spacer(minLength: 4)
-                        HStack(spacing: 3) {
-                            Text(isTakeoverListExpanded ? "收起" : "展开")
-                                .font(.system(size: 11, weight: .bold))
-                            Image(systemName: isTakeoverListExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .bold))
-                        }
-                        .foregroundStyle(takeoverTint)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if isTakeoverListExpanded {
-                    Rectangle()
-                        .fill(takeoverTint.opacity(0.18))
-                        .frame(height: 1)
-
-                    ForEach(takeovers) { seg in
-                        let isFocused = (focusedTakeoverID == seg.id)
-                        Button {
-                            #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            #endif
-                            mapColorMode = .fsdHighlight
-                            focusedTakeoverID = isFocused ? nil : seg.id
-                            mapRecenterSeed += 1
-                            withAnimation(.easeInOut(duration: 0.24)) {
-                                scrollProxy.scrollTo("driveDetailMapTop", anchor: .top)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text("#\(seg.id)")
-                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(takeoverTint, in: Capsule())
-                                    .fixedSize()
-
-                                Text("\(seg.formattedClockTime()) \(seg.phase.shortTitle) · \(seg.formattedDuration) · \(seg.formattedDistanceKmTwoDecimals)")
-                                    .font(.system(size: 11.2, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(TetePalette.textPrimary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-
-                                Spacer(minLength: 4)
-
-                                Text(isFocused ? "聚焦中" : "定位 ›")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundStyle(isFocused ? Color.white : takeoverTint)
-                                    .padding(.horizontal, 7.5)
-                                    .padding(.vertical, 2.5)
-                                    .background(isFocused ? takeoverTint : takeoverTint.opacity(0.14), in: Capsule())
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8.5)
-            .background(takeoverTint.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(takeoverTint.opacity(0.24), lineWidth: 1)
-            )
-        }
     }
 
     private func collapsibleDriveNote(title: String, detail: String) -> some View {
@@ -1286,30 +989,15 @@ final class SpeedRouteOverlay: NSObject, MKOverlay {
         let speedKmh: Int
     }
 
-    struct TakeoverHighlight {
-        let startSegIndex: Int
-        let endSegIndex: Int
-        let anchorMapPoint: MKMapPoint
-        let isFullManual: Bool
-    }
-
     let coordinate: CLLocationCoordinate2D
     let boundingMapRect: MKMapRect
     let segments: [Segment]
-    let takeovers: [TakeoverHighlight]
-    let hasFSDTelemetry: Bool
 
-    init(
-        points: [(coord: CLLocationCoordinate2D, speed: Int)],
-        takeovers: [ManualTakeoverSegment] = [],
-        hasFSDTelemetry: Bool = false
-    ) {
+    init(points: [(coord: CLLocationCoordinate2D, speed: Int)]) {
         guard points.count >= 2 else {
             self.coordinate = points.first?.coord ?? CLLocationCoordinate2D(latitude: 30.58, longitude: 114.27)
             self.boundingMapRect = .world
             self.segments = []
-            self.takeovers = []
-            self.hasFSDTelemetry = hasFSDTelemetry
             super.init()
             return
         }
@@ -1332,21 +1020,6 @@ final class SpeedRouteOverlay: NSObject, MKOverlay {
             maxY = max(maxY, mp0.y, mp1.y)
         }
 
-        let maxSegIdx = max(0, segs.count - 1)
-        let mappedTakeovers: [TakeoverHighlight] = takeovers.compactMap { seg in
-            guard !segs.isEmpty else { return nil }
-            let sIdx = max(0, min(maxSegIdx, seg.startIndex))
-            let eIdx = max(sIdx, min(maxSegIdx, seg.endIndex - 1))
-            let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: seg.anchorLatitude, longitude: seg.anchorLongitude)
-            let mp = MKMapPoint(CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude))
-            return TakeoverHighlight(
-                startSegIndex: sIdx,
-                endSegIndex: eIdx,
-                anchorMapPoint: mp,
-                isFullManual: seg.phase == .fullManual
-            )
-        }
-
         let pad = 2500.0
         let rect = MKMapRect(
             x: minX - pad,
@@ -1357,26 +1030,17 @@ final class SpeedRouteOverlay: NSObject, MKOverlay {
         self.boundingMapRect = rect
         self.coordinate = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
         self.segments = segs
-        self.takeovers = mappedTakeovers
-        self.hasFSDTelemetry = hasFSDTelemetry
         super.init()
     }
 }
 
 final class SpeedRouteOverlayRenderer: MKOverlayRenderer {
     private let routeOverlay: SpeedRouteOverlay
-    var colorMode: DriveMapColorMode
 
-    init(routeOverlay: SpeedRouteOverlay, colorMode: DriveMapColorMode) {
+    init(routeOverlay: SpeedRouteOverlay) {
         self.routeOverlay = routeOverlay
-        self.colorMode = colorMode
         super.init(overlay: routeOverlay)
     }
-
-    private static let fsdBlue = UIColor(red: 37/255, green: 99/255, blue: 235/255, alpha: 0.96)
-    private static let untrackedEmerald = UIColor(red: 16/255, green: 185/255, blue: 129/255, alpha: 0.94)
-    private static let manualFlameOrange = UIColor(red: 249/255, green: 115/255, blue: 22/255, alpha: 1.0)
-    private static let manualCoreDeep = UIColor(red: 234/255, green: 88/255, blue: 12/255, alpha: 1.0)
 
     private static func color(forSpeed speed: Int) -> UIColor {
         if speed < 20 {
@@ -1414,67 +1078,14 @@ final class SpeedRouteOverlayRenderer: MKOverlayRenderer {
         context.addPath(fullPath)
         context.strokePath()
 
-        switch colorMode {
-        case .speedGradient:
-            context.setLineWidth(coreWidth)
-            for seg in routeOverlay.segments {
-                let p0 = point(for: seg.start)
-                let p1 = point(for: seg.end)
-                context.setStrokeColor(Self.color(forSpeed: seg.speedKmh).cgColor)
-                context.move(to: p0)
-                context.addLine(to: p1)
-                context.strokePath()
-            }
-
-        case .fsdHighlight:
-            // 1. Base FSD route (Electric Blue for FSD telemetry trips; Emerald for historical pre-telemetry trips)
-            let isAllManual = routeOverlay.takeovers.count == 1 && routeOverlay.takeovers[0].isFullManual
-            let baseColor: UIColor = isAllManual
-                ? Self.manualFlameOrange
-                : (routeOverlay.hasFSDTelemetry ? Self.fsdBlue : Self.untrackedEmerald)
-            context.setStrokeColor(baseColor.cgColor)
-            context.setLineWidth(coreWidth)
-            context.addPath(fullPath)
+        context.setLineWidth(coreWidth)
+        for seg in routeOverlay.segments {
+            let p0 = point(for: seg.start)
+            let p1 = point(for: seg.end)
+            context.setStrokeColor(Self.color(forSpeed: seg.speedKmh).cgColor)
+            context.move(to: p0)
+            context.addLine(to: p1)
             context.strokePath()
-
-            // 2. High-salience Manual Takeover Sub-segment Overlay + Bullseye Radar Beacon (impossible to miss even for 20-30m takeovers!)
-            for tk in routeOverlay.takeovers where !tk.isFullManual {
-                let tkPath = CGMutablePath()
-                for idx in tk.startSegIndex...tk.endSegIndex {
-                    let seg = routeOverlay.segments[idx]
-                    let p0 = point(for: seg.start)
-                    let p1 = point(for: seg.end)
-                    if idx == tk.startSegIndex { tkPath.move(to: p0) }
-                    tkPath.addLine(to: p1)
-                }
-
-                // Pure-white separation halo cutting cleanly across the blue FSD stroke
-                context.setStrokeColor(UIColor.white.withAlphaComponent(0.96).cgColor)
-                context.setLineWidth(coreWidth * 2.25)
-                context.addPath(tkPath)
-                context.strokePath()
-
-                // Vivid Flame-Orange core stroke
-                context.setStrokeColor(Self.manualFlameOrange.cgColor)
-                context.setLineWidth(coreWidth * 1.48)
-                context.addPath(tkPath)
-                context.strokePath()
-
-                // Screen-space bullseye beacon at takeover anchor so sub-50m manual segments stay prominent at whole-city zoom
-                let center = point(for: tk.anchorMapPoint)
-                let outerR = 11.5 / zoomScale
-                let whiteR = 6.2 / zoomScale
-                let coreR = 4.2 / zoomScale
-
-                context.setFillColor(Self.manualFlameOrange.withAlphaComponent(0.28).cgColor)
-                context.fillEllipse(in: CGRect(x: center.x - outerR, y: center.y - outerR, width: outerR * 2, height: outerR * 2))
-
-                context.setFillColor(UIColor.white.cgColor)
-                context.fillEllipse(in: CGRect(x: center.x - whiteR, y: center.y - whiteR, width: whiteR * 2, height: whiteR * 2))
-
-                context.setFillColor(Self.manualCoreDeep.cgColor)
-                context.fillEllipse(in: CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2))
-            }
         }
 
         context.restoreGState()
@@ -1486,106 +1097,20 @@ final class RouteBadgeAnnotation: NSObject, MKAnnotation {
         case start
         case end
         case peakSpeed(Int)
-        case takeover(label: String, showLabel: Bool, avoidEndpointPin: Bool)
     }
 
     dynamic var coordinate: CLLocationCoordinate2D
     let kind: BadgeKind
-    let title: String?
-    let subtitle: String?
-    let takeoverKey: String?
 
-    init(
-        coordinate: CLLocationCoordinate2D,
-        kind: BadgeKind,
-        title: String? = nil,
-        subtitle: String? = nil,
-        takeoverKey: String? = nil
-    ) {
+    init(coordinate: CLLocationCoordinate2D, kind: BadgeKind) {
         self.coordinate = coordinate
         self.kind = kind
-        self.title = title
-        self.subtitle = subtitle
-        self.takeoverKey = takeoverKey
         super.init()
-    }
-
-    /// Crisp 32×32pt thumb-friendly tap canvas rendering a centered 14pt white-ringed flame-orange dot for dot-only mode.
-    static func renderTakeoverDot() -> UIImage {
-        let canvasSz = CGSize(width: 32, height: 32)
-        let fill = UIColor(red: 234/255, green: 88/255, blue: 12/255, alpha: 1.0)
-        return UIGraphicsImageRenderer(size: canvasSz).image { ctx in
-            let cg = ctx.cgContext
-            let center = CGPoint(x: 16, y: 16)
-            cg.setShadow(offset: CGSize(width: 0, height: 1.5), blur: 3.5, color: UIColor.black.withAlphaComponent(0.32).cgColor)
-            let whiteR: CGFloat = 7.2
-            UIColor.white.setFill()
-            UIBezierPath(ovalIn: CGRect(x: center.x - whiteR, y: center.y - whiteR, width: whiteR * 2, height: whiteR * 2)).fill()
-
-            cg.setShadow(offset: .zero, blur: 0, color: nil)
-            let coreR: CGFloat = 4.9
-            fill.setFill()
-            UIBezierPath(ovalIn: CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2)).fill()
-        }
-    }
-
-    static func renderTakeoverPill(label: String) -> UIImage {
-        let displayText = "⚠ \(label)" as NSString
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 11.2, weight: .bold),
-            .foregroundColor: UIColor.white
-        ]
-        let tSz = displayText.size(withAttributes: attrs)
-        let pillW = tSz.width + 18
-        let pillH: CGFloat = 24
-        let canvasSz = CGSize(width: pillW + 8, height: pillH + 10)
-        let fill = UIColor(red: 234/255, green: 88/255, blue: 12/255, alpha: 1.0)
-
-        return UIGraphicsImageRenderer(size: canvasSz).image { ctx in
-            let cg = ctx.cgContext
-            cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(0.30).cgColor)
-
-            let pillRect = CGRect(x: 4, y: 2, width: pillW, height: pillH)
-            let outerPath = UIBezierPath(roundedRect: pillRect.insetBy(dx: -1.3, dy: -1.3), cornerRadius: (pillH + 2.6) / 2.0)
-
-            let outerPointer = UIBezierPath()
-            outerPointer.move(to: CGPoint(x: canvasSz.width / 2.0 - 5.2, y: pillRect.maxY - 0.5))
-            outerPointer.addLine(to: CGPoint(x: canvasSz.width / 2.0, y: pillRect.maxY + 6.2))
-            outerPointer.addLine(to: CGPoint(x: canvasSz.width / 2.0 + 5.2, y: pillRect.maxY - 0.5))
-            outerPointer.close()
-
-            UIColor.white.setFill()
-            outerPointer.fill()
-            outerPath.fill()
-
-            cg.setShadow(offset: .zero, blur: 0, color: nil)
-
-            let innerPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2.0)
-            let innerPointer = UIBezierPath()
-            innerPointer.move(to: CGPoint(x: canvasSz.width / 2.0 - 3.8, y: pillRect.maxY - 1.2))
-            innerPointer.addLine(to: CGPoint(x: canvasSz.width / 2.0, y: pillRect.maxY + 4.4))
-            innerPointer.addLine(to: CGPoint(x: canvasSz.width / 2.0 + 3.8, y: pillRect.maxY - 1.2))
-            innerPointer.close()
-
-            fill.setFill()
-            innerPointer.fill()
-            innerPath.fill()
-
-            displayText.draw(
-                at: CGPoint(x: pillRect.midX - tSz.width / 2.0, y: pillRect.midY - tSz.height / 2.0),
-                withAttributes: attrs
-            )
-        }
     }
 }
 
 struct SpeedGradientRouteMapView: UIViewRepresentable {
     let track: [DriveTrackPoint]
-    let takeovers: [ManualTakeoverSegment]
-    let hasFSDTelemetry: Bool
-    let colorMode: DriveMapColorMode
-    let showTakeoverTextLabels: Bool
-    let focusedTakeover: ManualTakeoverSegment?
     let recenterSeed: Int
     let peakPoint: DriveTrackPoint?
     let maxSpeedKmh: Int
@@ -1604,18 +1129,13 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
         map.overrideUserInterfaceStyle = isDark ? .dark : .light
         guard track.count >= 2 else { return }
 
-        let takeoverKey = takeovers.map { "\($0.startIndex)-\($0.endIndex)-\($0.durationSeconds)" }.joined(separator: "|")
-        let geometrySig = "\(track.first?.id ?? 0)-\(track.last?.id ?? 0)-\(track.count)-\(hasFSDTelemetry)-\(takeoverKey)"
-        let annotationSig = "\(geometrySig)-\(colorMode.rawValue)-\(showTakeoverTextLabels)-\(maxSpeedKmh)"
+        let geometrySig = "\(track.first?.id ?? 0)-\(track.last?.id ?? 0)-\(track.count)"
+        let annotationSig = "\(geometrySig)-\(maxSpeedKmh)"
 
         let needsGeometryRebuild = (context.coordinator.lastGeometrySignature != geometrySig)
         let needsAnnotationRebuild = needsGeometryRebuild || (context.coordinator.lastAnnotationSignature != annotationSig)
-        let needsStyleRepaint = (context.coordinator.colorMode != colorMode)
         let needsViewportUpdate = (context.coordinator.lastRecenterSeed != recenterSeed)
-            || (context.coordinator.lastFocusedTakeoverID != focusedTakeover?.id)
-            || (context.coordinator.lastInitialFitKey != "\(track.first?.id ?? 0)-\(track.count)")
-
-        context.coordinator.colorMode = colorMode
+            || (context.coordinator.lastInitialFitKey != geometrySig)
 
         if needsGeometryRebuild {
             context.coordinator.lastGeometrySignature = geometrySig
@@ -1624,24 +1144,9 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
                 let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
                 return (CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude), pt.speedKmh)
             }
-            let overlay = SpeedRouteOverlay(
-                points: gcjPoints,
-                takeovers: takeovers,
-                hasFSDTelemetry: hasFSDTelemetry
-            )
-            context.coordinator.currentOverlay = overlay
+            let overlay = SpeedRouteOverlay(points: gcjPoints)
             context.coordinator.cachedGCJCoords = gcjPoints.map(\.coord)
             map.addOverlay(overlay)
-        } else if needsStyleRepaint {
-            if let overlay = context.coordinator.currentOverlay,
-               let renderer = (map.renderer(for: overlay) as? SpeedRouteOverlayRenderer) ?? context.coordinator.activeRenderer {
-                renderer.colorMode = colorMode
-                renderer.setNeedsDisplay()
-                renderer.setNeedsDisplay(overlay.boundingMapRect)
-            } else if let overlay = context.coordinator.currentOverlay {
-                map.removeOverlay(overlay)
-                map.addOverlay(overlay)
-            }
         }
 
         if needsAnnotationRebuild {
@@ -1656,25 +1161,7 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
             if let last = coords.last {
                 anns.append(RouteBadgeAnnotation(coordinate: last, kind: .end))
             }
-
-            if colorMode == .fsdHighlight {
-                for seg in takeovers {
-                    let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: seg.anchorLatitude, longitude: seg.anchorLongitude)
-                    let label = takeovers.count <= 2
-                        ? "\(seg.mapCalloutLabel) · \(seg.formattedDistanceKmTwoDecimals)"
-                        : seg.mapCalloutLabel
-                    let nearEndpoint = (seg.phase == .departure || seg.phase == .arrival)
-                    anns.append(
-                        RouteBadgeAnnotation(
-                            coordinate: CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude),
-                            kind: .takeover(label: label, showLabel: showTakeoverTextLabels, avoidEndpointPin: nearEndpoint),
-                            title: seg.calloutBubbleTitle,
-                            subtitle: seg.calloutBubbleSubtitle(),
-                            takeoverKey: "\(seg.id)"
-                        )
-                    )
-                }
-            } else if maxSpeedKmh > 0, let pk = peakPoint {
+            if maxSpeedKmh > 0, let pk = peakPoint {
                 let pkGCJ = CoordinateTransform.wgs84ToGCJ02(latitude: pk.latitude, longitude: pk.longitude)
                 anns.append(
                     RouteBadgeAnnotation(
@@ -1688,31 +1175,17 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
 
         if needsViewportUpdate {
             let isFirstFit = (context.coordinator.lastInitialFitKey == nil)
-            context.coordinator.lastInitialFitKey = "\(track.first?.id ?? 0)-\(track.count)"
+            context.coordinator.lastInitialFitKey = geometrySig
             context.coordinator.lastRecenterSeed = recenterSeed
-            context.coordinator.lastFocusedTakeoverID = focusedTakeover?.id
 
-            if let focused = focusedTakeover {
-                let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: focused.anchorLatitude, longitude: focused.anchorLongitude)
-                let spanDeg = max(0.0042, min(0.045, focused.distanceKm * 0.016))
-                let region = MKCoordinateRegion(
-                    center: CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude),
-                    span: MKCoordinateSpan(latitudeDelta: spanDeg, longitudeDelta: spanDeg)
+            let coords = context.coordinator.cachedGCJCoords
+            if !coords.isEmpty {
+                let poly = MKPolyline(coordinates: coords, count: coords.count)
+                map.setVisibleMapRect(
+                    poly.boundingMapRect,
+                    edgePadding: UIEdgeInsets(top: 46, left: 36, bottom: 46, right: 36),
+                    animated: !isFirstFit
                 )
-                map.setRegion(region, animated: !isFirstFit)
-                if let matched = map.annotations.compactMap({ $0 as? RouteBadgeAnnotation }).first(where: { $0.takeoverKey == "\(focused.id)" }) {
-                    map.selectAnnotation(matched, animated: true)
-                }
-            } else {
-                let coords = context.coordinator.cachedGCJCoords
-                if !coords.isEmpty {
-                    let poly = MKPolyline(coordinates: coords, count: coords.count)
-                    map.setVisibleMapRect(
-                        poly.boundingMapRect,
-                        edgePadding: UIEdgeInsets(top: 46, left: 36, bottom: 46, right: 36),
-                        animated: !isFirstFit
-                    )
-                }
             }
         }
     }
@@ -1722,17 +1195,11 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
         var lastAnnotationSignature: String?
         var lastInitialFitKey: String?
         var lastRecenterSeed: Int = -1
-        var lastFocusedTakeoverID: Int? = nil
-        var colorMode: DriveMapColorMode = .fsdHighlight
-        var currentOverlay: SpeedRouteOverlay?
         var cachedGCJCoords: [CLLocationCoordinate2D] = []
-        weak var activeRenderer: SpeedRouteOverlayRenderer?
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let speedOverlay = overlay as? SpeedRouteOverlay {
-                let r = SpeedRouteOverlayRenderer(routeOverlay: speedOverlay, colorMode: colorMode)
-                activeRenderer = r
-                return r
+                return SpeedRouteOverlayRenderer(routeOverlay: speedOverlay)
             }
             return MKOverlayRenderer(overlay: overlay)
         }
@@ -1748,29 +1215,16 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
 
             switch badge.kind {
             case .start:
-                view.canShowCallout = false
                 view.image = Self.renderPinCircle(text: "起", fill: UIColor(red: 22/255, green: 163/255, blue: 74/255, alpha: 1.0))
                 view.centerOffset = CGPoint(x: 0, y: -14)
                 view.zPriority = .defaultSelected
             case .end:
-                view.canShowCallout = false
                 view.image = Self.renderPinCircle(text: "终", fill: UIColor(red: 21/255, green: 128/255, blue: 61/255, alpha: 1.0))
                 view.centerOffset = CGPoint(x: 0, y: -14)
                 view.zPriority = .defaultSelected
             case .peakSpeed(let kmh):
-                view.canShowCallout = false
                 view.image = Self.renderPeakSpeedPill(kmh: kmh)
                 view.centerOffset = CGPoint(x: 0, y: -18)
-                view.zPriority = .max
-            case .takeover(let label, let showLabel, let avoidEndpointPin):
-                view.canShowCallout = true
-                if showLabel {
-                    view.image = RouteBadgeAnnotation.renderTakeoverPill(label: label)
-                    view.centerOffset = CGPoint(x: 0, y: avoidEndpointPin ? -42 : -18)
-                } else {
-                    view.image = RouteBadgeAnnotation.renderTakeoverDot()
-                    view.centerOffset = .zero
-                }
                 view.zPriority = .max
             }
             return view
