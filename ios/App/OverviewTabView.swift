@@ -197,7 +197,8 @@ struct UnifiedTabHeaderRow<Accessory: View, Trailing: View>: View {
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(TetePalette.textPrimary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.65)
+                    .layoutPriority(1)
                 accessory()
             }
 
@@ -247,7 +248,9 @@ struct OverviewSectionTitleLabel<IconContent: View>: View {
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(TetePalette.textPrimary)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -384,19 +387,14 @@ struct OverviewTabView: View {
             return ver.lowercased().hasPrefix("v") ? "FSD \(ver)" : "FSD v\(ver)"
         }()
 
-        return VStack(alignment: .leading, spacing: 5) {
+        let shortFirmware: String? = {
+            guard let sw = ov?.softwareVersion, !sw.isEmpty else { return nil }
+            return sw.split(separator: " ").first.map(String.init) ?? sw
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
             UnifiedTabHeaderRow(title: store.displayCarName) {
-                if let sw = ov?.softwareVersion, !sw.isEmpty {
-                    let shortVer = sw.split(separator: " ").first.map(String.init) ?? sw
-                    Text("固件 \(shortVer)")
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(TetePalette.subtle, in: Capsule())
-                        .foregroundStyle(TetePalette.textSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                }
+                EmptyView()
             } trailing: {
                 HStack(spacing: 8) {
                     Button {
@@ -434,28 +432,38 @@ struct OverviewTabView: View {
                 }
             }
 
-            // Second Row: Sync status on left + FSD Version capsule neatly positioned below Firmware badge (zero overlap even while syncing!)
-            HStack(alignment: .center, spacing: 8) {
-                HStack(spacing: 5) {
+            // Second Row: Sync status + Firmware badge + FSD Version capsule (keeps Row 1 car name 100% spacious & never truncated!)
+            HStack(alignment: .center, spacing: 6) {
+                HStack(spacing: 4.5) {
                     if store.isLoading {
                         Circle()
                             .fill(TetePalette.accent)
                             .frame(width: 5.5, height: 5.5)
                     }
                     Text(subtitleText)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(store.isLoading ? TetePalette.accent : TetePalette.textSecondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.80)
+                }
+
+                if let shortFirmware {
+                    Text(shortFirmware)
+                        .font(.system(size: 10.8, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(TetePalette.subtle, in: Capsule())
+                        .foregroundStyle(TetePalette.textSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if let fsdVersionLabel {
-                    HStack(spacing: 4.5) {
-                        TeslaFSDSteeringWheelIcon(size: 13)
+                    HStack(spacing: 4) {
+                        TeslaFSDSteeringWheelIcon(size: 12.5)
                         Text(fsdVersionLabel)
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 10.8, weight: .semibold).monospacedDigit())
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7.5)
                     .padding(.vertical, 2.5)
                     .background(TetePalette.accentSoft, in: Capsule())
                     .foregroundStyle(TetePalette.accent)
@@ -607,7 +615,7 @@ struct OverviewTabView: View {
             let df = DateFormatter()
             df.locale = Locale(identifier: "zh_CN")
             df.dateFormat = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-                ? "MM月dd日"
+                ? "MM/dd"
                 : "yy/MM/dd"
             return df.string(from: date)
         }

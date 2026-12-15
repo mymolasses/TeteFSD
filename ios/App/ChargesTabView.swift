@@ -392,7 +392,7 @@ struct ChargesTabView: View {
             }
 
             if !filteredCharges.isEmpty && resolvedTotalCost != nil {
-                HStack(spacing: 8) {
+                FlowHStackLayout(hSpacing: 8, vSpacing: 6) {
                     if homeCount > 0 {
                         tierSummaryPill(
                             label: "家充 \(homeCount)次",
@@ -414,8 +414,8 @@ struct ChargesTabView: View {
                             tint: Color.red
                         )
                     }
-                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .surfaceCard(padding: 18)

@@ -149,8 +149,10 @@ struct FSDAnalyticsView: View {
                     Text("遥测 \(bucket.trackedDrives) 段 / 共 \(actual.count) 段 · 用时 \(formatDuration(bucket.durationMin))")
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(TetePalette.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
-                Spacer()
+                Spacer(minLength: 6)
                 HStack(spacing: 6) {
                     stepperButton(systemImage: "chevron.left", enabled: canGoOlder) {
                         if canGoOlder {

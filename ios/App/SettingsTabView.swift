@@ -630,8 +630,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.5"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "35"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.6"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "36"
         return "v\(ver) (Build \(build))"
     }
 
@@ -1259,10 +1259,20 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.6",
+            build: "Build 36",
+            subtitle: "375pt/393pt 全屏零截断回归修复 · 行程详情 FSD 统计双栏对齐重排 · 首页车名与固件双行舒展布局",
+            isLatest: true,
+            highlights: [
+                "修复「行程详情」FSD 智驾统计标题被 HStack 均分截断问题：升级为纯粹的「左标题 ↔ 右起止时间」双栏顶栏，将 FSD 版本号胶囊下移至左侧大字号百分比正下方，与右侧里程及接管/时长/电量双行严格水平呼应。",
+                "修复锁定屏幕真实宽度后首页车名、通行效率与数据网格的潜在截断：将首页固件版本号移至车名正下方状态行（与同步时间、FSD 版本号同行并排），精简通行效率与 15 项 3×5 数据矩阵标签，并通过本地 375pt / 393pt 双视口渲染回归测试验证全屏 0 省略号。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.9.5",
             build: "Build 35",
             subtitle: "修复首页横向溢出放大问题 · 行程详情 FSD 统计新增起止时间与精简排版 · 默认桌面图标升级曜石黑款",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "修复首页「总览」在 5 种车辆状态同时出现时横向撑宽放大的问题：将「近 24 小时车辆状态」图例升级为自适应流式换行布局（FlowHStackLayout），并为首页滚动容器锁定物理屏幕视口宽度，彻底杜绝内容撑出屏幕左右边缘。",
                 "重构「行程详情」页面与 FSD 智驾统计卡片：在「FSD 智驾统计」标题右侧新增行程日期与起止时间胶囊（展开地图大图时亦可一眼查看完整行程时间），将起止路线提炼为行程统计顶部全宽时间线并优化为对称 3×5 精简数据矩阵（消除重复地址格）。",

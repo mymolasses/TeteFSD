@@ -179,11 +179,13 @@ struct DriveDetailView: View {
         let sameYear = cal.component(.year, from: drive.startDate) == cal.component(.year, from: now)
         startFmt.dateFormat = sameYear ? "MM/dd HH:mm" : "yy/MM/dd HH:mm"
 
+        let sameDay = cal.isDate(drive.startDate, inSameDayAs: end)
         let endFmt = DateFormatter()
         endFmt.locale = Locale(identifier: "zh_CN")
-        endFmt.dateFormat = cal.isDate(drive.startDate, inSameDayAs: end) ? "HH:mm" : "MM/dd HH:mm"
+        endFmt.dateFormat = sameDay ? "HH:mm" : "MM/dd HH:mm"
 
-        return "\(startFmt.string(from: drive.startDate)) - \(endFmt.string(from: end))"
+        let sep = sameDay ? " - " : "~"
+        return "\(startFmt.string(from: drive.startDate))\(sep)\(endFmt.string(from: end))"
     }
 
     private var compactVersionChipText: String {
@@ -204,51 +206,18 @@ struct DriveDetailView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 12) {
-            // Top Header: [🛞 FSD 智驾统计 + 版本/阶段微标] on Left <-> [🕒 MM/dd HH:mm - HH:mm] on Right
-            HStack(alignment: .center, spacing: 6) {
+            // Row 1: Pure 2-Column Header — [🛞 FSD 智驾统计] on Left <-> [🕒 MM/dd HH:mm - HH:mm] on Right (zero 3-element squeeze!)
+            HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .center, spacing: 6) {
                     TeslaFSDSteeringWheelIcon(size: 16.5)
                     Text("FSD 智驾统计")
                         .font(.system(size: 15.5, weight: .bold))
                         .foregroundStyle(TetePalette.textPrimary)
                         .lineLimit(1)
-
-                    if era == .telemetryTracked {
-                        Text(compactVersionChipText)
-                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(TetePalette.accentSoft, in: Capsule())
-                            .foregroundStyle(TetePalette.accent)
-                            .fixedSize(horizontal: true, vertical: false)
-                    } else if era == .preFSD {
-                        Text("未开通期")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(TetePalette.subtle, in: Capsule())
-                            .foregroundStyle(TetePalette.textTertiary)
-                            .fixedSize(horizontal: true, vertical: false)
-                    } else if era == .postTelemetryPendingThreshold {
-                        Text("短途待计")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(TetePalette.accentSoft, in: Capsule())
-                            .foregroundStyle(TetePalette.accent)
-                            .fixedSize(horizontal: true, vertical: false)
-                    } else {
-                        Text("计入总表")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(TetePalette.emerald.opacity(0.13), in: Capsule())
-                            .foregroundStyle(TetePalette.emerald)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
                 }
+                .fixedSize(horizontal: true, vertical: false)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 HStack(alignment: .center, spacing: 4) {
                     Image(systemName: "clock")
@@ -258,7 +227,7 @@ struct DriveDetailView: View {
                         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(TetePalette.textSecondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.70)
                 }
                 .padding(.horizontal, 8.5)
                 .padding(.vertical, 3.5)
@@ -266,39 +235,48 @@ struct DriveDetailView: View {
             }
 
             if let pct = drive.fsdPercentage, let fsdKm = drive.fsdKm {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(String(format: "%.1f", pct))
-                            .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
-                        Text("%")
-                            .font(.system(size: 19, weight: .semibold, design: .rounded))
+                // Row 2: Balanced 2x2 Visual Hierarchy — Left [99.6% + FSD v14.3.8 pill] <-> Right [FSD X.X / Y.Y km + 接管/用时/电量]
+                HStack(alignment: .bottom, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(String(format: "%.1f", pct))
+                                .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                            Text("%")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(TetePalette.accent)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        Text(drive.formattedFSDVersionBadge ?? "实时遥测已记录")
+                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2.5)
+                            .background(TetePalette.accentSoft, in: Capsule())
+                            .foregroundStyle(TetePalette.accent)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundStyle(TetePalette.accent)
-                    .fixedSize(horizontal: true, vertical: false)
 
                     Spacer(minLength: 6)
 
-                    VStack(alignment: .trailing, spacing: 3.5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 3) {
-                            Text(String(format: "FSD %.1f km", fsdKm))
+                    VStack(alignment: .trailing, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 2.5) {
+                            Text(String(format: "FSD %.1f", fsdKm))
                                 .font(.system(size: 16.5, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(TetePalette.accent)
                             Text(String(format: "/ %.1f km", drive.distanceKm))
                                 .font(.system(size: 13.5, weight: .medium, design: .rounded).monospacedDigit())
                                 .foregroundStyle(TetePalette.textSecondary)
                         }
-                        Text(
-                            String(
-                                format: "接管 %.2f km · %d 分钟%@",
-                                drive.manualKm ?? 0,
-                                drive.durationMin,
-                                socSummary.map { " · \($0)" } ?? ""
-                            )
-                        )
-                        .font(.system(size: 11.3, weight: .medium).monospacedDigit())
-                        .foregroundStyle(TetePalette.textTertiary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        let manualVal = drive.manualKm ?? 0
+                        let manualStr = manualVal >= 1.0 ? String(format: "%.1fkm", manualVal) : String(format: "%.2fkm", manualVal)
+                        Text("接管 \(manualStr) · \(drive.durationMin)分\(socSummary.map { " · \($0)" } ?? "")")
+                            .font(.system(size: 11.2, weight: .medium).monospacedDigit())
+                            .foregroundStyle(TetePalette.textTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.70)
                     }
                 }
 
@@ -319,15 +297,43 @@ struct DriveDetailView: View {
                     )
                 }
             } else {
-                HStack(alignment: .center) {
-                    Text(String(format: "全程 %.2f km · 用时 %d 分钟", drive.distanceKm, drive.durationMin))
+                HStack(alignment: .center, spacing: 6) {
+                    Text(String(format: "全程 %.2f km · %d分", drive.distanceKm, drive.durationMin))
                         .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(TetePalette.textPrimary)
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     if let socSummary {
-                        Text("电量 \(socSummary)")
+                        Text("· \(socSummary)")
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(TetePalette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if era == .preFSD {
+                        Text("未开通 FSD")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2.5)
+                            .background(TetePalette.subtle, in: Capsule())
+                            .foregroundStyle(TetePalette.textTertiary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else if era == .postTelemetryPendingThreshold {
+                        Text("短途待累计")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2.5)
+                            .background(TetePalette.accentSoft, in: Capsule())
+                            .foregroundStyle(TetePalette.accent)
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        Text("未开遥测 · 计入总表")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2.5)
+                            .background(TetePalette.emerald.opacity(0.13), in: Capsule())
+                            .foregroundStyle(TetePalette.emerald)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 
@@ -424,31 +430,36 @@ struct DriveDetailView: View {
                         Text("通行效率评分")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(TetePalette.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Text(report.ratingLabel)
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(tint)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(tint.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     Text(
                         report.stopCount > 0
-                            ? "途中红绿灯/拥堵停车 \(report.stopCount) 次 · 总等待 \(waitStr) · 最长 \(String(format: "%.0f秒", report.maxWaitSeconds))"
+                            ? "停车 \(report.stopCount)次 · 等待 \(waitStr) · 最长 \(String(format: "%.0f秒", report.maxWaitSeconds))"
                             : "全程零途中等待 · 一路绿波顺畅通行"
                     )
-                    .font(.system(size: 11.5).monospacedDigit())
+                    .font(.system(size: 11.2).monospacedDigit())
                     .foregroundStyle(TetePalette.textSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.80)
                 }
 
                 Spacer(minLength: 4)
-                HStack(spacing: 3) {
-                    Text("红绿灯详情")
+                HStack(spacing: 2.5) {
+                    Text("详情")
                         .font(.system(size: 11.5, weight: .semibold))
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                 }
                 .foregroundStyle(TetePalette.accent)
+                .fixedSize(horizontal: true, vertical: false)
             }
             .surfaceCard(padding: 16)
         }
@@ -485,11 +496,11 @@ struct DriveDetailView: View {
             BentoItemData(id: 7, icon: "thermometer.medium", tint: Color.cyan, label: "室外温度", value: tempText),
             BentoItemData(id: 8, icon: "bolt.circle.fill", tint: Color.indigo, label: "最大功率", value: "\(stats.maxPowerKw) kW"),
             BentoItemData(id: 9, icon: "arrow.triangle.2.circlepath", tint: TetePalette.emerald, label: "动能回收", value: String(format: "%.2f kWh", stats.energyRegenKwh)),
-            BentoItemData(id: 10, icon: "exclamationmark.triangle.fill", tint: Color.purple, label: "急加速/急减速", value: "↑\(stats.hardAccelCount) ↓\(stats.hardBrakeCount)"),
+            BentoItemData(id: 10, icon: "exclamationmark.triangle.fill", tint: Color.purple, label: "急加/急减", value: "↑\(stats.hardAccelCount) ↓\(stats.hardBrakeCount)"),
             BentoItemData(id: 12, icon: "mountain.2.fill", tint: Color.brown, label: "海拔变化", value: elevText),
-            BentoItemData(id: 13, icon: "road.lanes", tint: Color.orange, label: "表显续航变化", value: rangeChangeText),
+            BentoItemData(id: 13, icon: "road.lanes", tint: Color.orange, label: "续航变化", value: rangeChangeText),
             BentoItemData(id: 14, icon: "minus.circle.fill", tint: Color.red, label: "消耗里程", value: consumedRangeText),
-            BentoItemData(id: 15, icon: "percent", tint: TetePalette.emerald, label: "续航达成率", value: rangePctText)
+            BentoItemData(id: 15, icon: "percent", tint: TetePalette.emerald, label: "续航达成", value: rangePctText)
         ]
     }
 
@@ -516,10 +527,12 @@ struct DriveDetailView: View {
         )
 
         return VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 7) {
                 Text("行程起止与数据")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(TetePalette.textPrimary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 HStack(spacing: 3.5) {
                     Image(systemName: "star.fill")
@@ -531,8 +544,9 @@ struct DriveDetailView: View {
                 .padding(.horizontal, 7.5)
                 .padding(.vertical, 2.5)
                 .background(TetePalette.emerald.opacity(0.13), in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.22)) {
@@ -551,6 +565,7 @@ struct DriveDetailView: View {
                     .background(TetePalette.accentSoft, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             // Clean Minimalist Origin -> Destination Timeline Strip at the Top (eliminates duplicate cramped grid address cells!)
@@ -630,6 +645,7 @@ struct DriveDetailView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(TetePalette.textSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.80)
             }
             Text(value)
                 .font(.system(size: isAddress ? 11.5 : 13.5, weight: .bold).monospacedDigit())
@@ -674,17 +690,20 @@ struct DriveDetailView: View {
         let socSpan = max(4.0, maxSoc - minSoc)
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(alignment: .center) {
                 Text("数据曲线")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(TetePalette.textPrimary)
-                Spacer()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 6)
                 HStack(spacing: 4) {
                     chartTabChip(title: "三线同屏", tag: 0)
                     chartTabChip(title: "速度", tag: 1)
                     chartTabChip(title: "功率", tag: 2)
                     chartTabChip(title: "电量", tag: 3)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             if selectedCurveTab == 0 {

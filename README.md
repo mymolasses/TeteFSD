@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.5-b35.ipa`、`TeteFSD-v1.9.4-b34.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v1.9.6-b36.ipa`、`TeteFSD-v1.9.5-b35.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,9 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v1.9.6` (Build 36)**：
+  - **修复行程详情「FSD 智驾统计」标题截断并升级 2×2 双栏对齐排版**：将顶栏精简为纯粹的「左 `🛞 FSD 智驾统计` ↔ 右 `🕒 起止时间`」双栏结构，将 `FSD v14.3.8` 版本胶囊置于左侧大百分比下方，与右侧双行里程/接管数据严整呼应；
+  - **`375pt / 393pt` 双宽度本地 SwiftUI 视觉回归全量防截断加固**：将首页固件版本号归入车名正下方状态行（保持车名宽敞完整），优化通行效率副标题、历史日期看板标题、充电分项胶囊流式换行与 15 项 `3×5` 数据矩阵标签，经双视口快照回归验证全屏 `0` 省略号。
 - **`v1.9.5` (Build 35)**：
   - **修复首页横向撑宽放大问题**：针对「近 24 小时车辆状态」在行驶、充电、在线、休眠、离线 5 项同时出现时单行 `HStack` 超出屏幕宽度导致整页 `ScrollView` 横向撑大裁边的问题，升级为自适应流式换行布局（`FlowHStackLayout`）并为首页容器锁定屏幕视口宽度；
   - **重构「行程详情」FSD 智驾统计时间展示与版式**：在「FSD 智驾统计」标题同行右侧新增行程日期与起止时间胶囊（如 `12/15 08:10 - 08:49`，展开地图大图时亦一目了然），将起止详细地址提炼为顶部全宽路线区并精简为严整对称的 `3×5` 遥测数据矩阵；
