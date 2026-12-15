@@ -516,7 +516,7 @@ enum TeteMapStyle: String, CaseIterable, Identifiable {
 /// Reversed-B4 continuous rainbow speed spectrum (`0 km/h` 烈焰绯红 -> 亮琥珀橙 -> 明快琥珀金 -> 皇家蔚蓝 -> 天青蓝 -> 极光青碧 -> `110+ km/h` 极速鲜翠绿 [最快]).
 enum TeteSpeedRainbowPalette {
     static let binStepKmh: Int = 3
-    static let binCount: Int = 40 // 0 .. 117+ km/h in 3 km/h steps
+    static let binCount: Int = 38 // 0 .. 111+ km/h in 3 km/h steps
 
     struct RGB {
         let r: CGFloat
@@ -679,183 +679,259 @@ struct SpeedRainbowLegendCapsule: View {
 }
 
 #if os(iOS)
-enum TeteRouteDrawing {
-    struct RawMapSegment {
-        let start: MKMapPoint
-        let end: MKMapPoint
-        let speedKmh: Int
+/// Native Apple VectorKit Metal GPU multi-layer vector route builder (`MKMultiPolyline` + `MKMultiPolylineRenderer` with `shouldRasterize = false`).
+/// Eliminates legacy `CATiledLayer` bitmap rasterization so pinch-zoom in/out renders at 120Hz 3x Retina vector sharpness with zero momentary stroke bloating or pixelation.
+enum TeteVectorRouteBuilder {
+    struct StyledOverlay {
+        let multiPolyline: MKMultiPolyline
+        let strokeColor: UIColor
+        let lineWidth: CGFloat
     }
 
-    struct ScreenSegment {
-        let p0: CGPoint
-        let p1: CGPoint
-        let speedKmh: Int
+    struct TrailInput {
+        let driveID: Int
+        /// Already converted to GCJ-02 coordinates paired with speed in km/h.
+        let points: [(coord: CLLocationCoordinate2D, speedKmh: Int)]
     }
 
-    static func decimateToScreenSegments(
-        segments: [RawMapSegment],
-        zoomScale: MKZoomScale,
-        pointConverter: (MKMapPoint) -> CGPoint
-    ) -> [ScreenSegment] {
-        guard !segments.isEmpty else { return [] }
-        let safeZoom = max(zoomScale, 0.0000001)
-        let minDist = 1.4 / safeZoom
+    struct PrecomputedTrail {
+        let driveID: Int
+        let fullPolyline: MKPolyline
+        let binPolylines: [[MKPolyline]] // count == TeteSpeedRainbowPalette.binCount
+        let startCoord: CLLocationCoordinate2D
+        let endCoord: CLLocationCoordinate2D
+        let boundingRect: MKMapRect
+    }
 
-        var result: [ScreenSegment] = []
-        result.reserveCapacity(min(segments.count, 512))
+    /// Filters sub-1.8m stationary GPS jitter and subdivides steep acceleration/deceleration segments
+    /// so speed-bin color transitions glide seamlessly along ramps without gaps.
+    static func precomputeTrail(_ input: TrailInput) -> PrecomputedTrail? {
+        guard input.points.count >= 2 else { return nil }
 
-        var anchorPt = pointConverter(segments[0].start)
-        var speedSum = 0
-        var speedCount = 0
+        // 1. Remove sub-1.8m stacked stationary GPS micro-jitter (always preserving first & last point)
+        var cleaned: [(coord: CLLocationCoordinate2D, mp: MKMapPoint, speed: Int)] = []
+        cleaned.reserveCapacity(input.points.count)
 
-        for i in 0..<segments.count {
-            let endPt = pointConverter(segments[i].end)
-            speedSum += segments[i].speedKmh
-            speedCount += 1
-
-            let dist = hypot(endPt.x - anchorPt.x, endPt.y - anchorPt.y)
-            let isLast = (i == segments.count - 1)
-
-            if dist >= minDist || (isLast && result.isEmpty) {
-                let avgSpd = speedSum / max(1, speedCount)
-                result.append(ScreenSegment(p0: anchorPt, p1: endPt, speedKmh: avgSpd))
-                anchorPt = endPt
-                speedSum = 0
-                speedCount = 0
-            } else if isLast, !result.isEmpty {
-                let lastIdx = result.count - 1
-                result[lastIdx] = ScreenSegment(
-                    p0: result[lastIdx].p0,
-                    p1: endPt,
-                    speedKmh: result[lastIdx].speedKmh
-                )
+        for (idx, item) in input.points.enumerated() {
+            let mp = MKMapPoint(item.coord)
+            if cleaned.isEmpty {
+                cleaned.append((item.coord, mp, max(0, item.speedKmh)))
+            } else if idx == input.points.count - 1 {
+                if cleaned.last!.mp.distance(to: mp) >= 0.3 || cleaned.count == 1 {
+                    cleaned.append((item.coord, mp, max(0, item.speedKmh)))
+                } else {
+                    cleaned[cleaned.count - 1] = (item.coord, mp, max(0, item.speedKmh))
+                }
+            } else if cleaned.last!.mp.distance(to: mp) >= 1.8 {
+                cleaned.append((item.coord, mp, max(0, item.speedKmh)))
             }
         }
-        return result
+
+        guard cleaned.count >= 2 else { return nil }
+
+        // 2. Build full continuous polyline for seamless moat strokes + bounding rect
+        var fullCoords = cleaned.map(\.coord)
+        let fullPoly = MKPolyline(coordinates: &fullCoords, count: fullCoords.count)
+
+        var minX = Double.greatestFiniteMagnitude
+        var minY = Double.greatestFiniteMagnitude
+        var maxX = -Double.greatestFiniteMagnitude
+        var maxY = -Double.greatestFiniteMagnitude
+        for pt in cleaned {
+            minX = min(minX, pt.mp.x)
+            minY = min(minY, pt.mp.y)
+            maxX = max(maxX, pt.mp.x)
+            maxY = max(maxY, pt.mp.y)
+        }
+        let pad = 2200.0
+        let bRect = MKMapRect(
+            x: minX - pad,
+            y: minY - pad,
+            width: max(400, (maxX - minX) + pad * 2),
+            height: max(400, (maxY - minY) + pad * 2)
+        )
+
+        // 3. Subdivide steep speed changes & merge contiguous same-bin vertex runs into connected MKPolylines
+        var binChains = Array(repeating: [MKPolyline](), count: TeteSpeedRainbowPalette.binCount)
+        var activeBin: Int? = nil
+        var activeChain: [CLLocationCoordinate2D] = []
+
+        func flushActiveChain() {
+            if let b = activeBin, activeChain.count >= 2 {
+                var coords = activeChain
+                binChains[b].append(MKPolyline(coordinates: &coords, count: coords.count))
+            }
+            activeBin = nil
+            activeChain.removeAll(keepingCapacity: true)
+        }
+
+        func appendSegment(c0: CLLocationCoordinate2D, c1: CLLocationCoordinate2D, avgSpeed: Int) {
+            let bin = TeteSpeedRainbowPalette.binIndex(forSpeedKmh: avgSpeed)
+            if activeBin == bin {
+                activeChain.append(c1)
+            } else {
+                flushActiveChain()
+                activeBin = bin
+                activeChain.append(c0)
+                activeChain.append(c1)
+            }
+        }
+
+        for i in 0..<(cleaned.count - 1) {
+            let a = cleaned[i]
+            let b = cleaned[i + 1]
+            let dv = abs(b.speed - a.speed)
+            let distMeters = a.mp.distance(to: b.mp)
+
+            if dv >= 6 && distMeters >= 8.0 {
+                let steps = min(8, max(2, dv / 3))
+                var prevCoord = a.coord
+                var prevSpd = Double(a.speed)
+                for step in 1...steps {
+                    let t = Double(step) / Double(steps)
+                    let nextCoord = (step == steps)
+                        ? b.coord
+                        : CLLocationCoordinate2D(
+                            latitude: a.coord.latitude + (b.coord.latitude - a.coord.latitude) * t,
+                            longitude: a.coord.longitude + (b.coord.longitude - a.coord.longitude) * t
+                        )
+                    let nextSpd = Double(a.speed) + Double(b.speed - a.speed) * t
+                    let midSpd = Int(((prevSpd + nextSpd) * 0.5).rounded())
+                    appendSegment(c0: prevCoord, c1: nextCoord, avgSpeed: midSpd)
+                    prevCoord = nextCoord
+                    prevSpd = nextSpd
+                }
+            } else {
+                let avgSpd = (a.speed + b.speed) / 2
+                appendSegment(c0: a.coord, c1: b.coord, avgSpeed: avgSpd)
+            }
+        }
+        flushActiveChain()
+
+        return PrecomputedTrail(
+            driveID: input.driveID,
+            fullPolyline: fullPoly,
+            binPolylines: binChains,
+            startCoord: cleaned.first!.coord,
+            endCoord: cleaned.last!.coord,
+            boundingRect: bRect
+        )
     }
 
-    static func drawTrail(
-        screenSegments: [ScreenSegment],
-        in context: CGContext,
-        zoomScale: MKZoomScale,
-        coreWidth: CGFloat,
+    /// Quantizes map span (degrees) into 4 discrete settled-zoom tiers so zoomed-out provincial/national views keep slender strokes without rebuilding mid-pinch.
+    static func zoomTier(forMapRect rect: MKMapRect) -> Int {
+        guard !rect.isNull, !rect.isEmpty, rect.size.width < MKMapSize.world.width * 0.9 else { return 0 }
+        let span = MKCoordinateRegion(rect).span
+        return zoomTier(forSpanDelta: max(span.latitudeDelta, span.longitudeDelta))
+    }
+
+    static func zoomTier(forSpanDelta delta: CLLocationDegrees) -> Int {
+        if delta < 0.20 { return 0 }      // Street & urban district
+        if delta < 0.95 { return 1 }      // Inter-city metropolitan
+        if delta < 3.60 { return 2 }      // Provincial
+        return 3                          // National / continental
+    }
+
+    static func zoomWidthScale(forTier tier: Int) -> CGFloat {
+        switch tier {
+        case 0: return 1.00
+        case 1: return 0.88
+        case 2: return 0.72
+        default: return 0.58
+        }
+    }
+
+    /// Assembles ordered bottom-to-top GPU vector overlays (moats underneath all cores -> speed bins in ascending order).
+    static func assembleVectorLayers(
+        trails: [PrecomputedTrail],
+        highlightedDriveID: Int?,
+        baseCoreWidth: CGFloat,
+        zoomTier: Int = 0,
         mapStyle: TeteMapStyle,
-        appIsDark: Bool,
-        isDimmed: Bool,
-        avoidPoints: [CGPoint],
-        placedChevrons: inout [CGPoint]
-    ) {
-        guard !screenSegments.isEmpty else { return }
-        let safeZoom = max(zoomScale, 0.0000001)
-
-        let fullPath = CGMutablePath()
-        fullPath.move(to: screenSegments[0].p0)
-        for seg in screenSegments {
-            fullPath.addLine(to: seg.p1)
-        }
-
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-
-        // 1. Double-layer high-contrast isolation moat (prevents green/blue speed strokes from ever blending into map tiles)
-        let moat = mapStyle.moatSpecification(appIsDark: appIsDark, isDimmed: isDimmed)
-        context.setStrokeColor(moat.outerColor.cgColor)
-        context.setLineWidth(coreWidth + moat.outerExtra / safeZoom)
-        context.addPath(fullPath)
-        context.strokePath()
-
-        context.setStrokeColor(moat.innerColor.cgColor)
-        context.setLineWidth(coreWidth + moat.innerExtra / safeZoom)
-        context.addPath(fullPath)
-        context.strokePath()
-
-        // 2. 40-bin batched continuous rainbow speed strokes
+        appIsDark: Bool
+    ) -> [StyledOverlay] {
+        guard !trails.isEmpty else { return [] }
         let useDarkPalette = mapStyle.usesDarkTrajectoryPalette(appIsDark: appIsDark)
-        let coreAlpha: CGFloat = isDimmed ? 0.24 : 0.97
-        var binPaths = [CGMutablePath?](repeating: nil, count: TeteSpeedRainbowPalette.binCount)
+        let zScale = zoomWidthScale(forTier: zoomTier)
+        var layers: [StyledOverlay] = []
 
-        for seg in screenSegments {
-            let bin = TeteSpeedRainbowPalette.binIndex(forSpeedKmh: seg.speedKmh)
-            if binPaths[bin] == nil {
-                binPaths[bin] = CGMutablePath()
-            }
-            binPaths[bin]!.move(to: seg.p0)
-            binPaths[bin]!.addLine(to: seg.p1)
-        }
+        func appendTrailGroup(_ group: [PrecomputedTrail], coreWidth: CGFloat, isDimmed: Bool) {
+            guard !group.isEmpty else { return }
+            let fullPolys = group.map(\.fullPolyline)
+            let moat = mapStyle.moatSpecification(appIsDark: appIsDark, isDimmed: isDimmed)
+            let scaledCore = coreWidth * zScale
+            let scaledOuterExtra = moat.outerExtra * zScale
+            let scaledInnerExtra = moat.innerExtra * zScale
 
-        context.setLineWidth(coreWidth)
-        for bin in 0..<TeteSpeedRainbowPalette.binCount {
-            guard let path = binPaths[bin] else { continue }
-            context.setStrokeColor(
-                TeteSpeedRainbowPalette.uiColor(forBin: bin, isDarkMap: useDarkPalette, alpha: coreAlpha).cgColor
+            // Layer 1: Outer shadow/obsidian moat across entire group
+            layers.append(
+                StyledOverlay(
+                    multiPolyline: MKMultiPolyline(fullPolys),
+                    strokeColor: moat.outerColor,
+                    lineWidth: scaledCore + scaledOuterExtra
+                )
             )
-            context.addPath(path)
-            context.strokePath()
-        }
 
-        // 3. Subtle white directional chevrons (`›`) along active trajectories
-        guard !isDimmed else { return }
-        let spacingUnits = 54.0 / safeZoom
-        var nextTargetUnits = 26.0 / safeZoom
-        let pinClearance = 24.0 / safeZoom
-        let peerClearance = 30.0 / safeZoom
-        let armLen = 2.6 / safeZoom
-        let wingHalf = 2.15 / safeZoom
+            // Layer 2: Crisp pure-white / silver isolation moat across entire group
+            layers.append(
+                StyledOverlay(
+                    multiPolyline: MKMultiPolyline(fullPolys),
+                    strokeColor: moat.innerColor,
+                    lineWidth: scaledCore + scaledInnerExtra
+                )
+            )
 
-        let chevronPath = CGMutablePath()
-        var hasChevrons = false
-        var accumulated: CGFloat = 0
-
-        for seg in screenSegments {
-            let dx = seg.p1.x - seg.p0.x
-            let dy = seg.p1.y - seg.p0.y
-            let segLen = hypot(dx, dy)
-            guard segLen > 0.0001 else { continue }
-
-            while accumulated + segLen >= nextTargetUnits {
-                let offset = nextTargetUnits - accumulated
-                let t = offset / segLen
-                let cx = seg.p0.x + dx * t
-                let cy = seg.p0.y + dy * t
-                nextTargetUnits += spacingUnits
-
-                let nearPin = avoidPoints.contains { hypot(cx - $0.x, cy - $0.y) < pinClearance }
-                if nearPin { continue }
-                let nearPeer = placedChevrons.contains { hypot(cx - $0.x, cy - $0.y) < peerClearance }
-                if nearPeer { continue }
-
-                placedChevrons.append(CGPoint(x: cx, y: cy))
-
-                let ux = dx / segLen
-                let uy = dy / segLen
-                let nx = -uy
-                let ny = ux
-
-                let tip = CGPoint(x: cx + ux * (armLen * 0.55), y: cy + uy * (armLen * 0.55))
-                let bx = cx - ux * (armLen * 0.55)
-                let by = cy - uy * (armLen * 0.55)
-                let w1 = CGPoint(x: bx + nx * wingHalf, y: by + ny * wingHalf)
-                let w2 = CGPoint(x: bx - nx * wingHalf, y: by - ny * wingHalf)
-
-                chevronPath.move(to: w1)
-                chevronPath.addLine(to: tip)
-                chevronPath.addLine(to: w2)
-                hasChevrons = true
+            if isDimmed {
+                // Single unified translucent ghost core so dimmed background routes never double-darken at joints
+                let ghostColor = useDarkPalette
+                    ? UIColor(red: 148/255, green: 163/255, blue: 184/255, alpha: 0.28)
+                    : UIColor(red: 100/255, green: 116/255, blue: 139/255, alpha: 0.30)
+                layers.append(
+                    StyledOverlay(
+                        multiPolyline: MKMultiPolyline(fullPolys),
+                        strokeColor: ghostColor,
+                        lineWidth: scaledCore
+                    )
+                )
+            } else {
+                // Layer 3: Continuous rainbow speed bins (opaque alpha = 1.0 eliminates round-cap overlap dots!)
+                for bin in 0..<TeteSpeedRainbowPalette.binCount {
+                    var polysForBin: [MKPolyline] = []
+                    for t in group where !t.binPolylines[bin].isEmpty {
+                        polysForBin.append(contentsOf: t.binPolylines[bin])
+                    }
+                    guard !polysForBin.isEmpty else { continue }
+                    layers.append(
+                        StyledOverlay(
+                            multiPolyline: MKMultiPolyline(polysForBin),
+                            strokeColor: TeteSpeedRainbowPalette.uiColor(forBin: bin, isDarkMap: useDarkPalette, alpha: 1.0),
+                            lineWidth: scaledCore
+                        )
+                    )
+                }
             }
-            accumulated += segLen
         }
 
-        if hasChevrons {
-            context.setStrokeColor(UIColor(white: 0.0, alpha: 0.30).cgColor)
-            context.setLineWidth(2.1 / safeZoom)
-            context.addPath(chevronPath)
-            context.strokePath()
-
-            context.setStrokeColor(UIColor(white: 1.0, alpha: 0.92).cgColor)
-            context.setLineWidth(1.3 / safeZoom)
-            context.addPath(chevronPath)
-            context.strokePath()
+        if let hl = highlightedDriveID {
+            let dimmedGroup = trails.filter { $0.driveID != hl }
+            let focusedGroup = trails.filter { $0.driveID == hl }
+            appendTrailGroup(dimmedGroup, coreWidth: max(2.4, baseCoreWidth * 0.76), isDimmed: true)
+            appendTrailGroup(focusedGroup, coreWidth: max(4.8, baseCoreWidth * 1.24), isDimmed: false)
+        } else {
+            appendTrailGroup(trails, coreWidth: baseCoreWidth, isDimmed: false)
         }
+
+        return layers
+    }
+
+    static func makeMetalRenderer(for multiPolyline: MKMultiPolyline, strokeColor: UIColor, lineWidth: CGFloat) -> MKMultiPolylineRenderer {
+        let renderer = MKMultiPolylineRenderer(multiPolyline: multiPolyline)
+        renderer.shouldRasterize = false
+        renderer.strokeColor = strokeColor
+        renderer.lineWidth = lineWidth
+        renderer.lineCap = .round
+        renderer.lineJoin = .round
+        return renderer
     }
 }
 #endif

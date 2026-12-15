@@ -1423,170 +1423,6 @@ struct MultiDriveMapTrail {
     let points: [DriveTrackPoint]
 }
 
-final class MultiTripRouteOverlay: NSObject, MKOverlay {
-    struct RenderedTrail {
-        let driveID: Int
-        let segments: [TeteRouteDrawing.RawMapSegment]
-        let startCoord: CLLocationCoordinate2D
-        let endCoord: CLLocationCoordinate2D
-        let boundingRect: MKMapRect
-    }
-
-    let coordinate: CLLocationCoordinate2D
-    let boundingMapRect: MKMapRect
-    let trails: [RenderedTrail]
-
-    init(rawTrails: [MultiDriveMapTrail]) {
-        var outTrails: [RenderedTrail] = []
-        outTrails.reserveCapacity(rawTrails.count)
-
-        var globalMinX = Double.greatestFiniteMagnitude
-        var globalMinY = Double.greatestFiniteMagnitude
-        var globalMaxX = -Double.greatestFiniteMagnitude
-        var globalMaxY = -Double.greatestFiniteMagnitude
-
-        for trail in rawTrails where trail.points.count >= 2 {
-            let gcjPts: [(coord: CLLocationCoordinate2D, spd: Int)] = trail.points.map { pt in
-                let g = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
-                return (CLLocationCoordinate2D(latitude: g.latitude, longitude: g.longitude), pt.speedKmh)
-            }
-            var segs: [TeteRouteDrawing.RawMapSegment] = []
-            segs.reserveCapacity(gcjPts.count - 1)
-            var tMinX = Double.greatestFiniteMagnitude
-            var tMinY = Double.greatestFiniteMagnitude
-            var tMaxX = -Double.greatestFiniteMagnitude
-            var tMaxY = -Double.greatestFiniteMagnitude
-
-            for i in 0..<(gcjPts.count - 1) {
-                let p0 = MKMapPoint(gcjPts[i].coord)
-                let p1 = MKMapPoint(gcjPts[i + 1].coord)
-                let avgSpd = (gcjPts[i].spd + gcjPts[i + 1].spd) / 2
-                segs.append(TeteRouteDrawing.RawMapSegment(start: p0, end: p1, speedKmh: avgSpd))
-                tMinX = min(tMinX, p0.x, p1.x)
-                tMinY = min(tMinY, p0.y, p1.y)
-                tMaxX = max(tMaxX, p0.x, p1.x)
-                tMaxY = max(tMaxY, p0.y, p1.y)
-            }
-
-            globalMinX = min(globalMinX, tMinX)
-            globalMinY = min(globalMinY, tMinY)
-            globalMaxX = max(globalMaxX, tMaxX)
-            globalMaxY = max(globalMaxY, tMaxY)
-
-            let tPad = 1800.0
-            let tRect = MKMapRect(
-                x: tMinX - tPad,
-                y: tMinY - tPad,
-                width: max(400, (tMaxX - tMinX) + tPad * 2),
-                height: max(400, (tMaxY - tMinY) + tPad * 2)
-            )
-
-            outTrails.append(
-                RenderedTrail(
-                    driveID: trail.driveID,
-                    segments: segs,
-                    startCoord: gcjPts.first!.coord,
-                    endCoord: gcjPts.last!.coord,
-                    boundingRect: tRect
-                )
-            )
-        }
-
-        if outTrails.isEmpty || !globalMinX.isFinite {
-            self.coordinate = CLLocationCoordinate2D(latitude: 30.58, longitude: 114.27)
-            self.boundingMapRect = .world
-            self.trails = []
-        } else {
-            let pad = 2800.0
-            let rect = MKMapRect(
-                x: globalMinX - pad,
-                y: globalMinY - pad,
-                width: max(500, (globalMaxX - globalMinX) + pad * 2),
-                height: max(500, (globalMaxY - globalMinY) + pad * 2)
-            )
-            self.boundingMapRect = rect
-            self.coordinate = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
-            self.trails = outTrails
-        }
-        super.init()
-    }
-}
-
-final class MultiTripRouteOverlayRenderer: MKOverlayRenderer {
-    private let multiOverlay: MultiTripRouteOverlay
-    var highlightedDriveID: Int?
-    var mapStyle: TeteMapStyle
-    var appIsDark: Bool
-
-    init(
-        multiOverlay: MultiTripRouteOverlay,
-        highlightedDriveID: Int?,
-        mapStyle: TeteMapStyle,
-        appIsDark: Bool
-    ) {
-        self.multiOverlay = multiOverlay
-        self.highlightedDriveID = highlightedDriveID
-        self.mapStyle = mapStyle
-        self.appIsDark = appIsDark
-        super.init(overlay: multiOverlay)
-    }
-
-    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        guard !multiOverlay.trails.isEmpty else { return }
-        let safeZoom = max(zoomScale, 0.0000001)
-        let baseCoreW = max(1.8, (multiOverlay.trails.count > 20 ? 4.1 : 4.8) / safeZoom)
-
-        context.saveGState()
-
-        let orderedTrails: [MultiTripRouteOverlay.RenderedTrail]
-        if let hl = highlightedDriveID {
-            orderedTrails = multiOverlay.trails.filter { $0.driveID != hl } + multiOverlay.trails.filter { $0.driveID == hl }
-        } else {
-            orderedTrails = multiOverlay.trails
-        }
-
-        var avoidPts: [CGPoint] = []
-        if let hl = highlightedDriveID, let focused = multiOverlay.trails.first(where: { $0.driveID == hl }) {
-            avoidPts.append(point(for: MKMapPoint(focused.startCoord)))
-            avoidPts.append(point(for: MKMapPoint(focused.endCoord)))
-        } else {
-            if let first = multiOverlay.trails.first {
-                avoidPts.append(point(for: MKMapPoint(first.startCoord)))
-            }
-            if let last = multiOverlay.trails.last {
-                avoidPts.append(point(for: MKMapPoint(last.endCoord)))
-            }
-        }
-
-        var placedChevrons: [CGPoint] = []
-        for trail in orderedTrails where !trail.segments.isEmpty {
-            let isDimmed = (highlightedDriveID != nil && trail.driveID != highlightedDriveID)
-            let isFocused = (highlightedDriveID != nil && trail.driveID == highlightedDriveID)
-            let lineW = isFocused ? (baseCoreW * 1.32) : baseCoreW
-
-            let screenSegs = TeteRouteDrawing.decimateToScreenSegments(
-                segments: trail.segments,
-                zoomScale: safeZoom,
-                pointConverter: { self.point(for: $0) }
-            )
-
-            TeteRouteDrawing.drawTrail(
-                screenSegments: screenSegs,
-                in: context,
-                zoomScale: safeZoom,
-                coreWidth: lineW,
-                mapStyle: mapStyle,
-                appIsDark: appIsDark,
-                isDimmed: isDimmed,
-                avoidPoints: avoidPts,
-                placedChevrons: &placedChevrons
-            )
-        }
-
-        context.restoreGState()
-    }
-}
-
 struct MultiDriveRouteMapView: UIViewRepresentable {
     let trails: [MultiDriveMapTrail]
     let highlightedDriveID: Int?
@@ -1606,8 +1442,8 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
-        context.coordinator.mapStyle = mapStyle
-        context.coordinator.appIsDark = isDark
+        context.coordinator.currentMapStyle = mapStyle
+        context.coordinator.currentIsDark = isDark
         let styleSig = "\(mapStyle.rawValue)-\(isDark)"
         let styleChanged = (context.coordinator.lastStyleSignature != styleSig)
         if styleChanged {
@@ -1630,38 +1466,35 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
 
         if needsGeometryRebuild {
             context.coordinator.lastGeometrySignature = geometrySig
-            map.removeOverlays(map.overlays)
-            let overlay = MultiTripRouteOverlay(rawTrails: trails)
-            context.coordinator.currentOverlay = overlay
-            map.addOverlay(overlay)
+            context.coordinator.precomputeTrails(from: trails)
+            let initialRect: MKMapRect = {
+                if let hl = highlightedDriveID,
+                   let focused = context.coordinator.cachedTrails.first(where: { $0.driveID == hl }) {
+                    return focused.boundingRect
+                }
+                return context.coordinator.globalBoundingRect
+            }()
+            context.coordinator.currentZoomTier = TeteVectorRouteBuilder.zoomTier(forMapRect: initialRect)
+            context.coordinator.rebuildVectorOverlays(on: map, mapStyle: mapStyle, appIsDark: isDark)
         } else if needsStyleRepaint {
-            if let overlay = context.coordinator.currentOverlay,
-               let renderer = (map.renderer(for: overlay) as? MultiTripRouteOverlayRenderer) ?? context.coordinator.activeRenderer {
-                renderer.highlightedDriveID = highlightedDriveID
-                renderer.mapStyle = mapStyle
-                renderer.appIsDark = isDark
-                renderer.setNeedsDisplay()
-                renderer.setNeedsDisplay(overlay.boundingMapRect)
-            } else if let overlay = context.coordinator.currentOverlay {
-                map.removeOverlay(overlay)
-                map.addOverlay(overlay)
-            }
+            context.coordinator.rebuildVectorOverlays(on: map, mapStyle: mapStyle, appIsDark: isDark)
         }
 
-        if needsAnnotationRebuild, let overlay = context.coordinator.currentOverlay {
+        if needsAnnotationRebuild, !context.coordinator.cachedTrails.isEmpty {
             context.coordinator.lastAnnotationSignature = annotationSig
             map.removeAnnotations(map.annotations)
 
+            let cached = context.coordinator.cachedTrails
             var anns: [RouteBadgeAnnotation] = []
             if let hl = highlightedDriveID,
-               let focused = overlay.trails.first(where: { $0.driveID == hl }) {
+               let focused = cached.first(where: { $0.driveID == hl }) {
                 anns.append(RouteBadgeAnnotation(coordinate: focused.startCoord, kind: .start))
                 anns.append(RouteBadgeAnnotation(coordinate: focused.endCoord, kind: .end))
             } else {
-                if let firstTrail = overlay.trails.first {
+                if let firstTrail = cached.first {
                     anns.append(RouteBadgeAnnotation(coordinate: firstTrail.startCoord, kind: .start))
                 }
-                if let lastTrail = overlay.trails.last {
+                if let lastTrail = cached.last {
                     anns.append(RouteBadgeAnnotation(coordinate: lastTrail.endCoord, kind: .end))
                 }
                 if maxSpeedKmh > 0, let pk = peakPoint {
@@ -1677,7 +1510,7 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
             map.addAnnotations(anns)
         }
 
-        if needsRecenter, let overlay = context.coordinator.currentOverlay {
+        if needsRecenter, !context.coordinator.cachedTrails.isEmpty {
             let hadPriorSet = context.coordinator.lastDriveSetKey != nil
             context.coordinator.lastDriveSetKey = "\(trails.map(\.driveID))"
             context.coordinator.lastRecenterSeed = recenterSeed
@@ -1685,10 +1518,10 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
 
             let targetRect: MKMapRect
             if let hl = highlightedDriveID,
-               let focused = overlay.trails.first(where: { $0.driveID == hl }) {
+               let focused = context.coordinator.cachedTrails.first(where: { $0.driveID == hl }) {
                 targetRect = focused.boundingRect
             } else {
-                targetRect = overlay.boundingMapRect
+                targetRect = context.coordinator.globalBoundingRect
             }
             map.setVisibleMapRect(
                 targetRect,
@@ -1706,21 +1539,82 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
         var lastRecenterSeed: Int = -1
         var lastHighlightedID: Int? = nil
         var highlightedDriveID: Int? = nil
-        var mapStyle: TeteMapStyle = .muted
-        var appIsDark: Bool = false
-        var currentOverlay: MultiTripRouteOverlay?
-        weak var activeRenderer: MultiTripRouteOverlayRenderer?
+        var currentMapStyle: TeteMapStyle = .muted
+        var currentIsDark: Bool = false
+        var currentZoomTier: Int = 0
+
+        var cachedTrails: [TeteVectorRouteBuilder.PrecomputedTrail] = []
+        var globalBoundingRect: MKMapRect = .world
+        var activeOverlays: [MKMultiPolyline] = []
+        var overlaySpecs: [ObjectIdentifier: (color: UIColor, lineWidth: CGFloat)] = [:]
+
+        func precomputeTrails(from rawTrails: [MultiDriveMapTrail]) {
+            var built: [TeteVectorRouteBuilder.PrecomputedTrail] = []
+            built.reserveCapacity(rawTrails.count)
+
+            var unionRect: MKMapRect = .null
+            for trail in rawTrails where trail.points.count >= 2 {
+                let gcjPts: [(coord: CLLocationCoordinate2D, speedKmh: Int)] = trail.points.map { pt in
+                    let g = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
+                    return (CLLocationCoordinate2D(latitude: g.latitude, longitude: g.longitude), pt.speedKmh)
+                }
+                if let pre = TeteVectorRouteBuilder.precomputeTrail(
+                    TeteVectorRouteBuilder.TrailInput(driveID: trail.driveID, points: gcjPts)
+                ) {
+                    built.append(pre)
+                    unionRect = unionRect.union(pre.boundingRect)
+                }
+            }
+            cachedTrails = built
+            globalBoundingRect = unionRect.isNull ? .world : unionRect
+        }
+
+        func rebuildVectorOverlays(on map: MKMapView, mapStyle: TeteMapStyle, appIsDark: Bool) {
+            if !activeOverlays.isEmpty {
+                map.removeOverlays(activeOverlays)
+                activeOverlays.removeAll()
+                overlaySpecs.removeAll()
+            }
+            guard !cachedTrails.isEmpty else { return }
+
+            let baseCoreW: CGFloat = cachedTrails.count > 20 ? 3.8 : 4.4
+            let layers = TeteVectorRouteBuilder.assembleVectorLayers(
+                trails: cachedTrails,
+                highlightedDriveID: highlightedDriveID,
+                baseCoreWidth: baseCoreW,
+                zoomTier: currentZoomTier,
+                mapStyle: mapStyle,
+                appIsDark: appIsDark
+            )
+
+            var overlays: [MKMultiPolyline] = []
+            overlays.reserveCapacity(layers.count)
+            for layer in layers {
+                overlaySpecs[ObjectIdentifier(layer.multiPolyline)] = (layer.strokeColor, layer.lineWidth)
+                overlays.append(layer.multiPolyline)
+            }
+            activeOverlays = overlays
+            map.addOverlays(overlays, level: .aboveRoads)
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            guard !cachedTrails.isEmpty else { return }
+            let span = mapView.region.span
+            let newTier = TeteVectorRouteBuilder.zoomTier(forSpanDelta: max(span.latitudeDelta, span.longitudeDelta))
+            if newTier != currentZoomTier {
+                currentZoomTier = newTier
+                rebuildVectorOverlays(on: mapView, mapStyle: currentMapStyle, appIsDark: currentIsDark)
+            }
+        }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            if let multi = overlay as? MultiTripRouteOverlay {
-                let r = MultiTripRouteOverlayRenderer(
-                    multiOverlay: multi,
-                    highlightedDriveID: highlightedDriveID,
-                    mapStyle: mapStyle,
-                    appIsDark: appIsDark
+            if let multi = overlay as? MKMultiPolyline,
+               let spec = overlaySpecs[ObjectIdentifier(multi)] {
+                return TeteVectorRouteBuilder.makeMetalRenderer(
+                    for: multi,
+                    strokeColor: spec.color,
+                    lineWidth: spec.lineWidth
                 )
-                activeRenderer = r
-                return r
             }
             return MKOverlayRenderer(overlay: overlay)
         }

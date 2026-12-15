@@ -23,7 +23,7 @@
 
 ## 一、下载 IPA 安装包（GitHub Releases）
 
-前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v2.0.0-b40.ipa`、`TeteFSD-v1.9.9-b39.ipa`）：
+前往本仓库 **[Releases 页面](https://github.com/mymolasses/TeteFSD/releases)** 即可直接下载各版本编译好的纯净 `.ipa` 安装包（如 `TeteFSD-v2.0.1-b41.ipa`、`TeteFSD-v2.0.0-b40.ipa`）：
 
 - **侧载安装**：支持通过 **TrollStore（巨魔）**、**Asspp**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 等工具自签或直装至 iOS 16.0+ 真机。
 - **Xcode 源码编译安装**：克隆仓库后双击打开 `ios/TeteFSD.xcodeproj`，在 `Signing & Capabilities` 中选择你的个人 Apple ID Team 即可连真机编译运行。
@@ -84,6 +84,10 @@ TeteFSD/
 
 ## 五、版本更新记录 (Changelog)
 
+- **`v2.0.1` (Build 41)**：
+  - **轨迹渲染全面升级为 Apple VectorKit 原生 Metal GPU 纯矢量引擎（`MKMultiPolylineRenderer` · `shouldRasterize = false`）**：彻底移除触发 `CATiledLayer` 位图瓦片缓存的自定义 `MKOverlayRenderer.draw`，双指缩小或放大地图的任意瞬间均由 GPU 逐帧以 `3x` 视网膜原生矢量几何实时绘制，**彻底解决缩小地图瞬间路径变粗膨胀与低清像素马赛克问题**；
+  - **多层矢量全局护城河与匝道加减速插值细分**：将双层反差护城河统一铺于全部彩虹轨迹底层，彻底消除多段行程交叉路口的白边切断感与接缝叠色暗点，并对明显加减速路段自动插值细分使 38 档彩虹色阶连续顺滑；
+  - **四档视野跨度自适应线宽收敛**：根据街区、城际、省域、全国视野跨度平滑微调矢量线宽比例，缩小至大范围地图时路径依然纤细利落。
 - **`v2.0.0` (Build 40)**：
   - **反转方案 4 无级连续彩虹车速渐变轨迹（高速最快段为极速翡翠绿）**：将 `0 ~ 110+ km/h` 实时车速升级为 40 档高饱和无级连续光谱——由低速拥堵 **「烈焰绯红」** 经市区 **「亮琥珀橙 → 明快琥珀金」**、快速路 **「皇家宝蓝 → 深海蔚蓝 → 极光青碧」** 平滑过渡至高速最快段 **「极速鲜翠绿」**，地图左下角同步升级为 `0 [━━━🌈━━━] 110+ km/h` 连续彩虹渐变图例；
   - **四档地图底图风格全局切换（默认「极简浅灰」）**：单程详情、多段行程汇总与首页车辆位置地图均支持一键切换 **「极简浅灰 / 暗夜深邃 / 标准彩色 / 卫星实景」** 四种底图风格（全局联动持久化）；默认「极简浅灰」自动淡化大面积绿地与干扰 POI，彻底解决绿色车速轨迹与郊野公园绿地重合难辨的问题；

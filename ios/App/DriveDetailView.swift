@@ -981,102 +981,6 @@ struct SinglePinMapView: UIViewRepresentable {
     }
 }
 
-final class SpeedRouteOverlay: NSObject, MKOverlay {
-    let coordinate: CLLocationCoordinate2D
-    let boundingMapRect: MKMapRect
-    let segments: [TeteRouteDrawing.RawMapSegment]
-    let startMapPoint: MKMapPoint?
-    let endMapPoint: MKMapPoint?
-
-    init(points: [(coord: CLLocationCoordinate2D, speed: Int)]) {
-        guard points.count >= 2 else {
-            self.coordinate = points.first?.coord ?? CLLocationCoordinate2D(latitude: 30.58, longitude: 114.27)
-            self.boundingMapRect = .world
-            self.segments = []
-            self.startMapPoint = nil
-            self.endMapPoint = nil
-            super.init()
-            return
-        }
-
-        var segs: [TeteRouteDrawing.RawMapSegment] = []
-        segs.reserveCapacity(points.count - 1)
-        var minX = Double.greatestFiniteMagnitude
-        var minY = Double.greatestFiniteMagnitude
-        var maxX = -Double.greatestFiniteMagnitude
-        var maxY = -Double.greatestFiniteMagnitude
-
-        for i in 0..<(points.count - 1) {
-            let mp0 = MKMapPoint(points[i].coord)
-            let mp1 = MKMapPoint(points[i + 1].coord)
-            let avgSpd = (points[i].speed + points[i + 1].speed) / 2
-            segs.append(TeteRouteDrawing.RawMapSegment(start: mp0, end: mp1, speedKmh: avgSpd))
-            minX = min(minX, mp0.x, mp1.x)
-            minY = min(minY, mp0.y, mp1.y)
-            maxX = max(maxX, mp0.x, mp1.x)
-            maxY = max(maxY, mp0.y, mp1.y)
-        }
-
-        let pad = 2500.0
-        let rect = MKMapRect(
-            x: minX - pad,
-            y: minY - pad,
-            width: max(400, (maxX - minX) + pad * 2),
-            height: max(400, (maxY - minY) + pad * 2)
-        )
-        self.boundingMapRect = rect
-        self.coordinate = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
-        self.segments = segs
-        self.startMapPoint = segs.first?.start
-        self.endMapPoint = segs.last?.end
-        super.init()
-    }
-}
-
-final class SpeedRouteOverlayRenderer: MKOverlayRenderer {
-    private let routeOverlay: SpeedRouteOverlay
-    var mapStyle: TeteMapStyle
-    var appIsDark: Bool
-
-    init(routeOverlay: SpeedRouteOverlay, mapStyle: TeteMapStyle, appIsDark: Bool) {
-        self.routeOverlay = routeOverlay
-        self.mapStyle = mapStyle
-        self.appIsDark = appIsDark
-        super.init(overlay: routeOverlay)
-    }
-
-    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        guard !routeOverlay.segments.isEmpty else { return }
-        let safeZoom = max(zoomScale, 0.0000001)
-        let coreWidth = max(2.0, 5.2 / safeZoom)
-
-        context.saveGState()
-        let screenSegs = TeteRouteDrawing.decimateToScreenSegments(
-            segments: routeOverlay.segments,
-            zoomScale: safeZoom,
-            pointConverter: { self.point(for: $0) }
-        )
-
-        var avoidPts: [CGPoint] = []
-        if let s = routeOverlay.startMapPoint { avoidPts.append(point(for: s)) }
-        if let e = routeOverlay.endMapPoint { avoidPts.append(point(for: e)) }
-        var placedChevrons: [CGPoint] = []
-
-        TeteRouteDrawing.drawTrail(
-            screenSegments: screenSegs,
-            in: context,
-            zoomScale: safeZoom,
-            coreWidth: coreWidth,
-            mapStyle: mapStyle,
-            appIsDark: appIsDark,
-            isDimmed: false,
-            avoidPoints: avoidPts,
-            placedChevrons: &placedChevrons
-        )
-        context.restoreGState()
-    }
-}
-
 final class RouteBadgeAnnotation: NSObject, MKAnnotation {
     enum BadgeKind {
         case start
@@ -1112,8 +1016,8 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MKMapView, context: Context) {
-        context.coordinator.mapStyle = mapStyle
-        context.coordinator.appIsDark = isDark
+        context.coordinator.currentMapStyle = mapStyle
+        context.coordinator.currentIsDark = isDark
         let styleSig = "\(mapStyle.rawValue)-\(isDark)"
         let styleChanged = (context.coordinator.lastStyleSignature != styleSig)
         if styleChanged {
@@ -1133,22 +1037,21 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
 
         if needsGeometryRebuild {
             context.coordinator.lastGeometrySignature = geometrySig
-            map.removeOverlays(map.overlays)
-            let gcjPoints: [(coord: CLLocationCoordinate2D, speed: Int)] = track.map { pt in
+            let gcjPoints: [(coord: CLLocationCoordinate2D, speedKmh: Int)] = track.map { pt in
                 let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: pt.latitude, longitude: pt.longitude)
                 return (CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude), pt.speedKmh)
             }
-            let overlay = SpeedRouteOverlay(points: gcjPoints)
-            context.coordinator.currentOverlay = overlay
             context.coordinator.cachedGCJCoords = gcjPoints.map(\.coord)
-            map.addOverlay(overlay)
-        } else if styleChanged, let overlay = context.coordinator.currentOverlay {
-            if let renderer = (map.renderer(for: overlay) as? SpeedRouteOverlayRenderer) ?? context.coordinator.activeRenderer {
-                renderer.mapStyle = mapStyle
-                renderer.appIsDark = isDark
-                renderer.setNeedsDisplay()
-                renderer.setNeedsDisplay(overlay.boundingMapRect)
+            let pre = TeteVectorRouteBuilder.precomputeTrail(
+                TeteVectorRouteBuilder.TrailInput(driveID: 0, points: gcjPoints)
+            )
+            context.coordinator.cachedTrail = pre
+            if let pre {
+                context.coordinator.currentZoomTier = TeteVectorRouteBuilder.zoomTier(forMapRect: pre.boundingRect)
             }
+            context.coordinator.rebuildVectorOverlays(on: map, mapStyle: mapStyle, appIsDark: isDark)
+        } else if styleChanged {
+            context.coordinator.rebuildVectorOverlays(on: map, mapStyle: mapStyle, appIsDark: isDark)
         }
 
         if needsAnnotationRebuild {
@@ -1180,11 +1083,9 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
             context.coordinator.lastInitialFitKey = geometrySig
             context.coordinator.lastRecenterSeed = recenterSeed
 
-            let coords = context.coordinator.cachedGCJCoords
-            if !coords.isEmpty {
-                let poly = MKPolyline(coordinates: coords, count: coords.count)
+            if let trail = context.coordinator.cachedTrail {
                 map.setVisibleMapRect(
-                    poly.boundingMapRect,
+                    trail.fullPolyline.boundingMapRect,
                     edgePadding: UIEdgeInsets(top: 46, left: 36, bottom: 46, right: 36),
                     animated: !isFirstFit
                 )
@@ -1198,21 +1099,57 @@ struct SpeedGradientRouteMapView: UIViewRepresentable {
         var lastInitialFitKey: String?
         var lastStyleSignature: String?
         var lastRecenterSeed: Int = -1
-        var mapStyle: TeteMapStyle = .muted
-        var appIsDark: Bool = false
+        var currentMapStyle: TeteMapStyle = .muted
+        var currentIsDark: Bool = false
+        var currentZoomTier: Int = 0
         var cachedGCJCoords: [CLLocationCoordinate2D] = []
-        var currentOverlay: SpeedRouteOverlay?
-        weak var activeRenderer: SpeedRouteOverlayRenderer?
+        var cachedTrail: TeteVectorRouteBuilder.PrecomputedTrail?
+        var activeOverlays: [MKMultiPolyline] = []
+        var overlaySpecs: [ObjectIdentifier: (color: UIColor, lineWidth: CGFloat)] = [:]
+
+        func rebuildVectorOverlays(on map: MKMapView, mapStyle: TeteMapStyle, appIsDark: Bool) {
+            if !activeOverlays.isEmpty {
+                map.removeOverlays(activeOverlays)
+                activeOverlays.removeAll()
+                overlaySpecs.removeAll()
+            }
+            guard let trail = cachedTrail else { return }
+            let layers = TeteVectorRouteBuilder.assembleVectorLayers(
+                trails: [trail],
+                highlightedDriveID: nil,
+                baseCoreWidth: 4.8,
+                zoomTier: currentZoomTier,
+                mapStyle: mapStyle,
+                appIsDark: appIsDark
+            )
+            var overlays: [MKMultiPolyline] = []
+            overlays.reserveCapacity(layers.count)
+            for layer in layers {
+                overlaySpecs[ObjectIdentifier(layer.multiPolyline)] = (layer.strokeColor, layer.lineWidth)
+                overlays.append(layer.multiPolyline)
+            }
+            activeOverlays = overlays
+            map.addOverlays(overlays, level: .aboveRoads)
+        }
+
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            guard cachedTrail != nil else { return }
+            let span = mapView.region.span
+            let newTier = TeteVectorRouteBuilder.zoomTier(forSpanDelta: max(span.latitudeDelta, span.longitudeDelta))
+            if newTier != currentZoomTier {
+                currentZoomTier = newTier
+                rebuildVectorOverlays(on: mapView, mapStyle: currentMapStyle, appIsDark: currentIsDark)
+            }
+        }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            if let speedOverlay = overlay as? SpeedRouteOverlay {
-                let r = SpeedRouteOverlayRenderer(
-                    routeOverlay: speedOverlay,
-                    mapStyle: mapStyle,
-                    appIsDark: appIsDark
+            if let multi = overlay as? MKMultiPolyline,
+               let spec = overlaySpecs[ObjectIdentifier(multi)] {
+                return TeteVectorRouteBuilder.makeMetalRenderer(
+                    for: multi,
+                    strokeColor: spec.color,
+                    lineWidth: spec.lineWidth
                 )
-                activeRenderer = r
-                return r
             }
             return MKOverlayRenderer(overlay: overlay)
         }

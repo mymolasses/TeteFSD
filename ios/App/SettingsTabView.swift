@@ -1258,10 +1258,21 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v2.0.1",
+            build: "Build 41",
+            subtitle: "轨迹地图升级原生 Metal GPU 纯矢量渲染 · 彻底根除缩放瞬间变粗与低清像素感",
+            isLatest: true,
+            highlights: [
+                "全面重构为 Apple VectorKit 原生 Metal GPU 纯矢量多层轨迹引擎（MKMultiPolylineRenderer · shouldRasterize = false）：彻底淘汰旧版自定义 MKOverlayRenderer 的 CPU 瓦片位图缓存（CATiledLayer），双指捏合缩小或放大地图的每一帧均以 120Hz 3x 视网膜矢量实时光栅化，彻底消除缩放瞬间的轨迹变粗膨胀与低清马赛克像素感。",
+                "全局底衬合并与匝道加减速平滑细分：将所有轨迹的双层护城河描边置于全部彩虹色芯底层统一矢量绘制，消除多段重叠路口处的白边切割感与半透明圆头接缝暗点；对加减速跨度路段自动细分插值，确保 38 档反转彩虹车速光谱丝滑过渡。",
+                "四档跨尺度视野线宽自适应：按街区、城际、省域、全国四档视野跨度自动收敛轨迹与护城河线宽比例，缩放到省市大视野时轨迹依然纤细清晰不糊成团。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v2.0.0",
             build: "Build 40",
             subtitle: "反转方案 4 无级彩虹车速轨迹（最快翠绿）· 四档地图风格一键切换 · 双层护城河反差描边与行进方向箭头",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "全新无级连续彩虹车速轨迹与光谱图例（反转方案 4，高速最快段采用极速翡翠绿）：将实时车速（0 ~ 110+ km/h）细分为 40 档连续高饱和光谱插值——由低速拥堵「烈焰绯红」经市区「亮琥珀橙 / 明快琥珀金」、快速路「皇家宝蓝 / 深海蔚蓝 / 极光青碧」丝滑渐变至高速最快「极速鲜翠绿」，左下角同步配备 0 ~ 110+ km/h 连续彩虹渐变图例胶囊。",
                 "新增四档地图底图风格切换（默认「极简浅灰」）：单程详情、多段行程汇总与首页车辆位置地图右上角均新增底图风格菜单（极简浅灰 / 暗夜深邃 / 标准彩色 / 卫星实景），全站联动记忆；默认极简浅灰底图自动淡化绿地公园与干扰 POI 标签，彻底消除轨迹与地图绿地撞色重合。",
