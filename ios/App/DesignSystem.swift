@@ -26,12 +26,62 @@ public enum AppThemeMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Maps in-app theme mode + system Dark Mode state to iOS alternate AppIcon (`nil` = Light C primary, `"AppIconDark"` = Dark B2).
+    /// Maps in-app theme mode + system Dark Mode state to iOS alternate AppIcon (`nil` = Black B2 default primary, `"AppIconLight"` = White C).
     public func desiredAlternateIconName(systemIsDark: Bool) -> String? {
         switch self {
-        case .system: return systemIsDark ? "AppIconDark" : nil
-        case .light: return nil
-        case .dark: return "AppIconDark"
+        case .system: return systemIsDark ? nil : "AppIconLight"
+        case .light: return "AppIconLight"
+        case .dark: return nil
+        }
+    }
+}
+
+/// Horizontal wrapping layout that never reports a minimum width wider than `proposal.width`,
+/// preventing multi-badge / legend rows from stretching vertical `ScrollView` containers off-screen.
+struct FlowHStackLayout: Layout {
+    var hSpacing: CGFloat = 10
+    var vSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var curX: CGFloat = 0
+        var curY: CGFloat = 0
+        var rowH: CGFloat = 0
+        var usedW: CGFloat = 0
+
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if curX > 0 && curX + sz.width > maxW {
+                curX = 0
+                curY += rowH + vSpacing
+                rowH = 0
+            }
+            usedW = max(usedW, min(maxW, curX + sz.width))
+            rowH = max(rowH, sz.height)
+            curX += sz.width + hSpacing
+        }
+        return CGSize(width: proposal.width ?? usedW, height: curY + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var curX = bounds.minX
+        var curY = bounds.minY
+        var rowH: CGFloat = 0
+
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if curX > bounds.minX && curX + sz.width > bounds.maxX + 0.5 {
+                curX = bounds.minX
+                curY += rowH + vSpacing
+                rowH = 0
+            }
+            sub.place(
+                at: CGPoint(x: curX, y: curY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: min(sz.width, bounds.width), height: sz.height)
+            )
+            rowH = max(rowH, sz.height)
+            curX += sz.width + hSpacing
         }
     }
 }

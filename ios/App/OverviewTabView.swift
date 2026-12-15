@@ -321,46 +321,49 @@ struct OverviewTabView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .top) {
-                ScrollView {
-                    VStack(spacing: 13) {
-                        headerBar
-                        vehicleHeroCard
-                        todayBoardCard
-                        fsdOverviewSection
-                        if !store.drives.isEmpty {
-                            todayAndLatestDriveCard
-                        }
-                        telemetryGridCard
-                        vehicleMapCard
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 10)
-                    .padding(.bottom, 28)
-                }
-                .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
-                .background(TetePalette.canvas.ignoresSafeArea())
-                .refreshable {
-                    await store.refreshAll()
-                }
-
-                PinnedCollapsedTabBar(title: "总览", scrolledDistance: scrolledDistance) {
-                    Button {
-                        Task { await store.refreshAll() }
-                    } label: {
-                        Group {
-                            if store.isLoading {
-                                ProgressView().scaleEffect(0.75)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 13.5, weight: .semibold))
+            GeometryReader { viewportGeo in
+                ZStack(alignment: .top) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 13) {
+                            headerBar
+                            vehicleHeroCard
+                            todayBoardCard
+                            fsdOverviewSection
+                            if !store.drives.isEmpty {
+                                todayAndLatestDriveCard
                             }
+                            telemetryGridCard
+                            vehicleMapCard
                         }
-                        .foregroundStyle(TetePalette.accent)
-                        .frame(width: 30, height: 30)
-                        .background(TetePalette.accentSoft, in: Circle())
+                        .padding(.horizontal, 20)
+                        .padding(.top, 10)
+                        .padding(.bottom, 28)
+                        .frame(width: viewportGeo.size.width)
                     }
-                    .buttonStyle(.plain)
+                    .modifier(ReliableScrollOffsetModifier(scrolledY: $scrolledDistance))
+                    .background(TetePalette.canvas.ignoresSafeArea())
+                    .refreshable {
+                        await store.refreshAll()
+                    }
+
+                    PinnedCollapsedTabBar(title: "总览", scrolledDistance: scrolledDistance) {
+                        Button {
+                            Task { await store.refreshAll() }
+                        } label: {
+                            Group {
+                                if store.isLoading {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                }
+                            }
+                            .foregroundStyle(TetePalette.accent)
+                            .frame(width: 30, height: 30)
+                            .background(TetePalette.accentSoft, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -391,7 +394,8 @@ struct OverviewTabView: View {
                         .padding(.vertical, 3)
                         .background(TetePalette.subtle, in: Capsule())
                         .foregroundStyle(TetePalette.textSecondary)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
             } trailing: {
                 HStack(spacing: 8) {
@@ -968,8 +972,8 @@ struct OverviewTabView: View {
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(TetePalette.textTertiary)
 
-                // State Duration Legend (Zero Truncation!)
-                HStack(spacing: 12) {
+                // State Duration Legend (Adaptive wrapping FlowHStackLayout — never stretches page wider than screen!)
+                FlowHStackLayout(hSpacing: 11, vSpacing: 6) {
                     stateDurationLegendItem(kind: .driving, seconds: board.drivingSec24h)
                     if board.chargingSec24h >= 60 {
                         stateDurationLegendItem(kind: .charging, seconds: board.chargingSec24h)
@@ -979,8 +983,8 @@ struct OverviewTabView: View {
                     if board.offlineSec24h >= 60 {
                         stateDurationLegendItem(kind: .offline, seconds: board.offlineSec24h)
                     }
-                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if show24hStateHint {
                     Text("状态流融合了过去 24 小时 TeslaMate 车辆在线/休眠记录与行程、补能区间：蓝色代表行驶、橙色代表充电、绿色代表在线唤醒、紫色代表深度休眠。")

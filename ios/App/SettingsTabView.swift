@@ -165,7 +165,7 @@ struct SettingsTabView: View {
                         })
                     } label: {
                         FSDAppIconMiniPreview(
-                            isDark: false,
+                            isDark: true,
                             size: 32,
                             isSelected: currentAltIconName == nil
                         )
@@ -174,16 +174,16 @@ struct SettingsTabView: View {
 
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        AppIconThemeManager.apply(alternateName: "AppIconDark", onApplied: { name in
+                        AppIconThemeManager.apply(alternateName: "AppIconLight", onApplied: { name in
                             currentAltIconName = name
                         }, onError: { err in
                             store.showToast("切换桌面图标失败：\(err)", isError: true)
                         })
                     } label: {
                         FSDAppIconMiniPreview(
-                            isDark: true,
+                            isDark: false,
                             size: 32,
-                            isSelected: currentAltIconName == "AppIconDark"
+                            isSelected: currentAltIconName == "AppIconLight"
                         )
                     }
                     .buttonStyle(.plain)
@@ -195,7 +195,7 @@ struct SettingsTabView: View {
                         .foregroundStyle(TetePalette.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    Text("跟随系统自动日夜 · 切主题同步换标")
+                    Text("默认曜石黑 · 切白昼/暗夜同步换标")
                         .font(.system(size: 11))
                         .foregroundStyle(TetePalette.textSecondary)
                         .lineLimit(1)
@@ -630,8 +630,8 @@ struct SettingsTabView: View {
     }
 
     private var appVersionLabel: String {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.4"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "34"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.5"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "35"
         return "v\(ver) (Build \(build))"
     }
 
@@ -1259,10 +1259,21 @@ private struct AppChangelogSheet: View {
 
     private let entries: [AppChangelogEntry] = [
         AppChangelogEntry(
+            version: "v1.9.5",
+            build: "Build 35",
+            subtitle: "修复首页横向溢出放大问题 · 行程详情 FSD 统计新增起止时间与精简排版 · 默认桌面图标升级曜石黑款",
+            isLatest: true,
+            highlights: [
+                "修复首页「总览」在 5 种车辆状态同时出现时横向撑宽放大的问题：将「近 24 小时车辆状态」图例升级为自适应流式换行布局（FlowHStackLayout），并为首页滚动容器锁定物理屏幕视口宽度，彻底杜绝内容撑出屏幕左右边缘。",
+                "重构「行程详情」页面与 FSD 智驾统计卡片：在「FSD 智驾统计」标题右侧新增行程日期与起止时间胶囊（展开地图大图时亦可一眼查看完整行程时间），将起止路线提炼为行程统计顶部全宽时间线并优化为对称 3×5 精简数据矩阵（消除重复地址格）。",
+                "默认桌面图标升级为「曜石黑底 + 纯白方向盘」：安装包默认主图标改为暗夜黑色款，同时完整保留白昼（白底蓝盘）与暗夜（黑底白盘）双主题切换逻辑。"
+            ]
+        ),
+        AppChangelogEntry(
             version: "v1.9.4",
             build: "Build 34",
             subtitle: "全新现代极简 FSD 智驾方向盘双主题桌面图标 · 支持随系统日夜与 App 外观联动切换",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 "全新设计现代极简 FSD 智驾方向盘图标（4096×4096 矢量超采样）：白昼版采用「苹果陶瓷霜白底 + 电光蓝精雕方向盘」，暗夜版采用「1:1 等大对称曜石纯黑底 + 纯白方向盘」，日夜切换零位移跳动。",
                 "支持双重主题图标切换：适配 iOS 18 / iOS 26 原生双外观桌面图标（跟随系统深浅色桌面无感自动切换），并在「设置 → 外观、桌面图标与车辆名称」中支持随白昼/暗夜主题联动或点选切换桌面图标。"

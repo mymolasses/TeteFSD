@@ -11,6 +11,7 @@ struct TeteFSDApp: App {
     @StateObject private var store = AppStore()
     @AppStorage("tetefsd.themeMode") private var themeModeRaw: String = AppThemeMode.system.rawValue
     @AppStorage("tetefsd.syncAppIconWithTheme") private var syncAppIconWithTheme: Bool = true
+    @AppStorage("tetefsd.lastSyncedSystemDark") private var lastSyncedSystemDark: Int = -1
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -70,17 +71,41 @@ struct TeteFSDApp: App {
                 store.handleEnteringBackground()
             } else if newPhase == .active {
                 store.startSSEListener()
-                if syncAppIconWithTheme {
-                    AppIconThemeManager.apply(for: themeMode, systemIsDark: systemColorScheme == .dark)
+                let nowDark = AppIconThemeManager.isSystemDarkMode
+                let nowFlag = nowDark ? 1 : 0
+                if lastSyncedSystemDark == -1 {
+                    // First launch on v1.9.5+: keep the Black default primary icon untouched until theme or system appearance changes
+                    lastSyncedSystemDark = nowFlag
+                    if let cur = AppIconThemeManager.currentAlternateIconName, cur != "AppIconLight" {
+                        AppIconThemeManager.apply(alternateName: nil)
+                    }
+                } else if themeMode == .system && lastSyncedSystemDark != nowFlag {
+                    lastSyncedSystemDark = nowFlag
+                    if syncAppIconWithTheme {
+                        AppIconThemeManager.apply(for: .system, systemIsDark: nowDark)
+                    }
                 }
                 Task { await store.refreshAll() }
             }
             #endif
         }
+        .onChange(of: themeModeRaw) { newRaw in
+            #if os(iOS)
+            guard scenePhase == .active, syncAppIconWithTheme else { return }
+            let mode = AppThemeMode(rawValue: newRaw) ?? .system
+            let nowDark = AppIconThemeManager.isSystemDarkMode
+            lastSyncedSystemDark = nowDark ? 1 : 0
+            AppIconThemeManager.apply(for: mode, systemIsDark: nowDark)
+            #endif
+        }
         .onChange(of: systemColorScheme) { newScheme in
             #if os(iOS)
-            if scenePhase == .active && syncAppIconWithTheme && themeMode == .system {
-                AppIconThemeManager.apply(for: .system, systemIsDark: newScheme == .dark)
+            let isDark = (newScheme == .dark)
+            let flag = isDark ? 1 : 0
+            guard scenePhase == .active, lastSyncedSystemDark != flag else { return }
+            lastSyncedSystemDark = flag
+            if syncAppIconWithTheme && themeMode == .system {
+                AppIconThemeManager.apply(for: .system, systemIsDark: isDark)
             }
             #endif
         }

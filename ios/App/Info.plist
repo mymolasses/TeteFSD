@@ -15,11 +15,11 @@
 		</dict>
 		<key>CFBundleAlternateIcons</key>
 		<dict>
-			<key>AppIconDark</key>
+			<key>AppIconLight</key>
 			<dict>
 				<key>CFBundleIconFiles</key>
 				<array>
-					<string>AppIconDark60x60</string>
+					<string>AppIconLight60x60</string>
 				</array>
 				<key>UIPrerenderedIcon</key>
 				<true/>
@@ -40,12 +40,12 @@
 		</dict>
 		<key>CFBundleAlternateIcons</key>
 		<dict>
-			<key>AppIconDark</key>
+			<key>AppIconLight</key>
 			<dict>
 				<key>CFBundleIconFiles</key>
 				<array>
-					<string>AppIconDark60x60</string>
-					<string>AppIconDark76x76</string>
+					<string>AppIconLight60x60</string>
+					<string>AppIconLight76x76</string>
 				</array>
 				<key>UIPrerenderedIcon</key>
 				<true/>
@@ -71,7 +71,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.9.4</string>
+	<string>1.9.5</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -86,7 +86,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>34</string>
+	<string>35</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSPhotoLibraryAddUsageDescription</key>

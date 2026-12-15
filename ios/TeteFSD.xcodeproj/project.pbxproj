@@ -35,9 +35,9 @@
 		BB0000900000000000000002 /* AppIcon60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000900000000000000001 /* AppIcon60x60@2x.png */; };
 		BB0000920000000000000002 /* AppIcon60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000920000000000000001 /* AppIcon60x60@3x.png */; };
 		BB0000930000000000000002 /* AppIcon76x76@2x~ipad.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000930000000000000001 /* AppIcon76x76@2x~ipad.png */; };
-		BB0000940000000000000002 /* AppIconDark60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000940000000000000001 /* AppIconDark60x60@2x.png */; };
-		BB0000960000000000000002 /* AppIconDark60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000960000000000000001 /* AppIconDark60x60@3x.png */; };
-		BB0000970000000000000002 /* AppIconDark76x76@2x~ipad.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000970000000000000001 /* AppIconDark76x76@2x~ipad.png */; };
+		BB0000940000000000000002 /* AppIconLight60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000940000000000000001 /* AppIconLight60x60@2x.png */; };
+		BB0000960000000000000002 /* AppIconLight60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000960000000000000001 /* AppIconLight60x60@3x.png */; };
+		BB0000970000000000000002 /* AppIconLight76x76@2x~ipad.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000970000000000000001 /* AppIconLight76x76@2x~ipad.png */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -69,9 +69,9 @@
 		AA0000900000000000000001 /* AppIcon60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@2x.png"; path = "App/Resources/AppIcon60x60@2x.png"; sourceTree = "<group>"; };
 		AA0000920000000000000001 /* AppIcon60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon60x60@3x.png"; path = "App/Resources/AppIcon60x60@3x.png"; sourceTree = "<group>"; };
 		AA0000930000000000000001 /* AppIcon76x76@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIcon76x76@2x~ipad.png"; path = "App/Resources/AppIcon76x76@2x~ipad.png"; sourceTree = "<group>"; };
-		AA0000940000000000000001 /* AppIconDark60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIconDark60x60@2x.png"; path = "App/Resources/AppIconDark60x60@2x.png"; sourceTree = "<group>"; };
-		AA0000960000000000000001 /* AppIconDark60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIconDark60x60@3x.png"; path = "App/Resources/AppIconDark60x60@3x.png"; sourceTree = "<group>"; };
-		AA0000970000000000000001 /* AppIconDark76x76@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIconDark76x76@2x~ipad.png"; path = "App/Resources/AppIconDark76x76@2x~ipad.png"; sourceTree = "<group>"; };
+		AA0000940000000000000001 /* AppIconLight60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIconLight60x60@2x.png"; path = "App/Resources/AppIconLight60x60@2x.png"; sourceTree = "<group>"; };
+		AA0000960000000000000001 /* AppIconLight60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIconLight60x60@3x.png"; path = "App/Resources/AppIconLight60x60@3x.png"; sourceTree = "<group>"; };
+		AA0000970000000000000001 /* AppIconLight76x76@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "AppIconLight76x76@2x~ipad.png"; path = "App/Resources/AppIconLight76x76@2x~ipad.png"; sourceTree = "<group>"; };
 		AA0000910000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "App/Info.plist"; sourceTree = "<group>"; };
 		AA0000990000000000000001 /* TeteFSD.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TeteFSD.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -126,9 +126,9 @@
 				AA0000900000000000000001 /* AppIcon60x60@2x.png */,
 				AA0000920000000000000001 /* AppIcon60x60@3x.png */,
 				AA0000930000000000000001 /* AppIcon76x76@2x~ipad.png */,
-				AA0000940000000000000001 /* AppIconDark60x60@2x.png */,
-				AA0000960000000000000001 /* AppIconDark60x60@3x.png */,
-				AA0000970000000000000001 /* AppIconDark76x76@2x~ipad.png */,
+				AA0000940000000000000001 /* AppIconLight60x60@2x.png */,
+				AA0000960000000000000001 /* AppIconLight60x60@3x.png */,
+				AA0000970000000000000001 /* AppIconLight76x76@2x~ipad.png */,
 				AA0000910000000000000001 /* Info.plist */,
 			);
 			name = TeteFSD;
@@ -199,9 +199,9 @@
 				BB0000900000000000000002 /* AppIcon60x60@2x.png in Resources */,
 				BB0000920000000000000002 /* AppIcon60x60@3x.png in Resources */,
 				BB0000930000000000000002 /* AppIcon76x76@2x~ipad.png in Resources */,
-				BB0000940000000000000002 /* AppIconDark60x60@2x.png in Resources */,
-				BB0000960000000000000002 /* AppIconDark60x60@3x.png in Resources */,
-				BB0000970000000000000002 /* AppIconDark76x76@2x~ipad.png in Resources */,
+				BB0000940000000000000002 /* AppIconLight60x60@2x.png in Resources */,
+				BB0000960000000000000002 /* AppIconLight60x60@3x.png in Resources */,
+				BB0000970000000000000002 /* AppIconLight76x76@2x~ipad.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -288,7 +288,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -296,7 +296,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mymolasses.tetefsd;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -311,7 +311,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -319,7 +319,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.4;
+				MARKETING_VERSION = 1.9.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mymolasses.tetefsd;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
