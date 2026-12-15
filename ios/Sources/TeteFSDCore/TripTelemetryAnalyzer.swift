@@ -617,3 +617,655 @@ public enum TrafficEfficiencyAnalyzer {
         return 2.0 * r * asin(min(1.0, sqrt(a)))
     }
 }
+
+// MARK: - 4. Manual Driving / Takeover Segment & Duration Locator (手动接管路段与时长定位引擎)
+
+public struct FSDTelemetrySamplePoint: Identifiable, Codable, Equatable, Sendable {
+    public let id: Int
+    public let ts: Date
+    public let milesSinceReset: Double?
+    public let fsdMilesSinceReset: Double?
+
+    public init(id: Int, ts: Date, milesSinceReset: Double?, fsdMilesSinceReset: Double?) {
+        self.id = id
+        self.ts = ts
+        self.milesSinceReset = milesSinceReset
+        self.fsdMilesSinceReset = fsdMilesSinceReset
+    }
+}
+
+public enum ManualTakeoverPhase: String, Codable, Equatable, Sendable {
+    case departure = "departure"
+    case midRoute = "midRoute"
+    case arrival = "arrival"
+    case fullManual = "fullManual"
+
+    public var title: String {
+        switch self {
+        case .departure: return "起点手动驶出"
+        case .midRoute: return "途中手动接管"
+        case .arrival: return "终点手动泊入"
+        case .fullManual: return "全程手动驾驶"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .departure: return "起点驶出"
+        case .midRoute: return "途中接管"
+        case .arrival: return "终点泊入"
+        case .fullManual: return "全程手动"
+        }
+    }
+}
+
+public struct ManualTakeoverSegment: Identifiable, Codable, Equatable, Sendable {
+    public let id: Int
+    public let driveID: Int
+    public let startIndex: Int
+    public let endIndex: Int
+    public let startTime: Date
+    public let endTime: Date
+    public let durationSeconds: Int
+    public let distanceKm: Double
+    public let anchorLatitude: Double
+    public let anchorLongitude: Double
+    public let phase: ManualTakeoverPhase
+
+    public init(
+        id: Int,
+        driveID: Int,
+        startIndex: Int,
+        endIndex: Int,
+        startTime: Date,
+        endTime: Date,
+        durationSeconds: Int,
+        distanceKm: Double,
+        anchorLatitude: Double,
+        anchorLongitude: Double,
+        phase: ManualTakeoverPhase
+    ) {
+        self.id = id
+        self.driveID = driveID
+        self.startIndex = startIndex
+        self.endIndex = endIndex
+        self.startTime = startTime
+        self.endTime = endTime
+        self.durationSeconds = durationSeconds
+        self.distanceKm = distanceKm
+        self.anchorLatitude = anchorLatitude
+        self.anchorLongitude = anchorLongitude
+        self.phase = phase
+    }
+
+    public static func formatDuration(seconds: Int) -> String {
+        let s = max(1, seconds)
+        if s < 60 {
+            return "\(s)秒"
+        } else if s < 3600 {
+            let m = s / 60
+            let rem = s % 60
+            return rem > 0 ? "\(m)分\(rem)秒" : "\(m)分钟"
+        } else {
+            let h = s / 3600
+            let m = (s % 3600) / 60
+            return m > 0 ? "\(h)小时\(m)分" : "\(h)小时"
+        }
+    }
+
+    public static func formatDistance(km: Double) -> String {
+        let val = max(0.0, km)
+        if val < 0.004 {
+            return "0m"
+        } else if val < 0.995 {
+            return "\(max(1, Int((val * 1000.0).rounded())))m"
+        } else if val < 10.0 {
+            return String(format: "%.2fkm", val)
+        } else {
+            return String(format: "%.1fkm", val)
+        }
+    }
+
+    public var formattedDuration: String {
+        Self.formatDuration(seconds: durationSeconds)
+    }
+
+    public var formattedDistance: String {
+        Self.formatDistance(km: distanceKm)
+    }
+
+    public var mapCalloutLabel: String {
+        if phase == .fullManual {
+            return "手动 \(formattedDuration)"
+        }
+        return "接管 \(formattedDuration)"
+    }
+
+    public var detailedMapCalloutLabel: String {
+        if phase == .fullManual {
+            return "手动驾驶 \(formattedDuration)"
+        }
+        return "手动接管 \(formattedDuration)"
+    }
+
+    public func formattedClockTime(timeZone: TimeZone = .current) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = timeZone
+        df.dateFormat = "HH:mm"
+        return df.string(from: startTime)
+    }
+
+    public var detailHeadline: String {
+        if phase == .fullManual {
+            return "全程手动驾驶 · 用时 \(formattedDuration)"
+        }
+        return "\(phase.title) · 接管 \(formattedDuration)"
+    }
+
+    public func detailSubline(timeZone: TimeZone = .current) -> String {
+        let clock = formattedClockTime(timeZone: timeZone)
+        if phase == .fullManual {
+            return "\(clock) 出发 · 手动行驶 \(formattedDistance)"
+        }
+        return "\(clock) 人工介入 · 手动行驶 \(formattedDistance)"
+    }
+}
+
+public enum ManualTakeoverLocator {
+    private static let kmPerMile = 1.609344
+
+    /// Pinpoints manual driving / takeover segments along `track` and computes their elapsed control duration in seconds,
+    /// combining `fsd_telemetry_samples` counter deltas (when available) with GPS/kinematic trajectory analysis.
+    public static func locate(
+        drive: DriveRecord,
+        track: [DriveTrackPoint],
+        samples: [FSDTelemetrySamplePoint] = []
+    ) -> [ManualTakeoverSegment] {
+        guard track.count >= 2, let fsdKm = drive.fsdKm else { return [] }
+        let totalManualKm = max(0.0, drive.distanceKm - fsdKm)
+        guard totalManualKm >= 0.004 else { return [] }
+
+        let cumKm = buildCalibratedCumulativeKm(drive: drive, track: track)
+        let totalTrackKm = max(0.001, cumKm.last ?? drive.distanceKm)
+
+        // Case 1: Full (or >=97%) manual driving trip
+        if fsdKm < 0.03 || (drive.fsdPercentage ?? 100.0) <= 3.0 || totalManualKm >= totalTrackKm * 0.96 {
+            let dur = computeActiveControlSeconds(
+                track: track,
+                startIndex: 0,
+                endIndex: track.count - 1,
+                distanceKm: totalManualKm,
+                fallbackMinutes: drive.durationMin
+            )
+            let anchor = midpointCoordinate(track: track, cumKm: cumKm, startIndex: 0, endIndex: track.count - 1)
+            return [
+                ManualTakeoverSegment(
+                    id: 1,
+                    driveID: drive.id,
+                    startIndex: 0,
+                    endIndex: track.count - 1,
+                    startTime: track.first!.date,
+                    endTime: track.last!.date,
+                    durationSeconds: dur,
+                    distanceKm: totalManualKm,
+                    anchorLatitude: anchor.lat,
+                    anchorLongitude: anchor.lon,
+                    phase: .fullManual
+                )
+            ]
+        }
+
+        // Case 2: Narrow manual distance into telemetry sample intervals [wStart...wEnd] when available
+        let windows = extractManualWindows(
+            drive: drive,
+            track: track,
+            samples: samples,
+            totalManualKm: totalManualKm
+        )
+
+        // Case 3: Inside each telemetry window, locate the exact contiguous track slice matching its manual distance
+        let affinities = computePointManualAffinities(track: track)
+        struct RawSlice {
+            var startIdx: Int
+            var endIdx: Int
+            var manualKm: Double
+        }
+
+        var rawSlices: [RawSlice] = []
+        for win in windows {
+            let slice = selectBestManualSubsegment(
+                track: track,
+                cumKm: cumKm,
+                affinities: affinities,
+                wStart: win.startIdx,
+                wEnd: win.endIdx,
+                targetKm: win.manualKm
+            )
+            rawSlices.append(RawSlice(startIdx: slice.start, endIdx: slice.end, manualKm: win.manualKm))
+        }
+
+        // Sort & merge overlapping or back-to-back slices
+        rawSlices.sort { $0.startIdx < $1.startIdx }
+        var merged: [RawSlice] = []
+        for item in rawSlices {
+            if var last = merged.last, item.startIdx <= last.endIdx + 1 {
+                last.endIdx = max(last.endIdx, item.endIdx)
+                last.manualKm += item.manualKm
+                merged[merged.count - 1] = last
+            } else {
+                merged.append(item)
+            }
+        }
+
+        var results: [ManualTakeoverSegment] = []
+        for (idx, item) in merged.enumerated() {
+            let sIdx = max(0, min(track.count - 2, item.startIdx))
+            let eIdx = max(sIdx + 1, min(track.count - 1, item.endIdx))
+            let dur = computeActiveControlSeconds(
+                track: track,
+                startIndex: sIdx,
+                endIndex: eIdx,
+                distanceKm: item.manualKm,
+                fallbackMinutes: nil
+            )
+            let anchor = midpointCoordinate(track: track, cumKm: cumKm, startIndex: sIdx, endIndex: eIdx)
+            let phase = classifyPhase(
+                startIndex: sIdx,
+                endIndex: eIdx,
+                trackCount: track.count,
+                cumKm: cumKm,
+                totalKm: totalTrackKm
+            )
+            results.append(
+                ManualTakeoverSegment(
+                    id: idx + 1,
+                    driveID: drive.id,
+                    startIndex: sIdx,
+                    endIndex: eIdx,
+                    startTime: track[sIdx].date,
+                    endTime: track[eIdx].date,
+                    durationSeconds: dur,
+                    distanceKm: item.manualKm,
+                    anchorLatitude: anchor.lat,
+                    anchorLongitude: anchor.lon,
+                    phase: phase
+                )
+            )
+        }
+        return results
+    }
+
+    private struct TelemetryWindow {
+        var startIdx: Int
+        var endIdx: Int
+        var manualKm: Double
+    }
+
+    private static func extractManualWindows(
+        drive: DriveRecord,
+        track: [DriveTrackPoint],
+        samples: [FSDTelemetrySamplePoint],
+        totalManualKm: Double
+    ) -> [TelemetryWindow] {
+        let valid = samples
+            .filter { $0.milesSinceReset != nil && $0.fsdMilesSinceReset != nil }
+            .sorted { $0.ts < $1.ts }
+        guard valid.count >= 2 else {
+            return [TelemetryWindow(startIdx: 0, endIdx: track.count - 1, manualKm: totalManualKm)]
+        }
+
+        let tripStart = min(drive.startDate, track.first!.date)
+        let tripEnd = max(drive.endDate ?? track.last!.date, track.last!.date)
+
+        let baseline = valid.last {
+            $0.ts <= tripStart.addingTimeInterval(20) && $0.ts >= tripStart.addingTimeInterval(-43200)
+        }
+        let inDrive = valid.filter {
+            $0.ts > tripStart.addingTimeInterval(20) && $0.ts <= tripEnd.addingTimeInterval(300)
+        }
+
+        var chain: [FSDTelemetrySamplePoint] = []
+        if let baseline { chain.append(baseline) }
+        chain.append(contentsOf: inDrive)
+        guard chain.count >= 2 else {
+            return [TelemetryWindow(startIdx: 0, endIdx: track.count - 1, manualKm: totalManualKm)]
+        }
+
+        var extracted: [TelemetryWindow] = []
+        for k in 0..<(chain.count - 1) {
+            let a = chain[k]
+            let b = chain[k + 1]
+            guard let m0 = a.milesSinceReset, let m1 = b.milesSinceReset,
+                  let f0 = a.fsdMilesSinceReset, let f1 = b.fsdMilesSinceReset else { continue }
+            let dTotalMi = m1 - m0
+            let dFsdMi = f1 - f0
+            // Ignore counter reset discontinuities
+            guard dTotalMi >= -0.005, dFsdMi >= -0.005 else { continue }
+
+            let wTotKm = max(0.0, dTotalMi * kmPerMile)
+            let wFsdKm = min(wTotKm, max(0.0, dFsdMi * kmPerMile))
+            let wManKm = max(0.0, wTotKm - wFsdKm)
+            guard wManKm >= 0.004 else { continue }
+
+            let clampedStart = max(track.first!.date, a.ts)
+            let clampedEnd = min(track.last!.date, b.ts)
+            let wStart = firstTrackIndex(in: track, onOrAfter: clampedStart)
+            let wEnd = max(min(track.count - 1, wStart + 1), lastTrackIndex(in: track, onOrBefore: clampedEnd))
+            guard wEnd > wStart else { continue }
+
+            if let last = extracted.last, last.startIdx == wStart && last.endIdx == wEnd {
+                extracted[extracted.count - 1].manualKm += wManKm
+            } else {
+                extracted.append(TelemetryWindow(startIdx: wStart, endIdx: wEnd, manualKm: wManKm))
+            }
+        }
+
+        let sumExtracted = extracted.reduce(0.0) { $0 + $1.manualKm }
+        guard !extracted.isEmpty, sumExtracted >= 0.004 else {
+            return [TelemetryWindow(startIdx: 0, endIdx: track.count - 1, manualKm: totalManualKm)]
+        }
+
+        // Proportionally calibrate window manual distances to match the trip's authoritative totalManualKm
+        let scale = totalManualKm / sumExtracted
+        return extracted.map {
+            TelemetryWindow(startIdx: $0.startIdx, endIdx: $0.endIdx, manualKm: $0.manualKm * scale)
+        }
+    }
+
+    private static func selectBestManualSubsegment(
+        track: [DriveTrackPoint],
+        cumKm: [Double],
+        affinities: [Double],
+        wStart: Int,
+        wEnd: Int,
+        targetKm: Double
+    ) -> (start: Int, end: Int) {
+        let safeStart = max(0, min(track.count - 2, wStart))
+        let safeEnd = max(safeStart + 1, min(track.count - 1, wEnd))
+        let winKm = max(0.001, cumKm[safeEnd] - cumKm[safeStart])
+
+        if targetKm >= winKm * 0.88 || safeEnd == safeStart + 1 {
+            return trimIdleEdges(track: track, cumKm: cumKm, start: safeStart, end: safeEnd, targetKm: targetKm)
+        }
+
+        var bestStart = safeStart
+        var bestEnd = min(safeEnd, safeStart + 1)
+        var bestScore = -Double.greatestFiniteMagnitude
+
+        for i in safeStart..<safeEnd {
+            let remainingKm = cumKm[safeEnd] - cumKm[i]
+            if i > safeStart && remainingKm < targetKm * 0.68 {
+                break
+            }
+            var j = i + 1
+            while j < safeEnd && (cumKm[j] - cumKm[i]) < targetKm * 0.96 {
+                j += 1
+            }
+
+            // Mean kinematic affinity across candidate [i...j]
+            var sumAff = 0.0
+            var sumSpd = 0.0
+            let count = Double(j - i + 1)
+            for idx in i...j {
+                sumAff += affinities[idx]
+                sumSpd += Double(track[idx].speedKmh)
+            }
+            var score = sumAff / max(1.0, count)
+            let meanSpd = sumSpd / max(1.0, count)
+
+            // Realistic departure / arrival parking hand-off bonuses
+            if i == 0 && meanSpd <= 26.0 {
+                score += 2.15
+            }
+            if j == track.count - 1 && meanSpd <= 26.0 {
+                score += 2.45
+            }
+
+            // Explicit mid-route brake disengagement trigger right at entry (e.g. driver taps brake at >=22 km/h)
+            if i > 0 {
+                let dt = track[i].date.timeIntervalSince(track[i - 1].date)
+                if dt > 0.2 && dt <= 10.0 {
+                    let accel = (Double(track[i].speedKmh - track[i - 1].speedKmh) / 3.6) / dt
+                    if track[i - 1].speedKmh >= 22 && accel <= -2.05 {
+                        score += 2.85
+                    }
+                }
+            }
+
+            if score > bestScore {
+                bestScore = score
+                bestStart = i
+                bestEnd = j
+            }
+        }
+
+        return trimIdleEdges(track: track, cumKm: cumKm, start: bestStart, end: bestEnd, targetKm: targetKm)
+    }
+
+    /// Trims leading/trailing stationary 0-1 km/h idle tails (such as sitting in Park or waiting at a red light)
+    /// so reported takeover duration reflects active human driving control rather than stationary dwell.
+    private static func trimIdleEdges(
+        track: [DriveTrackPoint],
+        cumKm: [Double],
+        start: Int,
+        end: Int,
+        targetKm: Double
+    ) -> (start: Int, end: Int) {
+        var s = start
+        var e = end
+        let minPreservedKm = min(targetKm * 0.82, max(0.0, (cumKm[e] - cumKm[s]) * 0.85))
+
+        while s + 1 < e && track[s].speedKmh <= 1 && track[s + 1].speedKmh <= 1 {
+            if (cumKm[e] - cumKm[s + 1]) >= minPreservedKm {
+                s += 1
+            } else {
+                break
+            }
+        }
+        while e - 1 > s && track[e].speedKmh <= 1 && track[e - 1].speedKmh <= 1 {
+            if (cumKm[e - 1] - cumKm[s]) >= minPreservedKm {
+                e -= 1
+            } else {
+                break
+            }
+        }
+        return (s, max(s + 1, e))
+    }
+
+    private static func computeActiveControlSeconds(
+        track: [DriveTrackPoint],
+        startIndex: Int,
+        endIndex: Int,
+        distanceKm: Double,
+        fallbackMinutes: Int?
+    ) -> Int {
+        let sIdx = max(0, min(track.count - 1, startIndex))
+        let eIdx = max(sIdx, min(track.count - 1, endIndex))
+
+        var activeSec = 0.0
+        var maxSpd = 0
+        var sumSpd = 0.0
+        var spdCount = 0.0
+
+        if eIdx > sIdx {
+            for idx in sIdx..<eIdx {
+                let p0 = track[idx]
+                let p1 = track[idx + 1]
+                maxSpd = max(maxSpd, p0.speedKmh, p1.speedKmh)
+                if p0.speedKmh > 1 { sumSpd += Double(p0.speedKmh); spdCount += 1 }
+                let dt = p1.date.timeIntervalSince(p0.date)
+                guard dt > 0 else { continue }
+
+                if max(p0.speedKmh, p1.speedKmh) >= 2 {
+                    // Cap single strided GPS sample gap to physical travel time at crawl speed so sleep/strided gaps don't over-report
+                    let segMeters = max(4.0, haversineKm(lat1: p0.latitude, lon1: p0.longitude, lat2: p1.latitude, lon2: p1.longitude) * 1000.0)
+                    let maxReasonableStep = max(18.0, segMeters / 0.85)
+                    activeSec += min(dt, maxReasonableStep)
+                } else {
+                    // Brief gear-shift / brake transition buffer (at most 3s per stationary tick)
+                    activeSec += min(dt, 3.0)
+                }
+            }
+        }
+
+        let avgMovingKmh = spdCount > 0 ? (sumSpd / spdCount) : Double(max(10, maxSpd))
+        let avgMps = max(1.8, min(28.0, avgMovingKmh / 3.6))
+        let kinematicEstimate = (distanceKm * 1000.0) / avgMps
+
+        // Cross-check against physical bounds (critical when multi-drive query strides points or segment is sub-50m)
+        let maxPhysicalCrawlSec = max(22.0, (distanceKm * 1000.0) / 0.75)
+        let minPhysicalBurstSec = max(4.0, (distanceKm * 1000.0) / max(4.5, Double(max(16, maxSpd)) / 3.6))
+
+        if let fb = fallbackMinutes, distanceKm > 1.5, activeSec < 15.0 {
+            return max(10, fb * 60)
+        }
+        if activeSec < minPhysicalBurstSec * 0.75 || activeSec > maxPhysicalCrawlSec {
+            return max(4, Int(kinematicEstimate.rounded()))
+        }
+        return max(4, Int(activeSec.rounded()))
+    }
+
+    private static func computePointManualAffinities(track: [DriveTrackPoint]) -> [Double] {
+        var scores = Array(repeating: 0.0, count: track.count)
+        for i in 0..<track.count {
+            let spd = track[i].speedKmh
+            var sc = 0.0
+
+            if spd >= 2 && spd <= 22 {
+                sc += 1.35
+            } else if spd >= 23 && spd <= 36 {
+                sc += 0.35
+            } else if spd <= 1 {
+                sc -= 0.55
+            }
+
+            var accel = 0.0
+            if i > 0 {
+                let dt = track[i].date.timeIntervalSince(track[i - 1].date)
+                if dt > 0.2 && dt <= 10.0 {
+                    accel = (Double(spd - track[i - 1].speedKmh) / 3.6) / dt
+                    if accel <= -1.45 { sc += 2.40 }
+                    if accel <= -2.30 { sc += 1.20 }
+                }
+                let dPower = abs(track[i].powerKw - track[i - 1].powerKw)
+                if dPower >= 16 { sc += 0.85 }
+            }
+
+            var turnDeg = 0.0
+            if i > 0 && i + 1 < track.count {
+                turnDeg = headingDeltaDegrees(a: track[i - 1], b: track[i], c: track[i + 1])
+                if turnDeg >= 24.0 && spd >= 3 {
+                    sc += 1.70
+                }
+            }
+
+            if spd >= 48 && abs(accel) < 0.45 && turnDeg < 10.0 {
+                sc -= 1.25
+            }
+            scores[i] = sc
+        }
+        return scores
+    }
+
+    private static func classifyPhase(
+        startIndex: Int,
+        endIndex: Int,
+        trackCount: Int,
+        cumKm: [Double],
+        totalKm: Double
+    ) -> ManualTakeoverPhase {
+        let startDist = cumKm[startIndex]
+        let endRemain = max(0.0, totalKm - cumKm[endIndex])
+        if startIndex <= 2 && startDist <= 0.06 {
+            return .departure
+        }
+        if endIndex >= trackCount - 3 && endRemain <= 0.06 {
+            return .arrival
+        }
+        return .midRoute
+    }
+
+    private static func midpointCoordinate(
+        track: [DriveTrackPoint],
+        cumKm: [Double],
+        startIndex: Int,
+        endIndex: Int
+    ) -> (lat: Double, lon: Double) {
+        if endIndex <= startIndex + 1 {
+            let p0 = track[startIndex]
+            let p1 = track[min(track.count - 1, endIndex)]
+            return ((p0.latitude + p1.latitude) * 0.5, (p0.longitude + p1.longitude) * 0.5)
+        }
+        let targetMid = 0.5 * (cumKm[startIndex] + cumKm[endIndex])
+        var bestIdx = (startIndex + endIndex) / 2
+        var bestDiff = Double.greatestFiniteMagnitude
+        for idx in startIndex...endIndex {
+            let diff = abs(cumKm[idx] - targetMid)
+            if diff < bestDiff {
+                bestDiff = diff
+                bestIdx = idx
+            }
+        }
+        return (track[bestIdx].latitude, track[bestIdx].longitude)
+    }
+
+    private static func buildCalibratedCumulativeKm(drive: DriveRecord, track: [DriveTrackPoint]) -> [Double] {
+        var raw = Array(repeating: 0.0, count: track.count)
+        for i in 1..<track.count {
+            raw[i] = raw[i - 1] + haversineKm(
+                lat1: track[i - 1].latitude, lon1: track[i - 1].longitude,
+                lat2: track[i].latitude, lon2: track[i].longitude
+            )
+        }
+        let rawTotal = raw.last ?? 0.0
+        if rawTotal > 0.015 && drive.distanceKm > 0.015 {
+            let scale = drive.distanceKm / rawTotal
+            return raw.map { $0 * scale }
+        }
+        if let o0 = track.first?.odometerKm, let oLast = track.last?.odometerKm, oLast - o0 > 0.015 {
+            return track.map { max(0.0, ($0.odometerKm ?? o0) - o0) }
+        }
+        return raw
+    }
+
+    private static func firstTrackIndex(in track: [DriveTrackPoint], onOrAfter date: Date) -> Int {
+        for (i, pt) in track.enumerated() where pt.date >= date {
+            return min(track.count - 2, i)
+        }
+        return max(0, track.count - 2)
+    }
+
+    private static func lastTrackIndex(in track: [DriveTrackPoint], onOrBefore date: Date) -> Int {
+        for i in stride(from: track.count - 1, through: 0, by: -1) where track[i].date <= date {
+            return i
+        }
+        return min(track.count - 1, 1)
+    }
+
+    private static func headingDeltaDegrees(a: DriveTrackPoint, b: DriveTrackPoint, c: DriveTrackPoint) -> Double {
+        let b1 = bearingDegrees(lat1: a.latitude, lon1: a.longitude, lat2: b.latitude, lon2: b.longitude)
+        let b2 = bearingDegrees(lat1: b.latitude, lon1: b.longitude, lat2: c.latitude, lon2: c.longitude)
+        var diff = abs(b2 - b1).truncatingRemainder(dividingBy: 360.0)
+        if diff > 180.0 { diff = 360.0 - diff }
+        return diff
+    }
+
+    private static func bearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {
+        let phi1 = lat1 * .pi / 180.0
+        let phi2 = lat2 * .pi / 180.0
+        let dLon = (lon2 - lon1) * .pi / 180.0
+        let y = sin(dLon) * cos(phi2)
+        let x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLon)
+        return atan2(y, x) * 180.0 / .pi
+    }
+
+    private static func haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {
+        let r = 6371.0
+        let dLat = (lat2 - lat1) * .pi / 180.0
+        let dLon = (lon2 - lon1) * .pi / 180.0
+        let a = sin(dLat / 2) * sin(dLat / 2)
+            + cos(lat1 * .pi / 180.0) * cos(lat2 * .pi / 180.0) * sin(dLon / 2) * sin(dLon / 2)
+        return 2.0 * r * asin(min(1.0, sqrt(a)))
+    }
+}

@@ -352,6 +352,35 @@ public actor GrafanaClient {
         return try GrafanaDecoder.decodeVehicleStates(from: data, refId: "states")
     }
 
+    public func fetchFSDSamples(
+        config: AppConfiguration,
+        from startDate: Date,
+        to endDate: Date,
+        limit: Int = 2400
+    ) async throws -> [FSDTelemetrySamplePoint] {
+        let cid = config.carID
+        let fromEpoch = Int(startDate.timeIntervalSince1970.rounded(.down))
+        let toEpoch = Int(endDate.timeIntervalSince1970.rounded(.up))
+        let safeLimit = max(50, min(6000, limit))
+        let sql = """
+            SELECT s.id, s.ts, s.miles_since_reset, s.fsd_miles_since_reset
+            FROM public.fsd_telemetry_samples s
+            WHERE (
+                s.vin = (SELECT c.vin FROM cars c WHERE c.id = \(cid) LIMIT 1)
+                OR NOT EXISTS (SELECT 1 FROM cars c WHERE c.id = \(cid) AND c.vin IS NOT NULL)
+            )
+              AND s.ts >= TO_TIMESTAMP(\(fromEpoch))
+              AND s.ts <= TO_TIMESTAMP(\(toEpoch))
+            ORDER BY s.ts ASC
+            LIMIT \(safeLimit);
+            """
+        let data = try await executeQueries(
+            config: config,
+            queries: [makeQuery(refId: "fsdsamples", uid: config.datasourceUID, sql: sql)]
+        )
+        return try GrafanaDecoder.decodeFSDSamples(from: data, refId: "fsdsamples")
+    }
+
     private func makeQuery(refId: String, uid: String, sql: String) -> [String: Any] {
         [
             "refId": refId,

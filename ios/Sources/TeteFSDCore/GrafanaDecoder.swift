@@ -257,6 +257,19 @@ public enum GrafanaDecoder {
         }
     }
 
+    public static func decodeFSDSamples(from data: Data, refId: String = "fsdsamples") throws -> [FSDTelemetrySamplePoint] {
+        let rows = try extractRows(from: data, refId: refId)
+        return rows.enumerated().compactMap { idx, row in
+            guard let ts = asDate(row["ts"]) else { return nil }
+            return FSDTelemetrySamplePoint(
+                id: asInt(row["id"]) ?? idx,
+                ts: ts,
+                milesSinceReset: asDouble(row["miles_since_reset"]),
+                fsdMilesSinceReset: asDouble(row["fsd_miles_since_reset"])
+            )
+        }
+    }
+
     public static func decodeOverview(from data: Data) throws -> VehicleOverview? {
         let posRows = try extractRows(from: data, refId: "pos")
         guard let pos = posRows.first else { return nil }

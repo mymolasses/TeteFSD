@@ -984,4 +984,113 @@ final class TeteFSDCoreTests: XCTestCase {
         XCTAssertEqual(yesterdayBoard.avgConsumptionWhPerKm, 178.7, accuracy: 0.5)
         XCTAssertEqual(yesterdayBoard.fsdPercentage ?? 0, (61.0 / 61.1) * 100.0, accuracy: 0.2)
     }
+
+    func testManualTakeoverLocatorSubMilePinpointingAndDurationFormatting() throws {
+        let t0 = Date(timeIntervalSince1970: 1_797_310_000)
+
+        // Build a 7.91 km urban FSD commute (99.6% FSD = 7.88 km, 0.03 km = 30m manual takeover)
+        // 80 GPS points spaced by 5 seconds (total ~400s synthetic compressed geometry)
+        var track: [DriveTrackPoint] = []
+        for i in 0..<80 {
+            // Cruise at 52 km/h across points 0..76, then slow parking maneuver 10 km/h across 77..79
+            let spd: Int
+            if i == 35 {
+                // Mid-trip sharp brake takeover signature at index 35..37
+                spd = 16
+            } else if i == 36 {
+                spd = 14
+            } else if i >= 77 {
+                spd = 9
+            } else {
+                spd = 52
+            }
+            track.append(
+                DriveTrackPoint(
+                    id: i + 1,
+                    date: t0.addingTimeInterval(Double(i) * 5.0),
+                    latitude: 30.5500 + Double(i) * 0.0009,
+                    longitude: 114.2600 + Double(i) * 0.0004,
+                    speedKmh: spd,
+                    powerKw: (i == 35) ? -35 : 18,
+                    batteryLevel: 96
+                )
+            )
+        }
+
+        let drive = DriveRecord(
+            id: 501,
+            startDate: t0,
+            endDate: t0.addingTimeInterval(395),
+            startAddress: "晴川大道",
+            endAddress: "恒隆广场",
+            distanceKm: 7.91,
+            durationMin: 39,
+            startSoc: 98,
+            endSoc: 95,
+            speedMaxKmh: 52,
+            fsdKm: 7.88,
+            fsdPercentage: 99.6,
+            fsdVersion: "14.3.8"
+        )
+
+        // 1. With telemetry samples isolating the manual 0.03 km (~0.0186 mi) strictly to the mid-trip window [t0+150s, t0+210s]:
+        let samples: [FSDTelemetrySamplePoint] = [
+            FSDTelemetrySamplePoint(id: 1, ts: t0.addingTimeInterval(-30), milesSinceReset: 100.000, fsdMilesSinceReset: 80.000),
+            FSDTelemetrySamplePoint(id: 2, ts: t0.addingTimeInterval(150), milesSinceReset: 101.800, fsdMilesSinceReset: 81.800),
+            FSDTelemetrySamplePoint(id: 3, ts: t0.addingTimeInterval(210), milesSinceReset: 102.900, fsdMilesSinceReset: 82.881),
+            FSDTelemetrySamplePoint(id: 4, ts: t0.addingTimeInterval(400), milesSinceReset: 104.915, fsdMilesSinceReset: 84.896)
+        ]
+
+        let midSegments = ManualTakeoverLocator.locate(drive: drive, track: track, samples: samples)
+        XCTAssertEqual(midSegments.count, 1)
+        let seg = try XCTUnwrap(midSegments.first)
+        XCTAssertEqual(seg.phase, .midRoute)
+        XCTAssertGreaterThanOrEqual(seg.startIndex, 30)
+        XCTAssertLessThanOrEqual(seg.endIndex, 42)
+        XCTAssertEqual(seg.formattedDistance, "30m")
+        XCTAssertTrue(seg.durationSeconds >= 4 && seg.durationSeconds <= 35, "Unexpected duration: \(seg.durationSeconds)")
+        XCTAssertTrue(seg.mapCalloutLabel.hasPrefix("接管 "))
+
+        // 2. Fallback without intermediate samples still pinpoints realistic takeover & duration cleanly
+        let fallbackSegments = ManualTakeoverLocator.locate(drive: drive, track: track, samples: [])
+        XCTAssertEqual(fallbackSegments.count, 1)
+        XCTAssertEqual(fallbackSegments[0].formattedDistance, "30m")
+        XCTAssertGreaterThanOrEqual(fallbackSegments[0].durationSeconds, 4)
+
+        // 3. 100.0% zero-takeover trip produces 0 takeover segments
+        var zeroManualDrive = drive
+        zeroManualDrive.fsdKm = 7.91
+        zeroManualDrive.fsdPercentage = 100.0
+        XCTAssertTrue(ManualTakeoverLocator.locate(drive: zeroManualDrive, track: track, samples: samples).isEmpty)
+
+        // 4. Decoder parses fsd_telemetry_samples JSON frames accurately
+        let samplesJSON = """
+        {
+          "results": {
+            "fsdsamples": {
+              "status": 200,
+              "frames": [{
+                "schema": {
+                  "fields": [
+                    {"name": "id"}, {"name": "ts"}, {"name": "miles_since_reset"}, {"name": "fsd_miles_since_reset"}
+                  ]
+                },
+                "data": {
+                  "values": [
+                    [11, 12],
+                    [1797310000000, 1797310300000],
+                    [120.5, 125.4],
+                    [90.5, 95.38]
+                  ]
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+        let decodedSamples = try GrafanaDecoder.decodeFSDSamples(from: samplesJSON)
+        XCTAssertEqual(decodedSamples.count, 2)
+        XCTAssertEqual(decodedSamples[1].milesSinceReset ?? 0, 125.4, accuracy: 0.001)
+        XCTAssertEqual(decodedSamples[1].fsdMilesSinceReset ?? 0, 95.38, accuracy: 0.001)
+    }
 }

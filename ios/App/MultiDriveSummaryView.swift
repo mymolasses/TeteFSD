@@ -47,11 +47,15 @@ struct MultiDriveSummaryView: View {
     @State private var isProgrammaticDateSync = false
 
     @State private var trackCache: [Int: [DriveTrackPoint]] = [:]
+    @State private var fsdSamples: [FSDTelemetrySamplePoint] = []
+    @State private var lastSampleWindowKey: String = ""
     @State private var isLoadingTracks = false
     @State private var mapColorMode: MultiDriveMapColorMode = .fsdRatio
     @State private var isMapExpanded = false
     @State private var mapRecenterSeed: Int = 0
     @State private var highlightedDriveID: Int? = nil
+    @State private var focusedTakeoverTarget: MultiTakeoverZoomTarget? = nil
+    @State private var showAllRangeTakeovers: Bool = false
     @State private var listSortMode: MultiDriveListSortMode = .newest
     @State private var showCustomTimePickers: Bool = false
     @State private var selectedDailyChartItemID: String? = nil
@@ -123,15 +127,38 @@ struct MultiDriveSummaryView: View {
         return FSDAnalyticsAggregator.chartItems(from: buckets, period: .daily, maxCount: 31)
     }
 
+    private var takeoversByDriveID: [Int: [ManualTakeoverSegment]] {
+        var dict: [Int: [ManualTakeoverSegment]] = [:]
+        for drv in summary.matchedDrives {
+            guard let pts = trackCache[drv.id], pts.count >= 2 else { continue }
+            let segs = ManualTakeoverLocator.locate(drive: drv, track: pts, samples: fsdSamples)
+            if !segs.isEmpty {
+                dict[drv.id] = segs
+            }
+        }
+        return dict
+    }
+
+    private var allDetectedRangeTakeovers: [(drive: DriveRecord, segment: ManualTakeoverSegment)] {
+        let map = takeoversByDriveID
+        return summary.matchedDrives
+            .sorted { $0.startDate > $1.startDate }
+            .flatMap { drv in
+                (map[drv.id] ?? []).map { (drive: drv, segment: $0) }
+            }
+    }
+
     private var activeTrails: [MultiDriveMapTrail] {
         // Chronological order so newer routes render cleanly on top
         let chronological = summary.matchedDrives.sorted { $0.startDate < $1.startDate }
+        let tkMap = takeoversByDriveID
         return chronological.compactMap { drv in
             guard let pts = trackCache[drv.id], pts.count >= 2 else { return nil }
             return MultiDriveMapTrail(
                 driveID: drv.id,
                 fsdPercentage: drv.fsdPercentage,
-                points: pts
+                points: pts,
+                takeovers: tkMap[drv.id] ?? []
             )
         }
     }
@@ -167,7 +194,7 @@ struct MultiDriveSummaryView: View {
                         )
                         .id("multiDriveMapAnchor")
 
-                        fsdHeroSummaryCard(sum: sum)
+                        fsdHeroSummaryCard(sum: sum, scrollProxy: scrollProxy)
 
                         if sum.totalDrives > 0 {
                             aggregatedTelemetryBentoCard(sum: sum)
@@ -196,6 +223,7 @@ struct MultiDriveSummaryView: View {
         .onChange(of: matchIDKey) { _ in
             if let hl = highlightedDriveID, !sum.matchedDrives.contains(where: { $0.id == hl }) {
                 highlightedDriveID = nil
+                focusedTakeoverTarget = nil
             }
             Task { await loadMissingTracksIfNeeded() }
         }
@@ -478,6 +506,7 @@ struct MultiDriveSummaryView: View {
         let mapH: CGFloat = isMapExpanded ? expandedMapH : 276
         let trails = activeTrails
         let peakInfo = overallPeakPointFromTracks
+        let takeoverCount = trails.reduce(0) { $0 + $1.takeovers.count }
 
         return ZStack(alignment: .bottomLeading) {
             if !trails.isEmpty {
@@ -486,6 +515,7 @@ struct MultiDriveSummaryView: View {
                     trails: trails,
                     colorMode: mapColorMode,
                     highlightedDriveID: highlightedDriveID,
+                    focusedTakeoverTarget: focusedTakeoverTarget,
                     peakPoint: peakInfo?.point,
                     maxSpeedKmh: max(sum.maxSpeedKmh, peakInfo?.speedKmh ?? 0),
                     recenterSeed: mapRecenterSeed,
@@ -518,9 +548,12 @@ struct MultiDriveSummaryView: View {
                 // Bottom-left adaptive legend
                 HStack(spacing: 7) {
                     if mapColorMode == .fsdRatio {
-                        legendDot(color: Color(red: 37/255, green: 99/255, blue: 235/255), text: "FSD≥80%")
-                        legendDot(color: Color(red: 6/255, green: 182/255, blue: 212/255), text: "混合智驾")
-                        legendDot(color: Color(red: 245/255, green: 158/255, blue: 11/255), text: "人工为主")
+                        legendDot(color: Color(red: 37/255, green: 99/255, blue: 235/255), text: "FSD智驾")
+                        legendDot(
+                            color: Color(red: 249/255, green: 115/255, blue: 22/255),
+                            text: takeoverCount > 0 ? "手动接管(\(takeoverCount)处)" : "手动接管",
+                            hasWhiteRing: true
+                        )
                         if sum.untrackedKm > 0.1 {
                             legendDot(color: Color(red: 16/255, green: 185/255, blue: 129/255), text: "未遥测")
                         }
@@ -564,7 +597,7 @@ struct MultiDriveSummaryView: View {
                         }
                     )
 
-                    if highlightedDriveID != nil {
+                    if highlightedDriveID != nil || focusedTakeoverTarget != nil {
                         Text("全部 \(trails.count) 段")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.white)
@@ -578,6 +611,7 @@ struct MultiDriveSummaryView: View {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     #endif
                                     highlightedDriveID = nil
+                                    focusedTakeoverTarget = nil
                                     mapRecenterSeed += 1
                                 }
                             )
@@ -601,6 +635,7 @@ struct MultiDriveSummaryView: View {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 #endif
                                 highlightedDriveID = nil
+                                focusedTakeoverTarget = nil
                                 mapRecenterSeed += 1
                             }
                         )
@@ -657,9 +692,18 @@ struct MultiDriveSummaryView: View {
         )
     }
 
-    private func legendDot(color: Color, text: String) -> some View {
-        HStack(spacing: 3) {
-            Circle().fill(color).frame(width: 6.5, height: 6.5)
+    private func legendDot(color: Color, text: String, hasWhiteRing: Bool = false) -> some View {
+        HStack(spacing: 3.5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6.8, height: 6.8)
+                .overlay(
+                    Group {
+                        if hasWhiteRing {
+                            Circle().stroke(Color.white, lineWidth: 1.2)
+                        }
+                    }
+                )
             Text(text)
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.white)
@@ -668,8 +712,10 @@ struct MultiDriveSummaryView: View {
 
     // MARK: - 3. Multi-Trip FSD Ratio & Mileage Hero Card
 
-    private func fsdHeroSummaryCard(sum: MultiDriveCollectionSummary) -> some View {
+    private func fsdHeroSummaryCard(sum: MultiDriveCollectionSummary, scrollProxy: ScrollViewProxy) -> some View {
         let denomKm = sum.trackedDrives > 0 ? sum.trackedDistanceKm : sum.totalDistanceKm
+        let rangeTakeovers = allDetectedRangeTakeovers
+        let takeoverTint = Color(red: 234/255, green: 88/255, blue: 12/255)
 
         return VStack(alignment: .leading, spacing: 15) {
             HStack(alignment: .center) {
@@ -736,11 +782,14 @@ struct MultiDriveSummaryView: View {
                 }
             }
 
-            // Segmented Composition Progress Bar
+            // Segmented Composition Progress Bar (guarantees >=8pt orange tip whenever manualKm >= 0.004)
             GeometryReader { geo in
                 let baseTotal = max(0.01, sum.totalDistanceKm)
-                let fsdW = geo.size.width * CGFloat(min(1.0, sum.fsdKm / baseTotal))
-                let manW = geo.size.width * CGFloat(min(1.0, sum.manualKm / baseTotal))
+                let hasMan = sum.manualKm >= 0.004
+                let rawManW = geo.size.width * CGFloat(min(1.0, sum.manualKm / baseTotal))
+                let manW = hasMan ? max(8.0, rawManW) : 0.0
+                let rawFsdW = geo.size.width * CGFloat(min(1.0, sum.fsdKm / baseTotal))
+                let fsdW = min(max(0.0, geo.size.width - manW - (hasMan && rawFsdW > 1 ? 1.5 : 0)), rawFsdW)
 
                 ZStack(alignment: .leading) {
                     Capsule().fill(TetePalette.subtle)
@@ -749,13 +798,101 @@ struct MultiDriveSummaryView: View {
                             Rectangle().fill(TetePalette.accent).frame(width: fsdW)
                         }
                         if manW > 1 {
-                            Rectangle().fill(Color(red: 245/255, green: 158/255, blue: 11/255)).frame(width: manW)
+                            Rectangle().fill(Color(red: 249/255, green: 115/255, blue: 22/255)).frame(width: manW)
                         }
                     }
                     .clipShape(Capsule())
                 }
             }
             .frame(height: 8)
+
+            if !rangeTakeovers.isEmpty {
+                let totalSec = rangeTakeovers.reduce(0) { $0 + $1.segment.durationSeconds }
+                let visibleSlice = showAllRangeTakeovers ? rangeTakeovers : Array(rangeTakeovers.prefix(3))
+
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(takeoverTint)
+                        Text("区间共 \(rangeTakeovers.count) 处手动接管 · 累计接管 \(ManualTakeoverSegment.formatDuration(seconds: totalSec)) (\(ManualTakeoverSegment.formatDistance(km: sum.manualKm)))")
+                            .font(.system(size: 11.8, weight: .bold).monospacedDigit())
+                            .foregroundStyle(TetePalette.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                        Spacer(minLength: 4)
+                        if rangeTakeovers.count > 3 {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showAllRangeTakeovers.toggle()
+                                }
+                            } label: {
+                                Text(showAllRangeTakeovers ? "收起" : "全部\(rangeTakeovers.count)处")
+                                    .font(.system(size: 10.8, weight: .semibold))
+                                    .foregroundStyle(takeoverTint)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    ForEach(Array(visibleSlice.enumerated()), id: \.offset) { _, pair in
+                        let targetKey = "\(pair.drive.id)-\(pair.segment.id)"
+                        let isFocused = (focusedTakeoverTarget?.key == targetKey)
+                        Button {
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            #endif
+                            mapColorMode = .fsdRatio
+                            if isFocused {
+                                focusedTakeoverTarget = nil
+                                highlightedDriveID = nil
+                            } else {
+                                highlightedDriveID = pair.drive.id
+                                focusedTakeoverTarget = MultiTakeoverZoomTarget(
+                                    key: targetKey,
+                                    driveID: pair.drive.id,
+                                    latitude: pair.segment.anchorLatitude,
+                                    longitude: pair.segment.anchorLongitude,
+                                    distanceKm: pair.segment.distanceKm
+                                )
+                            }
+                            mapRecenterSeed += 1
+                            withAnimation(.easeInOut(duration: 0.24)) {
+                                scrollProxy.scrollTo("multiDriveMapAnchor", anchor: .top)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(formatShortMonthDayClock(pair.segment.startTime))
+                                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textSecondary)
+                                    .fixedSize()
+                                Text("\(pair.segment.phase.shortTitle) · 接管 \(pair.segment.formattedDuration) (\(pair.segment.formattedDistance))")
+                                    .font(.system(size: 11.2, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(TetePalette.textPrimary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.78)
+                                Spacer(minLength: 4)
+                                Text(isFocused ? "聚焦中" : "定位 ›")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(isFocused ? Color.white : takeoverTint)
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 2.5)
+                                    .background(isFocused ? takeoverTint : takeoverTint.opacity(0.14), in: Capsule())
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8.5)
+                .background(takeoverTint.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(takeoverTint.opacity(0.24), lineWidth: 1)
+                )
+            }
 
             Divider().overlay(TetePalette.hairline)
 
@@ -1338,20 +1475,65 @@ struct MultiDriveSummaryView: View {
         return m > 0 ? "\(h)h \(m)m" : "\(h) 小时"
     }
 
+    private func formatShortMonthDayClock(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "MM/dd HH:mm"
+        return df.string(from: date)
+    }
+
     private func loadMissingTracksIfNeeded() async {
         guard store.config.isConfigured else { return }
-        let neededIDs = summary.matchedDrives.map(\.id).filter { trackCache[$0] == nil }
-        guard !neededIDs.isEmpty else { return }
+        let matched = summary.matchedDrives
+        let neededIDs = matched.map(\.id).filter { trackCache[$0] == nil }
+
+        let drivesWithManual = matched.filter { ($0.manualKm ?? 0) >= 0.004 }
+        var sampleBounds: (from: Date, to: Date, key: String)? = nil
+        if let minStart = drivesWithManual.map(\.startDate).min(),
+           let maxEnd = drivesWithManual.map({ $0.endDate ?? $0.startDate.addingTimeInterval(Double(max(1, $0.durationMin)) * 60.0) }).max() {
+            let sFrom = minStart.addingTimeInterval(-21600)
+            let sTo = maxEnd.addingTimeInterval(300)
+            let key = "\(Int(sFrom.timeIntervalSince1970 / 60))-\(Int(sTo.timeIntervalSince1970 / 60))"
+            if key != lastSampleWindowKey {
+                sampleBounds = (sFrom, sTo, key)
+            }
+        }
+
+        let immutableBounds = sampleBounds
+        guard !neededIDs.isEmpty || immutableBounds != nil else { return }
 
         isLoadingTracks = true
-        let fetched = (try? await store.grafana.fetchMultiDriveTracks(config: store.config, driveIDs: neededIDs)) ?? [:]
-        var updated = trackCache
-        for id in neededIDs {
-            updated[id] = fetched[id] ?? []
+        async let fetchedTracksTask: [Int: [DriveTrackPoint]] = neededIDs.isEmpty
+            ? [:]
+            : ((try? await store.grafana.fetchMultiDriveTracks(config: store.config, driveIDs: neededIDs)) ?? [:])
+        async let fetchedSamplesTask: [FSDTelemetrySamplePoint]? = immutableBounds != nil
+            ? (try? await store.grafana.fetchFSDSamples(config: store.config, from: immutableBounds!.from, to: immutableBounds!.to, limit: 4000))
+            : nil
+
+        let fetched = await fetchedTracksTask
+        let maybeSamples = await fetchedSamplesTask
+
+        if !neededIDs.isEmpty {
+            var updated = trackCache
+            for id in neededIDs {
+                updated[id] = fetched[id] ?? []
+            }
+            trackCache = updated
         }
-        trackCache = updated
+        if let bounds = immutableBounds {
+            lastSampleWindowKey = bounds.key
+            fsdSamples = maybeSamples ?? []
+        }
         isLoadingTracks = false
     }
+}
+
+struct MultiTakeoverZoomTarget: Equatable {
+    let key: String
+    let driveID: Int
+    let latitude: Double
+    let longitude: Double
+    let distanceKm: Double
 }
 
 // MARK: - MapKit Combined Multi-Trip Polyline Renderer
@@ -1361,6 +1543,7 @@ struct MultiDriveMapTrail {
     let driveID: Int
     let fsdPercentage: Double?
     let points: [DriveTrackPoint]
+    var takeovers: [ManualTakeoverSegment] = []
 }
 
 final class MultiTripRouteOverlay: NSObject, MKOverlay {
@@ -1370,10 +1553,23 @@ final class MultiTripRouteOverlay: NSObject, MKOverlay {
         let speedKmh: Int
     }
 
+    struct RenderedTakeover {
+        let id: Int
+        let startSegIndex: Int
+        let endSegIndex: Int
+        let anchorMapPoint: MKMapPoint
+        let anchorCoord: CLLocationCoordinate2D
+        let calloutLabel: String
+        let durationSeconds: Int
+        let avoidEndpointPin: Bool
+        let isFullManual: Bool
+    }
+
     struct RenderedTrail {
         let driveID: Int
         let fsdPercentage: Double?
         let segments: [Segment]
+        let takeovers: [RenderedTakeover]
         let startCoord: CLLocationCoordinate2D
         let endCoord: CLLocationCoordinate2D
         let boundingRect: MKMapRect
@@ -1427,11 +1623,32 @@ final class MultiTripRouteOverlay: NSObject, MKOverlay {
                 width: max(400, (tMaxX - tMinX) + tPad * 2),
                 height: max(400, (tMaxY - tMinY) + tPad * 2)
             )
+            let maxSegIdx = max(0, segs.count - 1)
+            let renderedTakeovers: [RenderedTakeover] = trail.takeovers.compactMap { tk in
+                guard !segs.isEmpty else { return nil }
+                let sIdx = max(0, min(maxSegIdx, tk.startIndex))
+                let eIdx = max(sIdx, min(maxSegIdx, tk.endIndex - 1))
+                let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: tk.anchorLatitude, longitude: tk.anchorLongitude)
+                let coord = CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude)
+                return RenderedTakeover(
+                    id: tk.id,
+                    startSegIndex: sIdx,
+                    endSegIndex: eIdx,
+                    anchorMapPoint: MKMapPoint(coord),
+                    anchorCoord: coord,
+                    calloutLabel: tk.mapCalloutLabel,
+                    durationSeconds: tk.durationSeconds,
+                    avoidEndpointPin: (tk.phase == .departure || tk.phase == .arrival),
+                    isFullManual: tk.phase == .fullManual
+                )
+            }
+
             outTrails.append(
                 RenderedTrail(
                     driveID: trail.driveID,
                     fsdPercentage: trail.fsdPercentage,
                     segments: segs,
+                    takeovers: renderedTakeovers,
                     startCoord: gcjPts.first!.coord,
                     endCoord: gcjPts.last!.coord,
                     boundingRect: tRect
@@ -1540,7 +1757,11 @@ final class MultiTripRouteOverlayRenderer: MKOverlayRenderer {
 
             switch colorMode {
             case .fsdRatio:
-                context.setStrokeColor(Self.fsdTrailColor(percentage: trail.fsdPercentage, alpha: alpha).cgColor)
+                let isAllManual = trail.takeovers.count == 1 && trail.takeovers[0].isFullManual
+                let strokeColor = isAllManual
+                    ? UIColor(red: 249/255, green: 115/255, blue: 22/255, alpha: alpha)
+                    : Self.fsdTrailColor(percentage: trail.fsdPercentage, alpha: alpha)
+                context.setStrokeColor(strokeColor.cgColor)
                 context.setLineWidth(lineW)
                 context.addPath(fullPath)
                 context.strokePath()
@@ -1557,6 +1778,54 @@ final class MultiTripRouteOverlayRenderer: MKOverlayRenderer {
             }
         }
 
+        // Top High-Salience Pass: Draw all partial-trip Manual Takeover segments + bullseye beacons ON TOP of blue FSD paths
+        if colorMode == .fsdRatio {
+            let flameOrange = UIColor(red: 249/255, green: 115/255, blue: 22/255, alpha: 1.0)
+            let deepOrange = UIColor(red: 234/255, green: 88/255, blue: 12/255, alpha: 1.0)
+
+            for trail in orderedTrails where !trail.segments.isEmpty {
+                let isDimmed = (highlightedDriveID != nil && trail.driveID != highlightedDriveID)
+                guard !isDimmed else { continue }
+                let isFocused = (highlightedDriveID != nil && trail.driveID == highlightedDriveID)
+                let lineW = isFocused ? (baseCoreW * 1.32) : baseCoreW
+
+                for tk in trail.takeovers where !tk.isFullManual {
+                    let tkPath = CGMutablePath()
+                    for idx in tk.startSegIndex...tk.endSegIndex {
+                        let seg = trail.segments[idx]
+                        let p0 = point(for: seg.start)
+                        let p1 = point(for: seg.end)
+                        if idx == tk.startSegIndex { tkPath.move(to: p0) }
+                        tkPath.addLine(to: p1)
+                    }
+
+                    context.setStrokeColor(UIColor.white.withAlphaComponent(0.95).cgColor)
+                    context.setLineWidth(lineW * 2.2)
+                    context.addPath(tkPath)
+                    context.strokePath()
+
+                    context.setStrokeColor(flameOrange.cgColor)
+                    context.setLineWidth(lineW * 1.48)
+                    context.addPath(tkPath)
+                    context.strokePath()
+
+                    let center = point(for: tk.anchorMapPoint)
+                    let outerR = 10.5 / zoomScale
+                    let whiteR = 5.8 / zoomScale
+                    let coreR = 3.9 / zoomScale
+
+                    context.setFillColor(flameOrange.withAlphaComponent(0.26).cgColor)
+                    context.fillEllipse(in: CGRect(x: center.x - outerR, y: center.y - outerR, width: outerR * 2, height: outerR * 2))
+
+                    context.setFillColor(UIColor.white.cgColor)
+                    context.fillEllipse(in: CGRect(x: center.x - whiteR, y: center.y - whiteR, width: whiteR * 2, height: whiteR * 2))
+
+                    context.setFillColor(deepOrange.cgColor)
+                    context.fillEllipse(in: CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2))
+                }
+            }
+        }
+
         context.restoreGState()
     }
 }
@@ -1565,6 +1834,7 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
     let trails: [MultiDriveMapTrail]
     let colorMode: MultiDriveMapColorMode
     let highlightedDriveID: Int?
+    let focusedTakeoverTarget: MultiTakeoverZoomTarget?
     let peakPoint: DriveTrackPoint?
     let maxSpeedKmh: Int
     let recenterSeed: Int
@@ -1583,14 +1853,16 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
         map.overrideUserInterfaceStyle = isDark ? .dark : .light
         guard !trails.isEmpty else { return }
 
-        let geometrySig = "\(trails.map(\.driveID))-\(trails.reduce(0) { $0 + $1.points.count })"
-        let annotationSig = "\(geometrySig)-\(highlightedDriveID ?? -1)-\(maxSpeedKmh)"
+        let takeoverTotal = trails.reduce(0) { $0 + $1.takeovers.count }
+        let geometrySig = "\(trails.map(\.driveID))-\(trails.reduce(0) { $0 + $1.points.count })-\(takeoverTotal)"
+        let annotationSig = "\(geometrySig)-\(colorMode.rawValue)-\(highlightedDriveID ?? -1)-\(maxSpeedKmh)"
         let needsGeometryRebuild = (context.coordinator.lastGeometrySignature != geometrySig)
         let needsAnnotationRebuild = needsGeometryRebuild || (context.coordinator.lastAnnotationSignature != annotationSig)
         let needsStyleRepaint = (context.coordinator.colorMode != colorMode)
             || (context.coordinator.highlightedDriveID != highlightedDriveID)
         let needsRecenter = (context.coordinator.lastRecenterSeed != recenterSeed)
             || (context.coordinator.lastHighlightedID != highlightedDriveID)
+            || (context.coordinator.lastFocusedTakeoverKey != focusedTakeoverTarget?.key)
             || (context.coordinator.lastDriveSetKey != "\(trails.map(\.driveID))")
 
         context.coordinator.colorMode = colorMode
@@ -1624,6 +1896,16 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
                let focused = overlay.trails.first(where: { $0.driveID == hl }) {
                 anns.append(RouteBadgeAnnotation(coordinate: focused.startCoord, kind: .start))
                 anns.append(RouteBadgeAnnotation(coordinate: focused.endCoord, kind: .end))
+                if colorMode == .fsdRatio {
+                    for tk in focused.takeovers {
+                        anns.append(
+                            RouteBadgeAnnotation(
+                                coordinate: tk.anchorCoord,
+                                kind: .takeover(label: tk.calloutLabel, avoidEndpointPin: tk.avoidEndpointPin)
+                            )
+                        )
+                    }
+                }
             } else {
                 if let firstTrail = overlay.trails.first {
                     anns.append(RouteBadgeAnnotation(coordinate: firstTrail.startCoord, kind: .start))
@@ -1631,7 +1913,21 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
                 if let lastTrail = overlay.trails.last {
                     anns.append(RouteBadgeAnnotation(coordinate: lastTrail.endCoord, kind: .end))
                 }
-                if maxSpeedKmh > 0, let pk = peakPoint {
+                if colorMode == .fsdRatio {
+                    let topTakeovers = overlay.trails
+                        .flatMap(\.takeovers)
+                        .filter { !$0.isFullManual }
+                        .sorted { $0.durationSeconds > $1.durationSeconds }
+                        .prefix(6)
+                    for tk in topTakeovers {
+                        anns.append(
+                            RouteBadgeAnnotation(
+                                coordinate: tk.anchorCoord,
+                                kind: .takeover(label: tk.calloutLabel, avoidEndpointPin: tk.avoidEndpointPin)
+                            )
+                        )
+                    }
+                } else if maxSpeedKmh > 0, let pk = peakPoint {
                     let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: pk.latitude, longitude: pk.longitude)
                     anns.append(
                         RouteBadgeAnnotation(
@@ -1649,19 +1945,30 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
             context.coordinator.lastDriveSetKey = "\(trails.map(\.driveID))"
             context.coordinator.lastRecenterSeed = recenterSeed
             context.coordinator.lastHighlightedID = highlightedDriveID
+            context.coordinator.lastFocusedTakeoverKey = focusedTakeoverTarget?.key
 
-            let targetRect: MKMapRect
-            if let hl = highlightedDriveID,
-               let focused = overlay.trails.first(where: { $0.driveID == hl }) {
-                targetRect = focused.boundingRect
+            if let target = focusedTakeoverTarget {
+                let gcj = CoordinateTransform.wgs84ToGCJ02(latitude: target.latitude, longitude: target.longitude)
+                let spanDeg = max(0.0045, min(0.045, target.distanceKm * 0.016))
+                let region = MKCoordinateRegion(
+                    center: CLLocationCoordinate2D(latitude: gcj.latitude, longitude: gcj.longitude),
+                    span: MKCoordinateSpan(latitudeDelta: spanDeg, longitudeDelta: spanDeg)
+                )
+                map.setRegion(region, animated: hadPriorSet)
             } else {
-                targetRect = overlay.boundingMapRect
+                let targetRect: MKMapRect
+                if let hl = highlightedDriveID,
+                   let focused = overlay.trails.first(where: { $0.driveID == hl }) {
+                    targetRect = focused.boundingRect
+                } else {
+                    targetRect = overlay.boundingMapRect
+                }
+                map.setVisibleMapRect(
+                    targetRect,
+                    edgePadding: UIEdgeInsets(top: 46, left: 34, bottom: 46, right: 34),
+                    animated: hadPriorSet
+                )
             }
-            map.setVisibleMapRect(
-                targetRect,
-                edgePadding: UIEdgeInsets(top: 46, left: 34, bottom: 46, right: 34),
-                animated: hadPriorSet
-            )
         }
     }
 
@@ -1671,6 +1978,7 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
         var lastDriveSetKey: String?
         var lastRecenterSeed: Int = -1
         var lastHighlightedID: Int? = nil
+        var lastFocusedTakeoverKey: String? = nil
         var colorMode: MultiDriveMapColorMode = .fsdRatio
         var highlightedDriveID: Int? = nil
         var currentOverlay: MultiTripRouteOverlay?
@@ -1710,6 +2018,10 @@ struct MultiDriveRouteMapView: UIViewRepresentable {
             case .peakSpeed(let kmh):
                 view.image = Self.renderPeakPill(kmh: kmh)
                 view.centerOffset = CGPoint(x: 0, y: -18)
+                view.zPriority = .max
+            case .takeover(let label, let avoidEndpointPin):
+                view.image = RouteBadgeAnnotation.renderTakeoverPill(label: label)
+                view.centerOffset = CGPoint(x: 0, y: avoidEndpointPin ? -42 : -18)
                 view.zPriority = .max
             }
             return view
